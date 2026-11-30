@@ -35,7 +35,6 @@ const KEY_LAN_PORT: &str = "sing_box_lan_port";
 const KEY_LAN_USERNAME: &str = "sing_box_lan_username";
 const KEY_LAN_PASSWORD: &str = "sing_box_lan_password";
 const KEY_ROUTING_MODE: &str = "sing_box_routing_mode";
-const KEY_AUTO_FAILOVER: &str = "sing_box_auto_failover";
 const KEY_BYPASS_CN: &str = "sing_box_bypass_cn";
 const KEY_BYPASS_PRIVATE: &str = "sing_box_bypass_private";
 const KEY_BLOCK_ADS: &str = "sing_box_block_ads";
@@ -83,8 +82,6 @@ pub struct SingBoxSettings {
     pub lan_username: String,
     pub lan_password: String,
     pub routing_mode: String,
-    /// Use a URLTest outbound and keep traffic on the fastest reachable node.
-    pub auto_failover: bool,
     pub bypass_cn: bool,
     pub bypass_private: bool,
     pub block_ads: bool,
@@ -133,7 +130,6 @@ impl Default for SingBoxSettings {
             lan_username: String::new(),
             lan_password: String::new(),
             routing_mode: DEFAULT_ROUTING_MODE.to_string(),
-            auto_failover: false,
             bypass_cn: true,
             bypass_private: true,
             block_ads: false,
@@ -243,7 +239,7 @@ impl SingBoxSettings {
     pub fn save(&self, database: &Database) -> Result<(), String> {
         self.validate()?;
 
-        let entries: [(&str, String); 37] = [
+        let entries: [(&str, String); 36] = [
             (KEY_LOG_LEVEL, self.log_level.clone()),
             (KEY_LOG_TIMESTAMP, bool_value(self.log_timestamp)),
             (KEY_IPV6_ENABLED, bool_value(self.ipv6_enabled)),
@@ -253,7 +249,6 @@ impl SingBoxSettings {
             (KEY_LAN_USERNAME, self.lan_username.clone()),
             (KEY_LAN_PASSWORD, self.lan_password.clone()),
             (KEY_ROUTING_MODE, self.routing_mode.clone()),
-            (KEY_AUTO_FAILOVER, bool_value(self.auto_failover)),
             (KEY_BYPASS_CN, bool_value(self.bypass_cn)),
             (KEY_BYPASS_PRIVATE, bool_value(self.bypass_private)),
             (KEY_BLOCK_ADS, bool_value(self.block_ads)),
@@ -315,7 +310,6 @@ impl SingBoxSettings {
         let routing_mode = lookup(KEY_ROUTING_MODE)
             .filter(|value| is_known(value, ROUTING_MODES))
             .unwrap_or(defaults.routing_mode);
-        let auto_failover = parse_bool(lookup(KEY_AUTO_FAILOVER), defaults.auto_failover);
         let bypass_cn = parse_bool(lookup(KEY_BYPASS_CN), defaults.bypass_cn);
         let bypass_private = parse_bool(lookup(KEY_BYPASS_PRIVATE), defaults.bypass_private);
         let block_ads = parse_bool(lookup(KEY_BLOCK_ADS), defaults.block_ads);
@@ -383,7 +377,6 @@ impl SingBoxSettings {
             lan_username,
             lan_password,
             routing_mode,
-            auto_failover,
             bypass_cn,
             bypass_private,
             block_ads,
@@ -609,7 +602,6 @@ mod tests {
             lan_username: "alice".to_string(),
             lan_password: "secret".to_string(),
             routing_mode: "global".to_string(),
-            auto_failover: true,
             bypass_cn: false,
             bypass_private: false,
             block_ads: true,

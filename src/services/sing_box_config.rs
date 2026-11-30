@@ -110,27 +110,18 @@ pub fn prepare_with_settings(
                 outbounds.push(node.outbound.clone());
             }
 
-            let group = if settings.auto_failover {
-                json!({
-                    "type": "urltest",
-                    "tag": PROXY_TAG,
-                    "outbounds": hot_nodes.iter().map(|node| node.tag.clone()).collect::<Vec<_>>(),
-                    "url": "https://www.gstatic.com/generate_204",
-                    "interval": "3m",
-                    "tolerance": 50
-                })
-            } else {
-                json!({
-                    "type": "selector",
-                    "tag": PROXY_TAG,
-                    "outbounds": hot_nodes.iter().map(|node| node.tag.clone()).collect::<Vec<_>>(),
-                    "default": selected_tag
-                })
-            };
+            // Always a selector: the Clash API and the app-level failover
+            // monitor move the running core by changing its selection.
+            let group = json!({
+                "type": "selector",
+                "tag": PROXY_TAG,
+                "outbounds": hot_nodes.iter().map(|node| node.tag.clone()).collect::<Vec<_>>(),
+                "default": selected_tag
+            });
             outbounds.push(group);
             outbounds.push(json!({"type": "direct", "tag": DIRECT_TAG}));
 
-            let hot_switch = (!settings.auto_failover).then(|| HotSwitch {
+            let hot_switch = Some(HotSwitch {
                 api_port,
                 selector: PROXY_TAG.to_string(),
                 selected_tag,
@@ -2037,22 +2028,6 @@ ss://YWVzLTEyOC1nY206cGFzcw==@d.example:8388#Node D
         let error = prepare_with_settings(payload, None, 2080, None, None, &settings)
             .expect_err("ShadowsocksR is not a sing-box outbound");
         assert!(error.contains("no nodes that sing-box can run"));
-    }
-
-    #[test]
-    fn auto_failover_uses_urltest_and_keeps_live_switching_off() {
-        let settings = SingBoxSettings {
-            auto_failover: true,
-            ..Default::default()
-        };
-        let prepared = prepare_with_settings(NODES, None, 2080, None, Some(9090), &settings)
-            .expect("the subscription must build");
-
-        let group = outbound(&prepared.config, "proxy");
-        assert_eq!(group["type"], "urltest");
-        assert_eq!(group["outbounds"].as_array().unwrap().len(), 4);
-        assert!(prepared.hot_switch.is_none());
-        assert_eq!(prepared.node_name.as_deref(), Some("Node A"));
     }
 
     #[test]

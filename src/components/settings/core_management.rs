@@ -5,6 +5,7 @@ use dioxus::prelude::*;
 use crate::{
     i18n::I18n,
     services::{
+        app_log::{AppLog, LogLevel},
         core_manager::{
             available_releases, core_storage_directory, install_release, remove_install, Channel,
             Engine,
@@ -14,6 +15,7 @@ use crate::{
             engine_label, geo_asset_directory, geo_asset_status, update_geo_assets, GeoAssetStatus,
         },
         proxy_core::ProxyCoreService,
+        subscription_manager::{engine_understands, refresh_subscription},
     },
 };
 
@@ -420,6 +422,7 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let mut data_revision = use_context::<Signal<u64>>();
     let i18n = use_context::<I18n>();
+    let app_log = use_context::<AppLog>();
     let database_for_click = Arc::clone(&database);
     let proxy_core_for_click = Arc::clone(&proxy_core);
     let database_for_delete = Arc::clone(&database);
@@ -452,6 +455,53 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                                 Ok(()) => {
                                     delete_error.set(String::new());
                                     data_revision.with_mut(|revision| *revision += 1);
+                                    // The stored payload was fetched for the
+                                    // previously selected core. Xray cannot run
+                                    // sing-box JSON or Clash YAML, so ask the
+                                    // provider for a list it can read before
+                                    // the user starts this core.
+                                    let refresh_database =
+                                        Arc::clone(&database_for_click);
+                                    let refresh_core =
+                                        Arc::clone(&proxy_core_for_click);
+                                    let refresh_engine = engine.clone();
+                                    let mut refresh_revision = data_revision;
+                                    spawn(async move {
+                                        let Some(subscription) = refresh_database
+                                            .selected_subscription()
+                                            .ok()
+                                            .flatten()
+                                        else {
+                                            return;
+                                        };
+                                        if engine_understands(
+                                            &refresh_engine,
+                                            &subscription.raw_config,
+                                        ) {
+                                            return;
+                                        }
+                                        let socks_port =
+                                            refresh_core.status().socks_port;
+                                        match refresh_subscription(
+                                            &refresh_database,
+                                            &subscription,
+                                            socks_port,
+                                            &refresh_engine,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => refresh_revision
+                                                .with_mut(|revision| *revision += 1),
+                                            Err(message) => app_log.record(
+                                                LogLevel::Error,
+                                                "Subscriptions",
+                                                format!(
+                                                    "Could not fetch a {} payload for {}: {message}",
+                                                    refresh_engine, subscription.name
+                                                ),
+                                            ),
+                                        }
+                                    });
                                 }
                                 Err(error) => delete_error.set(error),
                             }

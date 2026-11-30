@@ -6,15 +6,20 @@ use crate::components::proxies::{cancel_proxy_test_runs, ProxyTestUi};
 use crate::i18n::I18n;
 use crate::services::database::{Database, Subscription};
 use crate::services::proxy_core::ProxyCoreService;
-use crate::services::subscription_manager::{parse_last_updated, refresh_subscription};
+use crate::services::subscription_manager::{
+    default_user_agent, parse_last_updated, refresh_subscription,
+};
 
 #[component]
 pub fn SubscriptionsPage() -> Element {
     let database = use_context::<Arc<Database>>();
-    let data_revision = use_context::<Signal<u64>>();
+    let mut data_revision = use_context::<Signal<u64>>();
+    let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let i18n = use_context::<I18n>();
     let _revision = data_revision();
     let mut show_import = use_signal(|| false);
+    let mut updating_all = use_signal(|| false);
+    let mut update_all_errors = use_signal(Vec::<String>::new);
     let subscriptions = database.subscriptions().unwrap_or_default();
 
     rsx! {
@@ -22,8 +27,51 @@ pub fn SubscriptionsPage() -> Element {
             div { class: "view-header",
                 h2 { class: "page-title", "{i18n.t(\"Subscriptions\")}" }
                 div { class: "toolbar",
-                    button { id: "update-subs-btn", class: "btn-secondary",
-                        i { class: "fa-solid fa-arrows-rotate" }
+                    button {
+                        id: "update-subs-btn",
+                        class: "btn-secondary",
+                        disabled: updating_all(),
+                        onclick: move |_| {
+                            if updating_all() {
+                                return;
+                            }
+                            updating_all.set(true);
+                            update_all_errors.set(Vec::new());
+                            let database = Arc::clone(&database);
+                            let proxy_core = Arc::clone(&proxy_core);
+                            spawn(async move {
+                                let subscriptions = database.subscriptions().unwrap_or_default();
+                                let engine = proxy_core.active_engine(&database);
+                                let mut failures = Vec::new();
+                                for subscription in subscriptions {
+                                    // Read the port before each request: the
+                                    // core may be started or stopped between
+                                    // two subscriptions in the same pass.
+                                    let socks_port = proxy_core.status().socks_port;
+                                    if let Err(error) = refresh_subscription(
+                                        &database,
+                                        &subscription,
+                                        socks_port,
+                                        &engine,
+                                    )
+                                    .await
+                                    {
+                                        failures.push(format!(
+                                            "{}: {error}",
+                                            subscription.name
+                                        ));
+                                    }
+                                    data_revision.with_mut(|revision| *revision += 1);
+                                }
+                                update_all_errors.set(failures);
+                                updating_all.set(false);
+                            });
+                        },
+                        if updating_all() {
+                            i { class: "fa-solid fa-arrows-rotate fa-spin" }
+                        } else {
+                            i { class: "fa-solid fa-arrows-rotate" }
+                        }
                         "{i18n.t(\"Update All\")}"
                     }
                     button {
@@ -34,6 +82,11 @@ pub fn SubscriptionsPage() -> Element {
                         i { class: "fa-solid fa-plus" }
                         "{i18n.t(\"Import\")}"
                     }
+                }
+            }
+            if !update_all_errors().is_empty() {
+                p { class: "subscription-error", role: "alert",
+                    "{i18n.t(\"Refresh failed\")}: {update_all_errors().join(\"; \")}"
                 }
             }
             div { class: "sub-grid", id: "sub-list",
@@ -66,6 +119,7 @@ fn SubscriptionCard(subscription: Subscription) -> Element {
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let _revision = data_revision();
     let mut show_edit = use_signal(|| false);
+    let mut show_qr = use_signal(|| false);
     let mut refreshing = use_signal(|| false);
     let mut refresh_error = use_signal(String::new);
     let refresh_database = Arc::clone(&database);
@@ -159,6 +213,16 @@ fn SubscriptionCard(subscription: Subscription) -> Element {
             div { class: "sub-card-actions",
                 button {
                     class: "btn-icon",
+                    title: "{i18n.t(\"Show subscription QR code\")}",
+                    "aria-label": "{i18n.t(\"Show subscription QR code\")}",
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        show_qr.set(true);
+                    },
+                    i { class: "fa-solid fa-qrcode" }
+                }
+                button {
+                    class: "btn-icon",
                     title: "{i18n.t(\"Edit subscription\")}",
                     "aria-label": "{i18n.t(\"Edit subscription\")}",
                     onclick: move |event| {
@@ -183,10 +247,19 @@ fn SubscriptionCard(subscription: Subscription) -> Element {
                         let proxy_core = Arc::clone(&refresh_proxy_core);
                         let record = refresh_record.clone();
                         // Read the port before awaiting, so the request uses
-                        // the core that is running when the user clicks.
+                        // the core that is running when the user clicks. The
+                        // engine decides which payload format to ask for.
                         let socks_port = proxy_core.status().socks_port;
+                        let engine = proxy_core.active_engine(&database);
                         spawn(async move {
-                            match refresh_subscription(&database, &record, socks_port).await {
+                            match refresh_subscription(
+                                &database,
+                                &record,
+                                socks_port,
+                                &engine,
+                            )
+                            .await
+                            {
                                 Ok(()) => data_revision.with_mut(|revision| *revision += 1),
                                 Err(error) => refresh_error.set(error),
                             }
@@ -222,7 +295,83 @@ fn SubscriptionCard(subscription: Subscription) -> Element {
                 on_close: move |_| show_edit.set(false),
             }
         }
+        if show_qr() {
+            SubscriptionQrDialog {
+                name: subscription.name.clone(),
+                url: subscription.url.clone(),
+                on_close: move |_| show_qr.set(false),
+            }
+        }
     }
+}
+
+/// Renders the subscription URL as a scannable QR code.
+///
+/// The dialog receives the URL rather than the whole subscription so the code
+/// only ever encodes what a client needs to import it.
+#[component]
+fn SubscriptionQrDialog(name: String, url: String, on_close: EventHandler<()>) -> Element {
+    let i18n = use_context::<I18n>();
+    let qr_source = {
+        let url = url.clone();
+        use_hook(move || subscription_qr_source(&url))
+    };
+
+    rsx! {
+        div { class: "modal-overlay active", id: "qr-modal",
+            div { class: "modal qr-modal",
+                div { class: "modal-header",
+                    h3 { "{i18n.t(\"Subscription QR Code\")}" }
+                    button {
+                        class: "modal-close",
+                        "aria-label": "{i18n.t(\"Close dialog\")}",
+                        onclick: move |_| on_close.call(()),
+                        i { class: "fa-solid fa-xmark" }
+                    }
+                }
+                div { class: "modal-body",
+                    if let Some(source) = qr_source {
+                        div { class: "qr-code-frame",
+                            img {
+                                src: "{source}",
+                                alt: "{i18n.t(\"Subscription QR code\")}",
+                                width: "240",
+                                height: "240",
+                            }
+                        }
+                        p { class: "qr-subscription-name", "{name}" }
+                        p { class: "qr-subscription-url", "{url}" }
+                        p { class: "qr-hint",
+                            "{i18n.t(\"Scan this code with a client to import the subscription.\")}"
+                        }
+                    } else {
+                        p { class: "core-status-message error", role: "alert",
+                            "{i18n.t(\"Could not generate a QR code for this URL.\")}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Encodes `value` as an SVG QR code and returns it as a `data:` URI.
+///
+/// An inline SVG keeps the code crisp at any size and needs no image encoder
+/// beyond the one already used for subscription payloads (base64).
+fn subscription_qr_source(value: &str) -> Option<String> {
+    use base64::Engine as _;
+
+    let code = qrcode::QrCode::new(value.as_bytes()).ok()?;
+    let svg = code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(240, 240)
+        .quiet_zone(true)
+        .build();
+    Some(format!(
+        "data:image/svg+xml;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(svg)
+    ))
 }
 
 fn format_timestamp(timestamp: Option<i64>, i18n: I18n) -> String {
@@ -264,8 +413,10 @@ pub fn SubscriptionDialog(
 ) -> Element {
     let database = use_context::<Arc<Database>>();
     let mut data_revision = use_context::<Signal<u64>>();
+    let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let i18n = use_context::<I18n>();
     let initial = subscription.clone();
+    let engine = proxy_core.active_engine(&database);
     let mut name = use_signal(|| {
         initial
             .as_ref()
@@ -288,10 +439,11 @@ pub fn SubscriptionDialog(
             },
         )
     });
-    let mut user_agent = use_signal(|| {
-        initial
-            .as_ref()
-            .map_or_else(String::new, |item| item.user_agent.clone())
+    let mut user_agent = use_signal(|| match initial.as_ref() {
+        Some(item) => item.user_agent.clone(),
+        // Start with the client identity that matches the selected core;
+        // clearing the field falls back to the same choice at request time.
+        None => default_user_agent(&engine).to_string(),
     });
     let mut error = use_signal(String::new);
 
@@ -371,7 +523,7 @@ pub fn SubscriptionDialog(
                             r#type: "text",
                             id: "modal-sub-ua",
                             class: "form-input",
-                            placeholder: "{i18n.t(\"Leave empty for default (Sing-Box)\")}",
+                            placeholder: "{i18n.t(\"Leave empty to match the selected core\")}",
                             value: "{user_agent}",
                             oninput: move |event| user_agent.set(event.value()),
                         }
@@ -453,9 +605,28 @@ pub fn SubscriptionDialog(
 
 #[cfg(test)]
 mod tests {
-    use super::format_last_updated_in;
+    use super::{format_last_updated_in, subscription_qr_source};
     use crate::services::subscription_manager::parse_last_updated;
+    use base64::Engine as _;
     use chrono::FixedOffset;
+
+    #[test]
+    fn encodes_the_subscription_url_as_an_inline_svg_qr_code() {
+        let source =
+            subscription_qr_source("https://example.com/sub?token=abc").expect("QR source");
+        let encoded = source
+            .strip_prefix("data:image/svg+xml;base64,")
+            .expect("data URI prefix");
+        let svg = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .expect("valid base64"),
+        )
+        .expect("UTF-8 SVG");
+        assert!(svg.starts_with("<?xml"));
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("</svg>"));
+    }
 
     #[test]
     fn parses_sqlite_utc_timestamp() {

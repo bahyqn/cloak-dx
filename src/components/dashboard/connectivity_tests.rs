@@ -6,7 +6,7 @@ use crate::{
     components::{
         network::{
             google_ping_outcome, run_dns_test, run_google_test, run_ippure_test, run_service_tests,
-            service_outcome, NetworkTestUi,
+            service_outcome, NetworkTestUi, ProbeTarget,
         },
         proxies::{start_test_run, ProxyTestUi, TestKind},
     },
@@ -69,7 +69,14 @@ pub(super) fn ConnectivityTests(
         let Some(port) = socks_port else {
             return;
         };
-        run_dns_test(port, dns, dns_running, provider(), owner, app_log);
+        run_dns_test(
+            ProbeTarget::Running(port),
+            dns,
+            dns_running,
+            provider(),
+            owner,
+            app_log,
+        );
     };
 
     // Latency and packet loss are measured by the Proxies page; this card
@@ -154,7 +161,7 @@ pub(super) fn ConnectivityTests(
             return;
         };
         run_service_tests(
-            port,
+            ProbeTarget::Running(port),
             services,
             service_results,
             services_running,
@@ -204,11 +211,30 @@ pub(super) fn ConnectivityTests(
         let Some(port) = socks_port else {
             return;
         };
-        run_google_test(port, google, google_running, owner, app_log);
-        run_ippure_test(port, ippure, ippure_running, owner, app_log);
-        run_dns_test(port, dns, dns_running, provider(), owner, app_log);
+        run_google_test(
+            ProbeTarget::Running(port),
+            google,
+            google_running,
+            owner,
+            app_log,
+        );
+        run_ippure_test(
+            ProbeTarget::Running(port),
+            ippure,
+            ippure_running,
+            owner,
+            app_log,
+        );
+        run_dns_test(
+            ProbeTarget::Running(port),
+            dns,
+            dns_running,
+            provider(),
+            owner,
+            app_log,
+        );
         run_service_tests(
-            port,
+            ProbeTarget::Running(port),
             services,
             service_results,
             services_running,

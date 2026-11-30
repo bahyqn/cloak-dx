@@ -54,6 +54,7 @@ $XDG_DATA_HOME/cloak-dx/runtime/system-proxy-backup.json
 | ----------- | ------------------------------------------------------------------------------------------------------------------- |
 | Dashboard   | Start/stop core, subscription and node information, TUN/system-proxy/LAN toggles, connectivity tests, real-time traffic |
 | Proxy Nodes | Node cards, latency/exit/download testing, sorting, failure hiding, node selection                                  |
+| Failover    | Ordered primary/backup chain for the selected subscription, with an on/off switch                                    |
 | Subscribes  | Subscription management, automatic and manual refresh, node count, traffic information                              |
 | Network     | Exit, IPPure, Service Access, and DNS Leak checks for the currently running node                                    |
 | Logs        | App logs + tail of the core log                                                                                     |
@@ -86,6 +87,8 @@ Subscription content supports two types:
 
 - **Node link list**: `vless://`, `vmess://`, `trojan://`, `ss://`, `socks://`, `http://`, etc., and may be base64-wrapped. Each engine filters this list to the protocols it can dial (Xray excludes sing-box-only protocols such as Hysteria2 / TUIC / AnyTLS; sing-box excludes ShadowsocksR). The Proxies page and the generated config use the same filter, so the two never disagree.
 - **Full Xray JSON config**: includes an `outbounds` array whose elements have a `protocol` field. This type is treated as a complete config; see 1.7.
+
+A subscription refresh is sent with the client identity of the core that will run it (`sing-box` for sing-box, `v2rayNG/1.9.16` for Xray), because providers answer different User-Agents with different formats — and each engine only reads some of them. An explicit per-subscription User-Agent overrides this; if Xray still cannot read the result, the refresh retries once with the Xray identity instead of storing a payload the core could not dial. Switching cores re-fetches the selected subscription when its stored payload is not readable by the new engine.
 
 ### 1.2 Startup entry and full flow
 
@@ -262,7 +265,7 @@ When `selected_engine = "sing-box"`, `start_subscription_with_engine` uses `sing
 - **One mixed inbound.** There is no separate SOCKS/HTTP pair; `mixed` listens on the configured loopback port, and the LAN inbound is a second mixed listener with optional credentials. Both report the same port through `status.socks_port` / `status.http_port`.
 - **Every supported node becomes an outbound.** Nodes sing-box cannot dial are dropped up front (ShadowsocksR in particular), and a subscription with no usable node is rejected with a clear error rather than starting a config that cannot route.
 - **Current-version compatibility.** `route.default_domain_resolver` is always emitted (required since 1.14), and Reality outbounds always carry uTLS (default fingerprint `chrome`) because sing-box refuses Reality without it. A local resolver addressed by hostname is bootstrapped through a system `local` server, since a DNS server cannot resolve its own hostname. Deprecated DNS options such as `independent_cache` are not generated.
-- **Hot switching uses the Clash API.** With an API port, all nodes are wrapped in a `selector` group tagged `proxy` (or a `urltest` group when auto failover is on), and the Clash API listens on `127.0.0.1:<api_port>`. The selected node is applied with `PUT /proxies/proxy` and `{"name": "<node tag>"}`, and clicking a node while the core runs reuses that call instead of restarting.
+- **Hot switching uses the Clash API.** With an API port, all nodes are wrapped in a `selector` group tagged `proxy`, and the Clash API listens on `127.0.0.1:<api_port>`. The selected node is applied with `PUT /proxies/proxy` and `{"name": "<node tag>"}`, and clicking a node while the core runs reuses that call instead of restarting.
 - **No full-config passthrough.** JSON, Clash YAML, Xray JSON, and URI-list subscriptions are all translated into sing-box outbounds; the subscription's own routing, DNS, and inbounds are not copied. The routing/DNS/TUN options come entirely from the sing-box settings panel.
 - **Traffic statistics come from `GET /connections`.** The `uploadTotal` / `downloadTotal` fields are sampled over time; the client also decodes chunked responses, since sing-box's Go HTTP server may not set `Content-Length`.
 - **Geo data is `.srs`.** `geosite-cn.srs`, `geoip-cn.srs`, and `geosite-category-ads-all.srs` are referenced by absolute path and are skipped from the rules when missing.
@@ -354,8 +357,6 @@ xray api bo -s 127.0.0.1:<api_port> -b cloak-balancer cloak-node-N
 
 This corresponds to `override_balancer`. If this step fails, the entire startup fails and the child process is killed, because the user-selected node was not applied and continuing would route traffic to the wrong exit.
 
-If `auto_failover` is enabled, `HotSwitch` metadata is not recorded and this command is not executed; the balancer is instead controlled by the observatory’s `leastPing` policy.
-
 ### 2.4 Switching when the user clicks a node
 
 Flow (`src/components/proxies.rs` + `src/services/proxy_core.rs`):
@@ -381,7 +382,7 @@ Flow (`src/components/proxies.rs` + `src/services/proxy_core.rs`):
    - `Node switched.`: hot update succeeded;
    - `Node switched. This subscription format restarts the core.`: fallback restart path was used.
 
-   After a live switch the app also probes the new node through the running core's SOCKS inbound (`proxy_test::probe_switched_node`): two requests to `https://www.gstatic.com/generate_204`, four seconds each, so one dropped connection does not count. The probe measures the connection the user actually gets, unlike the temporary-core tests on the node cards. When both attempts fail and the node is still the selected one, the switch is logged as an error and the toast says `The node does not answer. Choose another node.` instead of leaving the user on a silent exit. Nodes are only probed on the live path, because the restart path (and `auto_failover`) may end up serving a different node than the one that was clicked.
+   After a live switch the app also probes the new node through the running core's SOCKS inbound (`proxy_test::probe_switched_node`): two requests to `https://www.gstatic.com/generate_204`, four seconds each, so one dropped connection does not count. The probe measures the connection the user actually gets, unlike the temporary-core tests on the node cards. When both attempts fail and the node is still the selected one, the switch is logged as an error and the toast says `The node does not answer. Choose another node.` instead of leaving the user on a silent exit.
 
 6. When a restart is used for a node the running config does not contain, `prepare_with_settings` still falls back to the first runnable node so the core does not stay down. That fallback is no longer silent: `start_subscription_with_engine` reads the tag the prepared config actually points at (`runtime_node_key`), persists that node as the engine selection and returns a warning (`The selected node cannot be run by Xray-core. The core is using <node> instead.`). The Proxies page logs the warning as an error, shows it as the toast and refreshes the node list, so the highlighted card matches the node serving traffic instead of staying on the clicked one.
 7. Temporary test cores never substitute a node either. `select_proxy_uri` returns `The selected node cannot be run by Xray-core.` when the requested key is absent from the subscription, so a card can no longer show measurements that belong to a different node.
@@ -393,33 +394,14 @@ The following conditions trigger the restart fallback or make the action unavail
 - The subscription is a full Xray JSON config (no `HotSwitch`).
 - The running config has no API port.
 - The clicked node is not in the `hot.nodes` list (for example, it was filtered out by `outbound_is_unbuildable`, or the protocol cannot be converted to an outbound).
-- `auto_failover` is enabled: the config intentionally does not record `HotSwitch`, so manual selection has no effect; clicking a node triggers the restart fallback, but after restart the balancer is still controlled by observatory.
 - The core is not running.
 - The core is running a different subscription (`switch_to_node` returns `The proxy core is running a different subscription.`).
 
 ### 2.6 Automatic failover
 
-When `auto_failover = true` and the config has an API:
+The engine-level `auto_failover` switch (Xray observatory `leastPing` / sing-box `urltest`) was removed: it fought manual node selection and could not express a user-defined backup order. Automatic failover now lives in the application, as an ordered primary/backup chain managed on the Failover page; see 2.9.
 
-- The balancer adds:
-
-  ```json
-  "strategy": {"type": "leastPing"}
-  ```
-
-- An observatory is added:
-
-  ```json
-  {
-    "subjectSelector": ["cloak-node-"],
-    "probeUrl": "https://www.google.com/generate_204",
-    "probeInterval": "60s",
-    "enableConcurrency": true
-  }
-  ```
-
-- Xray probes all nodes concurrently every 60 seconds, and the balancer automatically selects the node with the lowest reachable latency; if a node stops responding, traffic is removed from it automatically.
-- Manual node selection is ignored; the UI still displays the selected node name from the subscription, but the actual exit is determined by observatory.
+Every hot-switchable config therefore keeps its `HotSwitch` metadata, so both the Proxies page and the failover monitor can move the running core without a restart.
 
 ### 2.7 Traffic statistics
 
@@ -443,19 +425,31 @@ sing-box does not have an Xray-style balancer; it uses a **selector** outbound g
   ```
 
   This switches the selector without restarting the process. The Clash API is bound to `127.0.0.1` only and the request uses a short timeout; a failure falls back to `reload_running_subscription`.
-- With **auto failover** enabled, the group is a `urltest` group instead, probing every node and keeping traffic on the fastest reachable one. As with Xray, manual selection cannot override it, so clicking a node falls back to a restart.
 - Full-config subscriptions have no `HotSwitch` metadata: clicking a node restarts the core, same as Xray.
+
+### 2.9 App-level failover groups
+
+The Failover page (`src/components/failover.rs`, `src/services/failover.rs`) provides automatic failover at the application level. A subscription can have several named groups, each an ordered chain of nodes, and the user picks the group the monitor follows:
+
+- Groups live in `failover_groups(id, subscription_id, name, active)` and their node lists in `failover_group_nodes(group_id, position, node_key)`; position 0 is the primary and the rest are backups in order. At most one group per subscription has `active = 1`. Creating a group leaves it inactive; the **Activate group** button on the group header is the only action that enables it, and switching the edited group (the tab bar) never changes which group is active. Deleting the active group leaves no group active. The active group's header is highlighted, so it stays distinguishable from the group currently being edited. `failover_state(subscription_id, enabled)` still stores the header Auto Failover switch, which defaults to off. Changing the subscription URL clears the groups and the switch, because the node keys belong to the old payload.
+- The group bar always starts with the **New group** tile; existing groups are listed to its right.
+- A chain that existed before groups is migrated once at startup: it becomes a group named “Default” and the old `failover_chain` table is dropped.
+- `run_failover` (started once by `App`) only acts while a core is running, the switch is on, and the active group has at least two usable nodes. Every 30 s it requests `https://www.gstatic.com/generate_204` through the running core's SOCKS inbound (`proxy_test::probe_switched_node`), which exercises exactly the node carrying traffic instead of a temporary test core.
+- Two consecutive failed probes (each probe already retries twice) move the core with `switch_to_node` to the next node of the active group's chain; the last entry wraps back to the primary. The existing switch path persists the new node, so the Proxies page and the next start follow the change. The failure streak is reset whenever the monitored subscription or node changes.
+- Chain entries whose node disappeared after a subscription refresh are skipped; fewer than two remaining entries disables the monitor. Only the selected subscription is configurable for now.
 
 ---
 
 ## 3. Network page features
 
-All checks on the Network page target the **currently running core** and are sent through its SOCKS inbound, so the result describes the actual connection used for service traffic, rather than a separate test instance.
+The Network page inspects the node chosen in its header selector. When that node is the one the running core serves, checks go through the running core's SOCKS inbound and describe the live connection. Any other node — or any node while the core is not running — is probed through a temporary core, so it can be inspected without disturbing the live connection.
 
 ### 3.1 Page state and entry points
 
-- The header shows the current node name and `SOCKS 127.0.0.1:<port>`.
-- When the core is not running, it shows the banner “Start the proxy core first,” and all test buttons are disabled.
+- The header shows a selector with the selected subscription's nodes and, underneath it, the node name plus `SOCKS 127.0.0.1:<port>` when the running core serves that node, or `Temporary test core` when a throwaway core will be used.
+- When no subscription or node is available, the banner says so and all test buttons are disabled.
+- The running core can only answer for the node it serves. Selecting another node switches the page to a temporary probe and its results stay on the page; the selector defaults to the app's selected node, so the live connection stays the default target.
+- The page follows the core state while it stays open: the sidebar and the dashboard can start or stop the core, and `ProxyCoreService::status()` is only a snapshot, so the page polls it into a signal like the sidebar indicator does. Without that poll the header kept showing the state it was last rendered with.
 - The top **Test** button launches four checks at once:
   - Google Exit;
   - IPPure;
@@ -463,16 +457,16 @@ All checks on the Network page target the **currently running core** and are sen
   - Service Access (including Google Ping).
 - Each card has its own **Test / Re-test** button.
 - The Service Access card has a **Choose** button next to its test button; it opens the service picker modal described in 3.4, so the watched services are edited in one place instead of through a row of selects.
-- While any check is running, the top button shows a spinning icon and is disabled.
-- Results are stored in an app-level signal; switching to another page and back does not lose them, and checks that are still running are not canceled when leaving the page.
-- When the selected subscription + selected node key changes, all Network results are cleared to avoid showing the previous node’s results under the new node.
+- While any check is running, the top button shows a spinning icon and the node selector is disabled.
+- Results for the active node are stored in app-level signals: switching to another page and back does not lose them, and checks that are still running are not canceled when leaving the page. Results for another node are page-local and are canceled together with the page.
+- When the selected subscription + selected node key changes, the active-node results are cleared to avoid showing the previous node’s results under the new node; picking another node on this page clears the page-local results.
 - Late check results verify the `owner`; if the node changed in the meantime, the result is discarded and not written back.
 
 ### 3.2 Google Exit
 
 Implementation: `network_test::test_google_exit` → `proxy_test::probe_google_exit`.
 
-- Accesses the current core through the SOCKS client.
+- Accesses the selected core through the SOCKS client: the running core for the active node, a temporary core for any other node.
 - Runs in parallel:
   - Google Search page location footer / “my location” answer card;
   - YouTube page country judgment from Google;
@@ -610,7 +604,7 @@ Latency testing does not go through the main core; instead, for each node under 
 
 ### 4.2 Differences between the test config and main config
 
-The shared principle is the same for both engines: keep what affects reachability (protocol, TLS, mux, sniffing), and drop what only adds overhead or privilege requirements (routing, DNS, FakeDNS, TUN, LAN, auto failover, API/balancer).
+The shared principle is the same for both engines: keep what affects reachability (protocol, TLS, mux, sniffing), and drop what only adds overhead or privilege requirements (routing, DNS, FakeDNS, TUN, LAN, API/balancer).
 
 For Xray node-link subscriptions, `prepare_for_test` derives a `test_settings` configuration:
 
@@ -624,7 +618,6 @@ For Xray node-link subscriptions, `prepare_for_test` derives a `test_settings` c
 | Custom bypass list                      | Cleared                                           |
 | Bypass mainland China / private network | Off                                               |
 | TUN                                     | Off                                               |
-| Auto failover                           | Off                                               |
 | LAN                                     | Off                                               |
 | API / balancer                          | Not generated                                     |
 | Routing                                 | Fixed to empty rules + `domainStrategy: AsIs`     |
@@ -959,7 +952,6 @@ xray_mux_xudp_concurrency
 xray_mux_proxy_udp443
 xray_local_socks_port
 xray_local_http_port
-xray_auto_failover
 xray_test_concurrency
 xray_ipv6_enabled
 xray_local_dns
@@ -988,7 +980,6 @@ xray_lan_password
 | Mux concurrency         | `8`       | `mux.concurrency`                         | 1–1024                                                                      |
 | XUDP concurrency        | `16`      | `mux.xudpConcurrency`                     | 0 means do not write the XUDP field                                         |
 | QUIC (UDP 443) via mux  | `reject`  | `mux.xudpProxyUDP443`                     | `reject` / `allow` / `skip`                                                 |
-| Auto failover           | Off       | balancer + observatory                    | See 2.6                                                                     |
 | Test concurrency        | `8`       | **Not written**                           | Only controls test process count; saving does not restart the core          |
 | SOCKS port              | `2080`    | Local SOCKS inbound `port`                | Preferred value; another free port is used if occupied                      |
 | HTTP port               | `2081`    | Local HTTP inbound `port`                 | Must differ from SOCKS                                                      |
@@ -1271,7 +1262,6 @@ Generation flow:
 | Mux                                            | Append to proxy outbounds without `mux`                                        |
 | Fragment                                       | Append                                                                         |
 | Routing / bypass / block ads / domain strategy | Keep the subscription’s own routing without overriding                         |
-| Auto failover                                  | Not applied                                                                    |
 | Hot switch                                     | Not generated                                                                  |
 | Stats API                                      | Appended if there is no `api` conflict                                         |
 | Test core                                      | Only rebinds inbound ports                                                     |
@@ -1287,7 +1277,7 @@ How the tabs map to the generated config:
 | Tab      | Generated config                                                                                                              |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | General  | `log`, the loopback `mixed` inbound, the LAN `mixed` inbound with optional auth; IPv6 affects DNS strategy and AAAA handling   |
-| Routing  | `route.rules` + the final outbound: `rules` / `global` / `direct`, CN and ad rule-sets, reject actions for ads and QUIC, custom rules, and `selector` vs `urltest` for the node group. `route.default_domain_resolver` always points at the local resolver so outbound server names resolve without looping through the proxy |
+| Routing  | `route.rules` + the final outbound: `rules` / `global` / `direct`, CN and ad rule-sets, reject actions for ads and QUIC, custom rules, and the `selector` node group. `route.default_domain_resolver` always points at the local resolver so outbound server names resolve without looping through the proxy |
 | DNS      | `dns.servers`, `dns.final`, `dns.strategy`, the `fakeip` server and its ranges, plus a `local` bootstrap server when the local resolver is a hostname |
 | TUN      | a `tun` inbound with `address`, `mtu`, `stack`, `auto_route`, `strict_route`, `auto_redirect`                                  |
 | Advanced | inbound sniffing and the `sniff` / `override` route actions, outbound `multiplex` and `tcp_fast_open`, `experimental.cache_file` |
@@ -1295,12 +1285,12 @@ How the tabs map to the generated config:
 | Tab       | Options                                                                                                                                         |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | General   | Log level, log timestamps, IPv6, mixed (SOCKS+HTTP) port, LAN access, LAN port, LAN address readout, LAN username/password                       |
-| Routing   | Routing mode (`rules` / `global` / `direct`), auto failover, bypass mainland China, bypass LAN/private, block ads, block QUIC, custom rules       |
+| Routing   | Routing mode (`rules` / `global` / `direct`), bypass mainland China, bypass LAN/private, block ads, block QUIC, custom rules                |
 | DNS       | DNS strategy, local resolver, remote resolver, FakeDNS with IPv4/IPv6 pools                                                                     |
 | TUN       | Enable TUN, interface name, MTU, IPv4 address, stack, auto route, strict route, auto redirect                                                    |
 | Advanced  | Sniffing and destination override, multiplex protocol / max connections / padding, TCP Fast Open, cache file                                    |
 
-Defaults: `info` logs with timestamps; IPv6 on; mixed port `2080`; LAN off at `2090`; routing mode `rules`; auto failover off; bypass China and private networks on; ads and QUIC off; no custom rules; DNS strategy `prefer_ipv4` with empty resolvers; FakeDNS off (`198.18.0.0/15`, `fc00::/18`); TUN off (`cloak0`, MTU `1500`, `172.19.0.1/30`, stack `mixed`, auto route on, strict route and auto redirect off); sniffing on with override; mux off (`h2mux`, 4 connections, padding off); TCP Fast Open and cache file off.
+Defaults: `info` logs with timestamps; IPv6 on; mixed port `2080`; LAN off at `2090`; routing mode `rules`; bypass China and private networks on; ads and QUIC off; no custom rules; DNS strategy `prefer_ipv4` with empty resolvers; FakeDNS off (`198.18.0.0/15`, `fc00::/18`); TUN off (`cloak0`, MTU `1500`, `172.19.0.1/30`, stack `mixed`, auto route on, strict route and auto redirect off); sniffing on with override; mux off (`h2mux`, 4 connections, padding off); TCP Fast Open and cache file off.
 
 With LAN access enabled, the General tab also shows a read-only **LAN address** row directly below the port field: a single `MIXED <LAN IP>:<port>` chip. While sing-box is running it shows the port the core actually bound (`ProxyCoreStatus.lan_socks_port`), which can differ from the configured value when the preferred port was busy; while the core is stopped it shows the configured `lan_port`. If the machine's LAN address cannot be detected, the chip shows “LAN IP” and a hint asks for its network IP instead.
 
@@ -1342,7 +1332,6 @@ Settings → General → **Preferences** holds one switch, **Update through the 
 | ------------------------------------------------ | ---------- | ------------------------------------ | ------------------------------------------------------------ |
 | Log level                                        | Yes        | Yes                                  | Both engines read config only at startup                     |
 | Mux / XUDP / UDP443                              | Yes        | Yes                                  | Xray: mux / XUDP / UDP443; sing-box: multiplex / TFO         |
-| Auto failover                                    | Yes        | Yes                                  |                                                              |
 | Test concurrency                                 | Yes        | **No**                               | Xray only; not part of the Xray config                       |
 | Local SOCKS/HTTP ports                           | Yes        | Yes                                  | Xray uses a SOCKS+HTTP pair; sing-box uses one mixed port. Preferred on next startup; a free port is chosen if occupied |
 | LAN on/off / credentials                         | Yes        | Yes                                  |                                                              |
@@ -1370,13 +1359,12 @@ sing-box follows the same rule with one difference: there is no test-concurrency
 1. **Only one main core can run at a time.** Starting a new subscription stops the old core first.
 2. **`tun_stack` is saved but not written to the Xray config.** Xray TUN currently uses the built-in network stack.
 3. **Full Xray JSON subscriptions do not support hot-switching.** Clicking a node card restarts the core, but the config contents do not change.
-4. **When auto failover is enabled, manual node selection has no effect.** Xray's balancer uses observatory `leastPing`; sing-box uses a `urltest` group. Both choose the exit themselves.
-5. **Speed-test results are not persisted.** Latency / packet loss / Google exit are persisted; download / upload exist only in memory.
-6. **System proxy support is Linux + GNOME only.**
-7. **Geo rules depend on manually downloaded geodata.** When the relevant files are missing (`geosite.dat` / `geoip.dat` for Xray, `geosite-cn.srs` and friends for sing-box), those rules are skipped instead of erroring.
-8. **TUN capability is tied to the specific binary file.** After updating the core, the permission must be re-granted.
-9. **DNS Leak detection is heuristic**: it compares resolver country to exit country; when geolocation is unknown, only `Mixed` can be reported.
-10. **Network checks depend on third-party services** (Google, Cloudflare, ipwho.is, IPPure, ipleak.net, BrowserLeaks). If those services are unreachable, the checks fail but the proxy itself is unaffected.
+4. **Speed-test results are not persisted.** Latency / packet loss / Google exit are persisted; download / upload exist only in memory.
+5. **System proxy support is Linux + GNOME only.**
+6. **Geo rules depend on manually downloaded geodata.** When the relevant files are missing (`geosite.dat` / `geoip.dat` for Xray, `geosite-cn.srs` and friends for sing-box), those rules are skipped instead of erroring.
+7. **TUN capability is tied to the specific binary file.** After updating the core, the permission must be re-granted.
+8. **DNS Leak detection is heuristic**: it compares resolver country to exit country; when geolocation is unknown, only `Mixed` can be reported.
+9. **Network checks depend on third-party services** (Google, Cloudflare, ipwho.is, IPPure, ipleak.net, BrowserLeaks). If those services are unreachable, the checks fail but the proxy itself is unaffected.
 11. **The temp core for full JSON subscriptions only rebinds ports** (Xray only). If the subscription itself includes TUN or other special inbounds, the temp core may require extra conditions; it does not remove those inbounds automatically.
 12. **Mux / fragment logic is still appended for full Xray JSON subscriptions**, but the subscription’s own `dialerProxy` takes precedence.
 13. **Port settings are preferred values**; the actual startup port may change if blocked, and the UI and system proxy always use the actual port.
@@ -1391,7 +1379,7 @@ sing-box follows the same rule with one difference: there is no test-concurrency
 | Core lifecycle, engine selection, startup/stop/switching, TUN permission, traffic stats | `src/services/proxy_core.rs`                                 |
 | Xray config generation, routing, DNS, FakeDNS, TUN, balancer          | `src/services/xray_config.rs`                                |
 | Settings structure, validation, persistence, restart detection        | `src/services/xray_settings.rs`                              |
-| sing-box config generation, selector/urltest, routing, DNS, TUN, `.srs` rules | `src/services/sing_box_config.rs`                     |
+| sing-box config generation, selector group, routing, DNS, TUN, `.srs` rules | `src/services/sing_box_config.rs`                     |
 | sing-box settings structure, validation, persistence                  | `src/services/sing_box_settings.rs`                          |
 | Subscription parsing, node key, base64, country flags                 | `src/services/subscription_manager.rs`                       |
 | Automatic subscription refresh, due check, failure backoff            | `src/services/subscription_updater.rs`                       |

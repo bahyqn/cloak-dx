@@ -423,6 +423,52 @@
     overflow-wrap: anywhere;
 }
 
+/* Subscription QR code dialog */
+.qr-modal {
+    max-width: 380px;
+}
+
+.qr-code-frame {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 12px;
+    background: #ffffff;
+    border-radius: 12px;
+    align-self: center;
+}
+
+.qr-code-frame img {
+    display: block;
+    width: 240px;
+    height: 240px;
+    image-rendering: pixelated;
+}
+
+.qr-subscription-name {
+    margin: 0;
+    text-align: center;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.qr-subscription-url {
+    margin: 0;
+    text-align: center;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+.qr-hint {
+    margin: 0;
+    text-align: center;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
 .sub-card.selected {
     border-color: var(--accent-color);
     background: rgba(59, 130, 246, 0.08);
@@ -492,6 +538,9 @@
     min-height: 0;
     box-sizing: border-box;
     overflow: hidden;
+    /* The node list scrolls inside this column, so its scrollbar sits at the
+       window edge instead of being pushed inward by the app-wide padding. */
+    padding-right: 0.5rem;
 }
 
 .proxies-page {
@@ -520,6 +569,15 @@
     overscroll-behavior-y: contain;
     scrollbar-gutter: stable;
     scroll-behavior: smooth;
+    /* Keep the cards off the scrollbar without pushing the scrollbar itself
+       back into the window. */
+    padding-right: 0.75rem;
+}
+
+/* Compact toolbar action that scrolls the node list to the active card. */
+.locate-node-btn {
+    width: auto;
+    padding: 9px 12px;
 }
 
 .proxies-page .node-card {
@@ -800,6 +858,29 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* Node selector in the Network header, to the left of the node label. The
+   hint keeps showing which connection the checks will use. */
+.network-node-picker {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.network-node-select {
+    width: auto;
+    min-width: 220px;
+    max-width: 360px;
+    text-overflow: ellipsis;
+}
+
+/* The hint sits to the right of the selector and keeps the node name and
+   proxy endpoint on the same line. */
+.network-node-picker .settings-hint {
+    min-width: 0;
 }
 
 .network-run-btn {
@@ -1468,4 +1549,425 @@ button.status-indicator:hover .status-power {
 .modal-footer .btn-secondary {
     min-width: 130px;
     padding: 10px 18px;
+}
+
+/* ------------------------------------------------------------- Failover */
+
+.failover-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 24px;
+}
+
+.failover-header-text .page-title {
+    margin-bottom: 4px;
+}
+
+.failover-subtitle {
+    margin: 0;
+    max-width: 640px;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+}
+
+/* Header switch: a labelled, outlined control instead of a bare toggle. */
+.failover-toggle {
+    flex: 0 0 auto;
+    gap: 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    background: var(--glass-bg);
+}
+
+.failover-toggle-label {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+
+.failover-toggle.is-disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.failover-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    padding: 1.25rem 1.5rem;
+    border: 1px solid var(--glass-border);
+    border-radius: 16px;
+    background: var(--glass-bg);
+}
+
+.failover-card + .failover-card {
+    margin-top: 1rem;
+}
+
+.failover-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.failover-card-header h3 {
+    margin: 0;
+    font-size: 1.05rem;
+}
+
+.failover-card-hint {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.failover-sub-name {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.failover-sub-name strong {
+    font-size: 1rem;
+}
+
+.failover-sub-name span {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.failover-badge {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.failover-badge.off {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--text-secondary);
+}
+
+.failover-badge.warning {
+    color: var(--warning-color);
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.3);
+}
+
+.failover-badge.on {
+    color: var(--success-color);
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.3);
+}
+
+.failover-badge.idle {
+    color: var(--text-secondary);
+    background: rgba(148, 163, 184, 0.12);
+}
+
+.failover-running-node {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.failover-running-node i {
+    color: var(--success-color);
+}
+
+.failover-description {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.failover-description.warning {
+    color: var(--warning-color);
+}
+
+.failover-empty,
+.failover-empty-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 18px;
+    border: 1px dashed var(--glass-border);
+    border-radius: 12px;
+    background: rgba(148, 163, 184, 0.07);
+    color: var(--text-secondary);
+}
+
+.failover-empty-card {
+    margin-top: 1rem;
+}
+
+.failover-empty p,
+.failover-empty-card p {
+    margin: 0;
+    font-size: 0.9rem;
+}
+
+.failover-empty i,
+.failover-empty-card i {
+    font-size: 1.1rem;
+}
+
+.failover-chain {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.failover-node-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    background: rgba(148, 163, 184, 0.06);
+}
+
+.failover-node-row.missing {
+    border-style: dashed;
+    opacity: 0.75;
+}
+
+.failover-node-marker {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--glass-border);
+    border-radius: 50%;
+    background: var(--glass-bg);
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.failover-node-marker.primary {
+    border-color: var(--accent-color);
+    background: var(--accent-color);
+    color: #ffffff;
+}
+
+.failover-node-info {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.failover-node-name {
+    overflow: hidden;
+    font-size: 0.95rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.failover-node-detail {
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    overflow-wrap: anywhere;
+}
+
+.failover-role {
+    flex: 0 0 auto;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.failover-role.primary {
+    background: rgba(59, 130, 246, 0.14);
+    color: var(--accent-color);
+}
+
+.failover-row-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.failover-row-actions .btn-icon {
+    padding: 6px;
+}
+
+.failover-row-actions .btn-icon:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.failover-row-actions .btn-icon:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: rgba(148, 163, 184, 0.18);
+}
+
+.failover-add-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--glass-border);
+}
+
+.failover-add-icon {
+    color: var(--text-secondary);
+}
+
+.failover-node-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 520px;
+}
+
+.failover-add-empty {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+/* Named failover groups: the create tile stays first, the existing groups
+   scroll to its right, and a group's own Activate button (not tab selection)
+   decides which chain the monitor follows. */
+.failover-groups-bar {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+}
+
+.failover-group-create {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border: 1px dashed var(--accent-color);
+    border-radius: 999px;
+    background: rgba(59, 130, 246, 0.08);
+    color: var(--accent-color);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.failover-group-create:hover:not(:disabled) {
+    background: rgba(59, 130, 246, 0.18);
+}
+
+.failover-group-create:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.failover-group-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+
+.failover-group-none {
+    align-self: center;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.failover-group-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.failover-group-tab:hover {
+    color: var(--text-primary);
+    background: rgba(148, 163, 184, 0.12);
+}
+
+.failover-group-tab.selected {
+    color: var(--accent-color);
+    border-color: var(--accent-color);
+    background: rgba(59, 130, 246, 0.12);
+}
+
+.failover-group-tab i {
+    font-size: 0.75rem;
+}
+
+.failover-group-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+/* The active group is the one automatic failover follows; the highlighted
+   header makes that visible without changing which group is being edited. */
+.failover-group-header.active {
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.08);
+}
+
+.failover-group-header.active .failover-group-name {
+    border-color: rgba(16, 185, 129, 0.55);
+}
+
+.failover-group-name {
+    flex: 1 1 220px;
+    width: auto;
+    min-width: 0;
+    max-width: 420px;
+    font-weight: 600;
+}
+
+.failover-group-active {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--success-color);
+    font-size: 0.8rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.failover-group-header .btn-primary {
+    width: auto;
+    padding: 8px 14px;
+    font-size: 0.82rem;
+    white-space: nowrap;
+}
+
+.failover-group-header .btn-icon {
+    margin-left: auto;
+    padding: 8px;
 }

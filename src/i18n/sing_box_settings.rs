@@ -86,12 +86,6 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "Rule follows the routing rules below, Global proxies every connection, Direct disables the proxy",
         "Rule 按下方路由规则分流，Global 代理所有连接，Direct 禁用代理",
     ),
-    ("Node Selection", "节点选择"),
-    ("Auto failover", "自动故障转移"),
-    (
-        "Probe every node and keep traffic on the fastest reachable one; manual node selection is ignored",
-        "探测所有节点并将流量保持在最快且可达的节点上；手动选择的节点会被忽略",
-    ),
     ("Bypass", "绕过"),
     ("Bypass mainland China", "绕过中国大陆"),
     ("Send Chinese domains and IPs direct", "让中国域名和 IP 直连"),

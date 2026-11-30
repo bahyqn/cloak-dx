@@ -315,7 +315,8 @@ fn extract_executable(
         let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-            if PathBuf::from(entry.name())
+            let entry_name = entry.name().map_err(|error| error.to_string())?;
+            if PathBuf::from(&*entry_name)
                 .file_name()
                 .and_then(|name| name.to_str())
                 == Some(target)

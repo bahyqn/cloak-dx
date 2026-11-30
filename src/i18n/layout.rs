@@ -4,6 +4,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Toggle sidebar", "切换侧边栏"),
     ("Dashboard", "仪表盘"),
     ("Proxies", "代理"),
+    ("Failover", "故障转移"),
     ("Subscribes", "订阅"),
     ("Network", "网络"),
     ("Logs", "日志"),

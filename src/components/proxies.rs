@@ -20,8 +20,9 @@ use crate::{
         proxy_core::ProxyCoreService,
         proxy_test::{self, GoogleExitResult, SpeedTestResult},
         subscription_manager::{
-            filter_nodes_for_engine, parse_subscription_nodes, subscription_node_country_code,
-            subscription_node_key, SubscriptionNode,
+            engine_understands, filter_nodes_for_engine, parse_subscription_nodes,
+            refresh_subscription, subscription_node_country_code, subscription_node_key,
+            SubscriptionNode,
         },
         xray_settings::XraySettings,
     },
@@ -336,6 +337,9 @@ pub fn ProxiesPage() -> Element {
         hide_without_exit(),
     );
     sort_node_cards(&mut node_cards, current_sort_mode);
+    // The filters can hide the selected node; the locate button has nothing to
+    // scroll to then.
+    let has_selected_card = node_cards.iter().any(|card| card.selected);
 
     let node_service = Arc::clone(&proxy_core);
     let node_database = Arc::clone(&database);
@@ -458,41 +462,82 @@ pub fn ProxiesPage() -> Element {
                     format!("Switched proxy core to {}.", engine_option_label(&target)),
                 );
                 data_revision.with_mut(|revision| *revision += 1);
-                if was_running {
+                // Xray cannot run sing-box JSON or Clash YAML. When the stored
+                // payload is in one of those formats, ask the provider for the
+                // v2ray link list before the new core is started, otherwise
+                // the switch would leave Xray with nothing it can dial.
+                let selected_subscription = switch_database.selected_subscription().ok().flatten();
+                let refresh_needed = selected_subscription.as_ref().is_some_and(|subscription| {
+                    !engine_understands(&target, &subscription.raw_config)
+                });
+                if refresh_needed || was_running {
                     let restart_database = Arc::clone(&switch_database);
                     let restart_core = Arc::clone(&switch_core);
                     let restart_logs = switch_logs;
                     let restart_label = engine_option_label(&target);
+                    let target_engine = target.clone();
+                    let mut refresh_revision = data_revision;
                     spawn_forever(async move {
-                        let result = tokio::task::spawn_blocking(move || {
-                            restart_core.start_selected_subscription(&restart_database)
-                        })
-                        .await;
-                        match result {
-                            Ok(Ok(_)) => {}
-                            Ok(Err(message)) => {
-                                show_proxy_toast(
-                                    switch_toast_message,
-                                    switch_toast_generation,
-                                    format!("{restart_label}: {message}"),
-                                );
-                                restart_logs.record(
-                                    LogLevel::Error,
-                                    "Proxy core",
-                                    format!("Failed to start {restart_label}: {message}"),
-                                );
+                        if let Some(subscription) = selected_subscription {
+                            if refresh_needed {
+                                // The previous core was stopped by
+                                // `select_core`, so this goes out directly.
+                                let socks_port = restart_core.status().socks_port;
+                                match refresh_subscription(
+                                    &restart_database,
+                                    &subscription,
+                                    socks_port,
+                                    &target_engine,
+                                )
+                                .await
+                                {
+                                    Ok(()) => {
+                                        refresh_revision.with_mut(|revision| *revision += 1);
+                                    }
+                                    Err(message) => {
+                                        restart_logs.record(
+                                            LogLevel::Error,
+                                            "Subscriptions",
+                                            format!(
+                                                "Could not fetch a {restart_label} payload for {}: {message}",
+                                                subscription.name
+                                            ),
+                                        );
+                                    }
+                                }
                             }
-                            Err(error) => {
-                                show_proxy_toast(
-                                    switch_toast_message,
-                                    switch_toast_generation,
-                                    format!("{restart_label}: {error}"),
-                                );
-                                restart_logs.record(
-                                    LogLevel::Error,
-                                    "Proxy core",
-                                    format!("Failed to start {restart_label}: {error}"),
-                                );
+                        }
+                        if was_running {
+                            let result = tokio::task::spawn_blocking(move || {
+                                restart_core.start_selected_subscription(&restart_database)
+                            })
+                            .await;
+                            match result {
+                                Ok(Ok(_)) => {}
+                                Ok(Err(message)) => {
+                                    show_proxy_toast(
+                                        switch_toast_message,
+                                        switch_toast_generation,
+                                        format!("{restart_label}: {message}"),
+                                    );
+                                    restart_logs.record(
+                                        LogLevel::Error,
+                                        "Proxy core",
+                                        format!("Failed to start {restart_label}: {message}"),
+                                    );
+                                }
+                                Err(error) => {
+                                    show_proxy_toast(
+                                        switch_toast_message,
+                                        switch_toast_generation,
+                                        format!("{restart_label}: {error}"),
+                                    );
+                                    restart_logs.record(
+                                        LogLevel::Error,
+                                        "Proxy core",
+                                        format!("Failed to start {restart_label}: {error}"),
+                                    );
+                                }
                             }
                         }
                     });
@@ -552,6 +597,30 @@ pub fn ProxiesPage() -> Element {
                             selected: sort_mode() == SortMode::Download,
                             "{i18n.t(\"Download speed\")}"
                         }
+                    }
+                    button {
+                        id: "locate-node-btn",
+                        class: "btn-secondary locate-node-btn",
+                        title: i18n.t("Locate selected node"),
+                        "aria-label": i18n.t("Locate selected node"),
+                        // The Proxies page can hold hundreds of cards; bring
+                        // the active one into view instead of making the user
+                        // scroll back to it after sorting or testing.
+                        disabled: !has_selected_card,
+                        onclick: move |_| {
+                            document::eval(
+                                "const card = document.querySelector('#node-grid .node-card.active');\n\
+                                 if (card) {\n\
+                                     card.scrollIntoView({ block: 'center', behavior: 'smooth' });\n\
+                                     card.animate(\n\
+                                         [{ boxShadow: '0 0 0 4px rgba(59, 130, 246, 0.75)' },\n\
+                                          { boxShadow: '0 0 0 0 rgba(59, 130, 246, 0)' }],\n\
+                                         { duration: 700, iterations: 2 },\n\
+                                     );\n\
+                                 }",
+                            );
+                        },
+                        i { class: "fa-solid fa-crosshairs" }
                     }
                     button {
                         id: "test-all-btn",

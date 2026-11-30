@@ -23,6 +23,18 @@ pub struct Subscription {
     pub selected_node_key: Option<String>,
 }
 
+/// One named failover chain.
+///
+/// `nodes` is ordered: the first entry is the primary node and the rest are
+/// backups. `active` marks the group the monitor follows for its subscription.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FailoverGroup {
+    pub id: i64,
+    pub name: String,
+    pub active: bool,
+    pub nodes: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoreInstall {
     pub engine: String,
@@ -146,6 +158,23 @@ impl Database {
                      engine TEXT NOT NULL,
                      node_key TEXT NOT NULL,
                      PRIMARY KEY (subscription_id, engine)
+                 );
+                 CREATE TABLE IF NOT EXISTS failover_groups (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+                     name TEXT NOT NULL,
+                     active INTEGER NOT NULL DEFAULT 0,
+                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );
+                 CREATE TABLE IF NOT EXISTS failover_group_nodes (
+                     group_id INTEGER NOT NULL REFERENCES failover_groups(id) ON DELETE CASCADE,
+                     position INTEGER NOT NULL,
+                     node_key TEXT NOT NULL,
+                     PRIMARY KEY (group_id, position)
+                 );
+                 CREATE TABLE IF NOT EXISTS failover_state (
+                     subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE,
+                     enabled INTEGER NOT NULL DEFAULT 0
                  );",
         )?;
         for migration in [
@@ -170,6 +199,9 @@ impl Database {
         // Results recorded by an older build predate the engine column and can
         // only have come from Xray, which was the only engine it could start.
         migrate_node_test_results_engine(&mut connection)?;
+        // Builds before named failover groups kept a single chain per
+        // subscription. Move it into a group instead of discarding it.
+        migrate_failover_chains(&mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -349,6 +381,14 @@ impl Database {
         if previous_url.as_deref() != Some(url) {
             transaction.execute(
                 "DELETE FROM engine_node_selection WHERE subscription_id = ?1",
+                [id],
+            )?;
+            transaction.execute(
+                "DELETE FROM failover_groups WHERE subscription_id = ?1",
+                [id],
+            )?;
+            transaction.execute(
+                "DELETE FROM failover_state WHERE subscription_id = ?1",
                 [id],
             )?;
         }
@@ -736,6 +776,185 @@ impl Database {
             )?;
         Ok(())
     }
+
+    /// All named failover groups of a subscription, oldest first.
+    pub fn failover_groups(&self, subscription_id: i64) -> rusqlite::Result<Vec<FailoverGroup>> {
+        let connection = self.connection.lock().expect("database mutex poisoned");
+        let groups = {
+            let mut statement = connection.prepare(
+                "SELECT id, name, active FROM failover_groups
+                 WHERE subscription_id = ?1
+                 ORDER BY id",
+            )?;
+            let rows = statement.query_map([subscription_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let mut node_statement = connection.prepare(
+            "SELECT node_key FROM failover_group_nodes
+             WHERE group_id = ?1
+             ORDER BY position",
+        )?;
+        let mut result = Vec::with_capacity(groups.len());
+        for (id, name, active) in groups {
+            let nodes = node_statement
+                .query_map([id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            result.push(FailoverGroup {
+                id,
+                name,
+                active,
+                nodes,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Group the monitor uses for a subscription: the one marked active.
+    pub fn active_failover_group(
+        &self,
+        subscription_id: i64,
+    ) -> rusqlite::Result<Option<FailoverGroup>> {
+        Ok(self
+            .failover_groups(subscription_id)?
+            .into_iter()
+            .find(|group| group.active))
+    }
+
+    /// Creates a named group and returns its id.
+    ///
+    /// The first group of a subscription becomes the active one, so a newly
+    /// configured subscription always has a chain the monitor can use.
+    /// Creates a named group and returns its id.
+    ///
+    /// A new group is never active on its own: the user enables it explicitly
+    /// with [`Self::set_active_failover_group`], so creating or editing a
+    /// chain cannot change what the monitor follows by accident.
+    pub fn create_failover_group(&self, subscription_id: i64, name: &str) -> rusqlite::Result<i64> {
+        let connection = self.connection.lock().expect("database mutex poisoned");
+        connection.execute(
+            "INSERT INTO failover_groups (subscription_id, name, active)
+             VALUES (?1, ?2, 0)",
+            params![subscription_id, name],
+        )?;
+        Ok(connection.last_insert_rowid())
+    }
+
+    pub fn rename_failover_group(&self, group_id: i64, name: &str) -> rusqlite::Result<()> {
+        self.connection
+            .lock()
+            .expect("database mutex poisoned")
+            .execute(
+                "UPDATE failover_groups SET name = ?1 WHERE id = ?2",
+                params![name, group_id],
+            )?;
+        Ok(())
+    }
+
+    /// Makes `group_id` the group the monitor uses for this subscription.
+    ///
+    /// Exactly one group stays active; the others keep their chains but are
+    /// not consulted.
+    pub fn set_active_failover_group(
+        &self,
+        subscription_id: i64,
+        group_id: i64,
+    ) -> rusqlite::Result<()> {
+        let mut connection = self.connection.lock().expect("database mutex poisoned");
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "UPDATE failover_groups SET active = 0 WHERE subscription_id = ?1",
+            [subscription_id],
+        )?;
+        transaction.execute(
+            "UPDATE failover_groups SET active = 1
+             WHERE id = ?1 AND subscription_id = ?2",
+            params![group_id, subscription_id],
+        )?;
+        transaction.commit()
+    }
+
+    /// Deletes a group and its chain.
+    ///
+    /// Deleting the active group leaves the subscription without an active
+    /// group; the user picks the next one explicitly instead of the app
+    /// silently moving the monitor to a chain it was never told about.
+    pub fn delete_failover_group(&self, group_id: i64) -> rusqlite::Result<()> {
+        self.connection
+            .lock()
+            .expect("database mutex poisoned")
+            .execute("DELETE FROM failover_groups WHERE id = ?1", [group_id])?;
+        Ok(())
+    }
+
+    /// Replaces the chain of one group in one transaction.
+    ///
+    /// `node_keys` is stored in order, so the caller's first item stays the
+    /// primary node. An empty slice leaves the group without a chain.
+    pub fn set_failover_group_nodes(
+        &self,
+        group_id: i64,
+        node_keys: &[String],
+    ) -> rusqlite::Result<()> {
+        let mut connection = self.connection.lock().expect("database mutex poisoned");
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "DELETE FROM failover_group_nodes WHERE group_id = ?1",
+            [group_id],
+        )?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO failover_group_nodes (group_id, position, node_key)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (position, node_key) in node_keys.iter().enumerate() {
+                statement.execute(params![
+                    group_id,
+                    i64::try_from(position).unwrap_or(i64::MAX),
+                    node_key
+                ])?;
+            }
+        }
+        transaction.commit()
+    }
+
+    /// Whether automatic failover is enabled for a subscription.
+    ///
+    /// The chain can be prepared while the feature is off; the switch on the
+    /// Failover page is what lets the monitor use it.
+    pub fn failover_enabled(&self, subscription_id: i64) -> rusqlite::Result<bool> {
+        let connection = self.connection.lock().expect("database mutex poisoned");
+        let enabled: Option<i64> = connection
+            .query_row(
+                "SELECT enabled FROM failover_state WHERE subscription_id = ?1",
+                [subscription_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(enabled.unwrap_or(0) != 0)
+    }
+
+    pub fn set_failover_enabled(
+        &self,
+        subscription_id: i64,
+        enabled: bool,
+    ) -> rusqlite::Result<()> {
+        self.connection
+            .lock()
+            .expect("database mutex poisoned")
+            .execute(
+                "INSERT INTO failover_state (subscription_id, enabled) VALUES (?1, ?2)
+                 ON CONFLICT(subscription_id) DO UPDATE SET enabled = excluded.enabled",
+                params![subscription_id, i64::from(enabled)],
+            )?;
+        Ok(())
+    }
 }
 
 /// Rebuilds `node_test_results` so the engine is part of its primary key.
@@ -773,6 +992,74 @@ fn migrate_node_test_results_engine(connection: &mut Connection) -> rusqlite::Re
          DROP TABLE node_test_results;
          ALTER TABLE node_test_results_with_engine RENAME TO node_test_results;",
     )?;
+    transaction.commit()
+}
+
+/// Moves the pre-group failover chain into the first named group.
+///
+/// Builds before named groups stored one chain per subscription in
+/// `failover_chain`; the on/off switch already lived in `failover_state` and
+/// stays there. The old table is dropped once its rows have been copied.
+fn migrate_failover_chains(connection: &mut Connection) -> rusqlite::Result<()> {
+    let has_old_table: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                       WHERE type = 'table' AND name = 'failover_chain')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_old_table {
+        return Ok(());
+    }
+
+    let transaction = connection.transaction()?;
+    let subscriptions = {
+        let mut statement =
+            transaction.prepare("SELECT DISTINCT subscription_id FROM failover_chain")?;
+        let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for subscription_id in subscriptions {
+        let has_group: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM failover_groups WHERE subscription_id = ?1)",
+            [subscription_id],
+            |row| row.get(0),
+        )?;
+        if has_group {
+            continue;
+        }
+        // The old chain was the only one, so it becomes the active group.
+        // The Auto Failover switch keeps living in `failover_state` and is
+        // not the same decision as "which group is active".
+        transaction.execute(
+            "INSERT INTO failover_groups (subscription_id, name, active)
+             VALUES (?1, 'Default', 1)",
+            [subscription_id],
+        )?;
+        let group_id = transaction.last_insert_rowid();
+        let nodes = {
+            let mut statement = transaction.prepare(
+                "SELECT node_key FROM failover_chain
+                 WHERE subscription_id = ?1
+                 ORDER BY position",
+            )?;
+            let rows = statement.query_map([subscription_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO failover_group_nodes (group_id, position, node_key)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (position, node_key) in nodes.iter().enumerate() {
+                insert.execute(params![
+                    group_id,
+                    i64::try_from(position).unwrap_or(i64::MAX),
+                    node_key
+                ])?;
+            }
+        }
+    }
+    transaction.execute("DROP TABLE failover_chain", [])?;
     transaction.commit()
 }
 
@@ -1508,5 +1795,246 @@ mod tests {
         assert_eq!(results[0].latency_ms, Some(30));
         assert!(!results[0].latency_failed);
         assert_eq!(results[0].packet_loss, Some(0));
+    }
+
+    #[test]
+    fn failover_groups_keep_their_chains_in_order_and_replace_atomically() {
+        let database = Database::in_memory().unwrap();
+        database
+            .add_subscription("Example", "https://example.com/sub", false, "12h", "")
+            .unwrap();
+        let subscription_id = database.subscriptions().unwrap()[0].id;
+        assert!(database
+            .failover_groups(subscription_id)
+            .unwrap()
+            .is_empty());
+
+        let group_id = database
+            .create_failover_group(subscription_id, "Main")
+            .unwrap();
+        let groups = database.failover_groups(subscription_id).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, group_id);
+        assert_eq!(groups[0].name, "Main");
+        // Creating a group never activates it; that is an explicit action.
+        assert!(!groups[0].active);
+        assert!(groups[0].nodes.is_empty());
+
+        database
+            .set_failover_group_nodes(
+                group_id,
+                &[
+                    "primary".to_string(),
+                    "backup-1".to_string(),
+                    "backup-2".to_string(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            database.failover_groups(subscription_id).unwrap()[0].nodes,
+            ["primary", "backup-1", "backup-2"]
+        );
+
+        // Saving a shorter chain must not leave the old tail behind.
+        database
+            .set_failover_group_nodes(group_id, &["primary".to_string()])
+            .unwrap();
+        assert_eq!(
+            database.failover_groups(subscription_id).unwrap()[0].nodes,
+            ["primary"]
+        );
+
+        database.set_failover_group_nodes(group_id, &[]).unwrap();
+        assert!(database.failover_groups(subscription_id).unwrap()[0]
+            .nodes
+            .is_empty());
+    }
+
+    #[test]
+    fn multiple_failover_groups_keep_separate_chains_and_activate_explicitly() {
+        let database = Database::in_memory().unwrap();
+        database
+            .add_subscription("Example", "https://example.com/sub", false, "12h", "")
+            .unwrap();
+        let subscription_id = database.subscriptions().unwrap()[0].id;
+
+        let main = database
+            .create_failover_group(subscription_id, "Main")
+            .unwrap();
+        let spare = database
+            .create_failover_group(subscription_id, "Spare")
+            .unwrap();
+        database
+            .set_failover_group_nodes(main, &["a".to_string(), "b".to_string()])
+            .unwrap();
+        database
+            .set_failover_group_nodes(spare, &["c".to_string(), "d".to_string()])
+            .unwrap();
+        database.rename_failover_group(spare, "Weekend").unwrap();
+
+        let groups = database.failover_groups(subscription_id).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].nodes, ["a", "b"]);
+        assert_eq!(groups[1].name, "Weekend");
+        assert_eq!(groups[1].nodes, ["c", "d"]);
+        // Creating groups leaves every one of them inactive.
+        assert_eq!(groups.iter().filter(|group| group.active).count(), 0);
+        assert!(database
+            .active_failover_group(subscription_id)
+            .unwrap()
+            .is_none());
+
+        // Activating a group must not disturb either chain.
+        database
+            .set_active_failover_group(subscription_id, spare)
+            .unwrap();
+        assert_eq!(
+            database
+                .active_failover_group(subscription_id)
+                .unwrap()
+                .unwrap()
+                .id,
+            spare
+        );
+        assert_eq!(
+            database.failover_groups(subscription_id).unwrap()[0].nodes,
+            ["a", "b"]
+        );
+
+        // Deleting the active group leaves no group active; the user picks
+        // the next one explicitly.
+        database.delete_failover_group(spare).unwrap();
+        let groups = database.failover_groups(subscription_id).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(!groups[0].active);
+        assert_eq!(groups[0].id, main);
+    }
+
+    #[test]
+    fn failover_switch_is_stored_and_reset_with_a_new_url() {
+        let database = Database::in_memory().unwrap();
+        database
+            .add_subscription("Example", "https://example.com/sub", false, "12h", "")
+            .unwrap();
+        let subscription_id = database.subscriptions().unwrap()[0].id;
+        assert!(!database.failover_enabled(subscription_id).unwrap());
+
+        database
+            .set_failover_enabled(subscription_id, true)
+            .unwrap();
+        assert!(database.failover_enabled(subscription_id).unwrap());
+        database
+            .set_failover_enabled(subscription_id, false)
+            .unwrap();
+        assert!(!database.failover_enabled(subscription_id).unwrap());
+
+        database
+            .set_failover_enabled(subscription_id, true)
+            .unwrap();
+        database
+            .update_subscription(
+                subscription_id,
+                "Example",
+                "https://example.com/other",
+                false,
+                "12h",
+                "",
+            )
+            .unwrap();
+        assert!(!database.failover_enabled(subscription_id).unwrap());
+    }
+
+    #[test]
+    fn changing_a_subscription_url_clears_its_failover_groups() {
+        let database = Database::in_memory().unwrap();
+        database
+            .add_subscription("Example", "https://example.com/sub", false, "12h", "")
+            .unwrap();
+        let subscription_id = database.subscriptions().unwrap()[0].id;
+        let group_id = database
+            .create_failover_group(subscription_id, "Main")
+            .unwrap();
+        database
+            .set_failover_group_nodes(group_id, &["primary".to_string(), "backup".to_string()])
+            .unwrap();
+
+        database
+            .update_subscription(
+                subscription_id,
+                "Example",
+                "https://example.com/other",
+                false,
+                "12h",
+                "",
+            )
+            .unwrap();
+        assert!(database
+            .failover_groups(subscription_id)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn an_old_single_chain_is_migrated_into_a_named_group() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE subscriptions (id INTEGER PRIMARY KEY);
+                 CREATE TABLE failover_chain (
+                     subscription_id INTEGER NOT NULL,
+                     position INTEGER NOT NULL,
+                     node_key TEXT NOT NULL,
+                     PRIMARY KEY (subscription_id, position)
+                 );
+                 CREATE TABLE failover_state (
+                     subscription_id INTEGER PRIMARY KEY,
+                     enabled INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE failover_groups (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     subscription_id INTEGER NOT NULL,
+                     name TEXT NOT NULL,
+                     active INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE failover_group_nodes (
+                     group_id INTEGER NOT NULL,
+                     position INTEGER NOT NULL,
+                     node_key TEXT NOT NULL,
+                     PRIMARY KEY (group_id, position)
+                 );
+                 INSERT INTO subscriptions (id) VALUES (1);
+                 INSERT INTO failover_chain VALUES (1, 0, 'primary'), (1, 1, 'backup');
+                 INSERT INTO failover_state VALUES (1, 0);",
+            )
+            .unwrap();
+
+        migrate_failover_chains(&mut connection).unwrap();
+
+        let (name, active): (String, i64) = connection
+            .query_row("SELECT name, active FROM failover_groups", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(name, "Default");
+        assert_eq!(active, 1);
+        let mut statement = connection
+            .prepare("SELECT node_key FROM failover_group_nodes ORDER BY position")
+            .unwrap();
+        let nodes: Vec<String> = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(nodes, ["primary", "backup"]);
+        // The old table is gone once its rows were copied.
+        let old_table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'failover_chain'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_table, 0);
     }
 }

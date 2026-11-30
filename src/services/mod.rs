@@ -2,6 +2,7 @@ pub mod app_log;
 pub mod core_manager;
 pub(crate) mod country;
 pub mod database;
+pub mod failover;
 pub mod geo_assets;
 pub mod network_test;
 pub mod proxy_core;

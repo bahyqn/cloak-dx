@@ -4,15 +4,20 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     // Page header and banners
     ("Network", "网络"),
     ("No active node", "无活动节点"),
-    ("Proxy core is offline", "代理核心未运行"),
+    ("Node to test", "要测试的节点"),
+    ("Temporary test core", "临时测试核心"),
+    (
+        "Select a subscription in Subscribes to choose a node.",
+        "请先在订阅页面选择一个订阅以选择节点。",
+    ),
+    ("No node selected", "未选择节点"),
+    (
+        "Select a subscription in Subscribes; its nodes will appear in the selector above.",
+        "请先在订阅页面选择一个订阅，其节点会显示在上方的选择器中。",
+    ),
     ("Testing...", "测试中..."),
     ("Test", "测试"),
     ("Re-test", "重新测试"),
-    ("Start the proxy core first", "请先启动代理核心"),
-    (
-        "These checks run through the active node. Start the core from the Dashboard, then return here to inspect the connection.",
-        "这些检测通过活动节点运行。请先在仪表盘启动核心，然后返回此处检查连接。",
-    ),
     // Google exit card
     ("Google Exit", "Google 出口"),
     ("Test Google exit", "测试 Google 出口"),

@@ -25,11 +25,6 @@ pub const MUX_XUDP_CONCURRENCY_OPTIONS: &[u16] = &[0, 8, 16, 32, 64];
 pub const DEFAULT_MUX_PROXY_UDP443: &str = "reject";
 pub const MUX_PROXY_UDP443_OPTIONS: &[&str] = &["reject", "allow", "skip"];
 
-/// Xray's observatory probes every node and the `leastPing` balancer strategy
-/// keeps traffic on the lowest-latency one, failing over when it stops
-/// answering.
-pub const FAILOVER_PROBE_URL: &str = "https://www.google.com/generate_204";
-
 /// How many nodes are tested at once. Every tested node runs a temporary core,
 /// so the limit bounds the memory and CPU a test run uses.
 pub const DEFAULT_TEST_CONCURRENCY: u16 = 8;
@@ -93,7 +88,6 @@ const KEY_MUX_XUDP_CONCURRENCY: &str = "xray_mux_xudp_concurrency";
 const KEY_MUX_PROXY_UDP443: &str = "xray_mux_proxy_udp443";
 const KEY_LOCAL_SOCKS_PORT: &str = "xray_local_socks_port";
 const KEY_LOCAL_HTTP_PORT: &str = "xray_local_http_port";
-const KEY_AUTO_FAILOVER: &str = "xray_auto_failover";
 /// Options that only affect node tests, not the config a core runs with.
 const KEY_TEST_CONCURRENCY: &str = "xray_test_concurrency";
 const KEY_IPV6_ENABLED: &str = "xray_ipv6_enabled";
@@ -165,9 +159,6 @@ pub struct XraySettings {
     pub local_socks_port: u16,
     /// Loopback HTTP inbound port, also used for the system proxy.
     pub local_http_port: u16,
-    /// Let Xray pick the lowest-latency node and fail over automatically
-    /// instead of staying on the manually selected node.
-    pub auto_failover: bool,
     /// How many nodes a latency/speed test run probes at once. It does not
     /// change the generated config, so changing it never restarts a running
     /// core.
@@ -228,7 +219,6 @@ impl Default for XraySettings {
             mux_proxy_udp443: DEFAULT_MUX_PROXY_UDP443.to_string(),
             local_socks_port: DEFAULT_LOCAL_SOCKS_PORT,
             local_http_port: DEFAULT_LOCAL_HTTP_PORT,
-            auto_failover: false,
             test_concurrency: DEFAULT_TEST_CONCURRENCY,
             ipv6_enabled: true,
             local_dns: String::new(),
@@ -382,7 +372,7 @@ impl XraySettings {
     pub fn save(&self, database: &Database) -> Result<(), String> {
         self.validate()?;
 
-        let entries: [(&str, String); 41] = [
+        let entries: [(&str, String); 40] = [
             (KEY_LOG_LEVEL, self.log_level.clone()),
             (KEY_DOMAIN_STRATEGY, self.domain_strategy.clone()),
             (KEY_BYPASS_CN, bool_value(self.bypass_cn)),
@@ -409,7 +399,6 @@ impl XraySettings {
             (KEY_MUX_PROXY_UDP443, self.mux_proxy_udp443.clone()),
             (KEY_LOCAL_SOCKS_PORT, self.local_socks_port.to_string()),
             (KEY_LOCAL_HTTP_PORT, self.local_http_port.to_string()),
-            (KEY_AUTO_FAILOVER, bool_value(self.auto_failover)),
             (KEY_TEST_CONCURRENCY, self.test_concurrency.to_string()),
             (KEY_IPV6_ENABLED, bool_value(self.ipv6_enabled)),
             (KEY_LOCAL_DNS, self.local_dns.clone()),
@@ -490,7 +479,6 @@ impl XraySettings {
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|value| *value != 0 && *value != local_socks_port)
             .unwrap_or(defaults.local_http_port);
-        let auto_failover = parse_bool(lookup(KEY_AUTO_FAILOVER), defaults.auto_failover);
         let test_concurrency = lookup(KEY_TEST_CONCURRENCY)
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|value| (1..=MAX_TEST_CONCURRENCY).contains(value))
@@ -559,7 +547,6 @@ impl XraySettings {
             mux_proxy_udp443,
             local_socks_port,
             local_http_port,
-            auto_failover,
             test_concurrency,
             ipv6_enabled,
             local_dns,

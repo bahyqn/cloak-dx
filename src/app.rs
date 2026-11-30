@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     components::{
         dashboard::Dashboard,
+        failover::FailoverPage,
         layout::Sidebar,
         logs::LogsPage,
         network::{NetworkPage, NetworkTestUi},
@@ -15,6 +16,7 @@ use crate::{
     services::{
         app_log::{AppLog, AppLogEntry},
         database::Database,
+        failover::run_failover,
         network_test::{DnsLeakProvider, DnsLeakResult, IppureResult},
         proxy_core::ProxyCoreService,
         proxy_test::GoogleExitResult,
@@ -31,20 +33,33 @@ use crate::{
 pub(crate) enum AppPage {
     Dashboard,
     Proxies,
+    Failover,
     Subscriptions,
     Network,
     Logs,
     Settings,
 }
 
+/// App-level state that background tasks also touch.
+///
+/// `spawn_forever` runs its future in the VirtualDom's root scope, and signals
+/// are owned by the scope that creates them. Creating this state in `App`
+/// would therefore leave those tasks reading and writing values they do not
+/// own; Dioxus warns on every such access and the values could be dropped
+/// while a task still holds them. Owning them in the root scope matches their
+/// real lifetime, which is the whole application.
+fn use_root_signal<T: 'static>(init: impl FnOnce() -> T) -> Signal<T> {
+    use_hook(|| Signal::new_in_scope(init(), ScopeId::ROOT))
+}
+
 #[component]
 pub fn App() -> Element {
-    let current_page = use_signal(|| AppPage::Dashboard);
+    let current_page = use_root_signal(|| AppPage::Dashboard);
     let database =
         use_hook(|| Arc::new(Database::open().expect("failed to open cloak-dx database")));
     // Themes are a UI preference, kept next to the other app settings so the
     // window opens with the same look it was closed with.
-    let theme = use_signal(|| {
+    let theme = use_root_signal(|| {
         database
             .get_setting(THEME_SETTING_KEY)
             .ok()
@@ -52,7 +67,7 @@ pub fn App() -> Element {
             .map(|value| Theme::from_key(&value))
             .unwrap_or_default()
     });
-    let language = use_signal(|| {
+    let language = use_root_signal(|| {
         database
             .get_setting(LANGUAGE_SETTING_KEY)
             .ok()
@@ -61,27 +76,27 @@ pub fn App() -> Element {
             .unwrap_or_default()
     });
     let proxy_core = use_hook(|| Arc::new(ProxyCoreService::new()));
-    let data_revision = use_signal(|| 0_u64);
-    let latencies = use_signal(HashMap::<String, String>::new);
-    let packet_losses = use_signal(HashMap::<String, String>::new);
-    let downloads = use_signal(HashMap::<String, String>::new);
-    let uploads = use_signal(HashMap::<String, String>::new);
-    let exits = use_signal(HashMap::<String, GoogleExitResult>::new);
-    let testing = use_signal(HashMap::<String, TestKind>::new);
-    let batch_running = use_signal(|| None::<TestKind>);
-    let sort_mode = use_signal(|| SortMode::Region);
-    let toast_message = use_signal(String::new);
-    let toast_generation = use_signal(|| 0_u64);
-    let app_log_entries = use_signal(Vec::<AppLogEntry>::new);
+    let data_revision = use_root_signal(|| 0_u64);
+    let latencies = use_root_signal(HashMap::<String, String>::new);
+    let packet_losses = use_root_signal(HashMap::<String, String>::new);
+    let downloads = use_root_signal(HashMap::<String, String>::new);
+    let uploads = use_root_signal(HashMap::<String, String>::new);
+    let exits = use_root_signal(HashMap::<String, GoogleExitResult>::new);
+    let testing = use_root_signal(HashMap::<String, TestKind>::new);
+    let batch_running = use_root_signal(|| None::<TestKind>);
+    let sort_mode = use_root_signal(|| SortMode::Region);
+    let toast_message = use_root_signal(String::new);
+    let toast_generation = use_root_signal(|| 0_u64);
+    let app_log_entries = use_root_signal(Vec::<AppLogEntry>::new);
     // Network results are app-scoped: leaving the page must not throw away a
     // finished test, and a running one must keep going while it is closed.
-    let mut network_google = use_signal(|| None::<Result<GoogleExitResult, String>>);
-    let mut network_ippure = use_signal(|| None::<Result<IppureResult, String>>);
-    let mut network_dns = use_signal(|| None::<Result<DnsLeakResult, String>>);
-    let mut network_google_running = use_signal(|| false);
-    let mut network_ippure_running = use_signal(|| false);
-    let mut network_dns_running = use_signal(|| false);
-    let network_provider = use_signal(DnsLeakProvider::default);
+    let mut network_google = use_root_signal(|| None::<Result<GoogleExitResult, String>>);
+    let mut network_ippure = use_root_signal(|| None::<Result<IppureResult, String>>);
+    let mut network_dns = use_root_signal(|| None::<Result<DnsLeakResult, String>>);
+    let mut network_google_running = use_root_signal(|| false);
+    let mut network_ippure_running = use_root_signal(|| false);
+    let mut network_dns_running = use_root_signal(|| false);
+    let network_provider = use_root_signal(DnsLeakProvider::default);
     // Service Access is shared by the Network card (where the services are
     // picked in a modal) and the dashboard rows, so both views test the same
     // list.
@@ -92,10 +107,11 @@ pub fn App() -> Element {
         .map(|value| ServiceId::parse_selection(&value))
         .filter(|selection| !selection.is_empty())
         .unwrap_or_else(ServiceId::default_selection);
-    let services = use_signal(|| service_selection);
-    let mut service_results = use_signal(HashMap::<ServiceId, Result<ServiceCheck, String>>::new);
-    let mut services_running = use_signal(|| false);
-    let mut google_ping = use_signal(|| None::<Result<u64, String>>);
+    let services = use_root_signal(|| service_selection);
+    let mut service_results =
+        use_root_signal(HashMap::<ServiceId, Result<ServiceCheck, String>>::new);
+    let mut services_running = use_root_signal(|| false);
+    let mut google_ping = use_root_signal(|| None::<Result<u64, String>>);
 
     let _revision = data_revision();
     let active_subscription = database.selected_subscription().ok().flatten();
@@ -132,10 +148,10 @@ pub fn App() -> Element {
             format!("{}:{}:{node_key}", subscription.id, active_engine)
         })
         .unwrap_or_default();
-    let mut network_owner = use_signal(|| network_owner_key.clone());
+    let mut network_owner = use_root_signal(|| network_owner_key.clone());
     // Tracks the core the live test values were measured with. Switching cores
     // then drops them together with the persisted history it no longer matches.
-    let mut test_engine = use_signal(|| active_engine.clone());
+    let mut test_engine = use_root_signal(|| active_engine.clone());
 
     use_context_provider(|| AppLog {
         entries: app_log_entries,
@@ -179,6 +195,22 @@ pub fn App() -> Element {
         let database = Arc::clone(&database);
         let proxy_core = Arc::clone(&proxy_core);
         spawn(run_auto_updates(
+            database,
+            proxy_core,
+            AppLog {
+                entries: app_log_entries,
+            },
+            data_revision,
+        ));
+    });
+
+    // Failover probes the running core and moves it along the chain the user
+    // configured on the Failover page. It only acts on a running core, so
+    // starting the app never changes the selected node.
+    use_hook(|| {
+        let database = Arc::clone(&database);
+        let proxy_core = Arc::clone(&proxy_core);
+        spawn(run_failover(
             database,
             proxy_core,
             AppLog {
@@ -279,6 +311,8 @@ pub fn App() -> Element {
                     }
                 } else if current_page() == AppPage::Proxies {
                     ProxiesPage {}
+                } else if current_page() == AppPage::Failover {
+                    FailoverPage {}
                 } else if current_page() == AppPage::Subscriptions {
                     SubscriptionsPage {}
                 } else if current_page() == AppPage::Network {

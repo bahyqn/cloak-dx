@@ -12,6 +12,7 @@ use std::{collections::HashMap, sync::LazyLock};
 use dioxus::prelude::*;
 
 pub(crate) mod dashboard;
+pub(crate) mod failover;
 pub(crate) mod layout;
 pub(crate) mod logs;
 pub(crate) mod network;
@@ -62,6 +63,7 @@ static MESSAGES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|
     let mut map = HashMap::new();
     for catalog in [
         dashboard::MESSAGES,
+        failover::MESSAGES,
         layout::MESSAGES,
         logs::MESSAGES,
         network::MESSAGES,

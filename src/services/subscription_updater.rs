@@ -16,7 +16,7 @@ use super::{
     app_log::{AppLog, LogLevel},
     database::{Database, Subscription},
     proxy_core::ProxyCoreService,
-    subscription_manager::{parse_last_updated, refresh_subscription},
+    subscription_manager::{engine_understands, parse_last_updated, refresh_subscription},
 };
 
 /// How often the loop looks for subscriptions that are due.
@@ -85,6 +85,10 @@ pub async fn run_auto_updates(
     data_revision: Signal<u64>,
 ) {
     tokio::time::sleep(STARTUP_DELAY).await;
+    // A payload stored by the other engine (or by an older build) can be in a
+    // format the active core cannot read. Heal that once at startup so the
+    // first Start does not fail with a format error.
+    heal_selected_subscription_format(&database, &proxy_core, logs, data_revision).await;
     // Subscription id → earliest time a failed refresh may be retried.
     let mut retry_after = HashMap::new();
     loop {
@@ -97,6 +101,50 @@ pub async fn run_auto_updates(
         )
         .await;
         tokio::time::sleep(CHECK_INTERVAL).await;
+    }
+}
+
+/// Re-fetches the selected subscription when its stored payload is not in a
+/// format the active core can run.
+///
+/// The payload format follows the User-Agent, which follows the engine that
+/// requested it, so after a core switch or an upgrade the stored payload can
+/// belong to the previous engine. Without this the first Start would fail with
+/// a format error until the user refreshed the subscription by hand.
+async fn heal_selected_subscription_format(
+    database: &Database,
+    proxy_core: &ProxyCoreService,
+    logs: AppLog,
+    mut data_revision: Signal<u64>,
+) {
+    let engine = proxy_core.active_engine(database);
+    let Ok(Some(subscription)) = database.selected_subscription() else {
+        return;
+    };
+    if engine_understands(&engine, &subscription.raw_config) {
+        return;
+    }
+    let socks_port = proxy_core.status().socks_port;
+    match refresh_subscription(database, &subscription, socks_port, &engine).await {
+        Ok(()) => {
+            data_revision.with_mut(|revision| *revision += 1);
+            logs.record(
+                LogLevel::Info,
+                "Subscriptions",
+                format!(
+                    "Refetched {} in a format {} can run.",
+                    subscription.name, engine
+                ),
+            );
+        }
+        Err(error) => logs.record(
+            LogLevel::Error,
+            "Subscriptions",
+            format!(
+                "Could not fetch a payload {} can run for {}: {error}",
+                engine, subscription.name
+            ),
+        ),
     }
 }
 
@@ -130,11 +178,14 @@ async fn refresh_due_subscriptions(
         })
         .collect::<Vec<_>>();
 
+    // The payload format depends on the engine that will run it, so the
+    // refresh is requested on behalf of the active core.
+    let engine = proxy_core.active_engine(database);
     for subscription in due {
         // The port is read right before each request: the core may be started
         // or stopped between two subscriptions in the same pass.
         let socks_port = proxy_core.status().socks_port;
-        match refresh_subscription(database, &subscription, socks_port).await {
+        match refresh_subscription(database, &subscription, socks_port, &engine).await {
             Ok(()) => {
                 retry_after.remove(&subscription.id);
                 logs.record(

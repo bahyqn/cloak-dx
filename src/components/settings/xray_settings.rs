@@ -278,27 +278,6 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                         }
                     }
 
-                    div { class: "setting-divider", "{i18n.t(\"Node Selection\")}" }
-                    div { class: "setting-item",
-                        div { class: "setting-info",
-                            label { "{i18n.t(\"Auto failover\")}" }
-                            span { "{i18n.t(\"Probe every node and keep traffic on the fastest reachable one; manual node selection is ignored\")}" }
-                        }
-                        label { class: "toggle-switch small",
-                            input {
-                                r#type: "checkbox",
-                                checked: current.auto_failover,
-                                disabled: busy(),
-                                onchange: move |event| {
-                                    let mut next = settings();
-                                    next.auto_failover = event.checked();
-                                    persist.call(next);
-                                },
-                            }
-                            span { class: "slider" }
-                        }
-                    }
-
                     div { class: "setting-divider", "{i18n.t(\"Node Testing\")}" }
                     div { class: "setting-item",
                         div { class: "setting-info",

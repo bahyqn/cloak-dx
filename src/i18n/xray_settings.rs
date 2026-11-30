@@ -53,13 +53,6 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Reject", "拒绝"),
     ("Allow", "允许"),
     ("Skip mux", "跳过 Mux"),
-    // General · Node Selection
-    ("Node Selection", "节点选择"),
-    ("Auto failover", "自动故障转移"),
-    (
-        "Probe every node and keep traffic on the fastest reachable one; manual node selection is ignored",
-        "探测所有节点，并始终使用最快且可用的节点；此时手动选择节点不会生效",
-    ),
     // General · Node Testing
     ("Node Testing", "节点测试"),
     ("Test concurrency", "测试并发数"),

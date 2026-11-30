@@ -6,7 +6,7 @@ use super::{
     subscription_manager::{decode_subscription, parse_proxy_uri, subscription_node_key},
     xray_settings::{
         bypass_entries, outbound_rules, OutboundTarget, RuleMatcher, XraySettings,
-        DEFAULT_FAKE_DNS_IPV6_POOL, FAILOVER_PROBE_URL, TUN_IPV6_GATEWAY,
+        DEFAULT_FAKE_DNS_IPV6_POOL, TUN_IPV6_GATEWAY,
     },
 };
 
@@ -121,9 +121,10 @@ pub fn prepare_with_settings(
                 })?;
             let selected_tag = selected.tag.clone();
             let node_name = selected.name.clone().or(node_name);
-            // With auto-failover the balancer follows the observatory, so
-            // there is no manual selection to push through the API.
-            let hot_switch = (!settings.auto_failover).then(|| HotSwitch {
+            // The balancer is always overridable through the API, so the
+            // Proxies page and the app-level failover monitor can move the
+            // running core without restarting it.
+            let hot_switch = Some(HotSwitch {
                 api_port,
                 balancer: HOT_SWITCH_BALANCER.to_string(),
                 selected_tag,
@@ -219,7 +220,6 @@ fn test_settings(settings: &XraySettings) -> XraySettings {
         bypass_cn: false,
         bypass_private: false,
         tun_enabled: false,
-        auto_failover: false,
         ..settings.clone()
     }
 }
@@ -721,7 +721,7 @@ fn api_inbound(port: u16) -> Value {
 /// Routes the API inbound to Xray's handler and sends everything else that was
 /// not matched by the bypass rules through the node balancer, whose selection
 /// can be overridden at runtime.
-fn add_hot_switch_routing(routing: &mut Value, auto_failover: bool) {
+fn add_hot_switch_routing(routing: &mut Value) {
     if !routing.is_object() {
         *routing = json!({});
     }
@@ -742,15 +742,10 @@ fn add_hot_switch_routing(routing: &mut Value, auto_failover: bool) {
         "network": "tcp,udp",
         "balancerTag": HOT_SWITCH_BALANCER
     }));
-    let mut balancer = json!({
+    let balancer = json!({
         "tag": HOT_SWITCH_BALANCER,
         "selector": [HOT_NODE_TAG_PREFIX]
     });
-    if auto_failover {
-        // `leastPing` reads the observatory's probes, so traffic follows the
-        // fastest reachable node and moves on when it stops answering.
-        balancer["strategy"] = json!({"type": "leastPing"});
-    }
     object.insert("balancers".to_string(), json!([balancer]));
 }
 
@@ -786,7 +781,7 @@ fn base_config(
     }
     if api_port.is_some() {
         outbounds.push(json!({"tag": "api", "protocol": "freedom"}));
-        add_hot_switch_routing(&mut routing, settings.auto_failover);
+        add_hot_switch_routing(&mut routing);
     }
     apply_fragment(&mut outbounds, settings);
 
@@ -804,16 +799,6 @@ fn base_config(
         // StatsService only reports counters that the policy enables.
         config["stats"] = json!({});
         config["policy"] = json!({"system": stats_policy()});
-    }
-    if api_port.is_some() && settings.auto_failover {
-        // Probing happens through each node outbound, so a blocked node simply
-        // stops winning the balancer instead of timing out user requests.
-        config["observatory"] = json!({
-            "subjectSelector": [HOT_NODE_TAG_PREFIX],
-            "probeUrl": FAILOVER_PROBE_URL,
-            "probeInterval": "60s",
-            "enableConcurrency": true
-        });
     }
 
     if let Some(dns) = managed_dns(settings) {
@@ -1347,6 +1332,11 @@ fn select_proxy_uri(payload: &str, selected_node_key: Option<&str>) -> Result<St
         .lines()
         .map(|line| line.trim().trim_start_matches('\u{feff}'))
         .filter_map(|line| parse_proxy_uri(line).map(|node| (line.to_string(), node)))
+        // Providers that follow the Xray link list with sing-box-only nodes
+        // (Hysteria2/TUIC/AnyTLS) put those first, so the first link is not
+        // necessarily one Xray can build. Pick the first runnable one instead
+        // of failing the whole subscription on its position in the list.
+        .filter(|(uri, _)| outbound_from_uri(uri).is_ok())
         .collect::<Vec<_>>();
 
     if proxies.is_empty() {
@@ -2007,6 +1997,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_first_runnable_node_is_chosen_when_the_list_starts_with_sing_box_only_protocols() {
+        let payload = "hysteria2://secret@a.example:443#HY2\n\
+                       tuic://uuid@b.example:443#TUIC\n\
+                       vless://id@c.example:443?security=none#VLESS";
+        // No persisted selection: the builder must skip the links it cannot
+        // build instead of failing the entire subscription.
+        let prepared = prepare_with_settings(
+            payload,
+            None,
+            2080,
+            2081,
+            None,
+            Some(10085),
+            &XraySettings::default(),
+        )
+        .unwrap();
+        assert!(prepared.hot_switch.is_some());
+    }
+
+    #[test]
     fn hot_switch_configs_put_every_node_behind_a_balancer() {
         let payload = "vless://id@a.example:443?security=none#A\n\
                        vless://id@b.example:443?security=none#B\n\
@@ -2064,26 +2074,6 @@ mod tests {
         let last = rules.last().unwrap();
         assert_eq!(last["balancerTag"], HOT_SWITCH_BALANCER);
         assert_eq!(last["network"], "tcp,udp");
-    }
-
-    #[test]
-    fn auto_failover_uses_the_observatory_and_skips_manual_switching() {
-        let payload = "vless://id@a.example:443?security=none#A\n\
-                       vless://id@b.example:443?security=none#B";
-        let settings = XraySettings {
-            auto_failover: true,
-            ..XraySettings::default()
-        };
-        let prepared =
-            prepare_with_settings(payload, None, 2080, 2081, None, Some(10085), &settings).unwrap();
-
-        assert!(prepared.hot_switch.is_none());
-        assert_eq!(prepared.api_port, Some(10085));
-        let balancer = &prepared.config["routing"]["balancers"][0];
-        assert_eq!(balancer["strategy"]["type"], "leastPing");
-        let observatory = &prepared.config["observatory"];
-        assert_eq!(observatory["subjectSelector"], json!([HOT_NODE_TAG_PREFIX]));
-        assert_eq!(observatory["probeUrl"], FAILOVER_PROBE_URL);
     }
 
     #[test]

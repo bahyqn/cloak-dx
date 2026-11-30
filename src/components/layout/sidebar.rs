@@ -139,10 +139,8 @@ pub fn Sidebar(mut current_page: Signal<AppPage>) -> Element {
                     onclick: move |_| {
                         let next = !collapsed();
                         collapsed.set(next);
-                        let _ = collapse_database.set_setting(
-                            SIDEBAR_COLLAPSED_SETTING,
-                            if next { "1" } else { "0" },
-                        );
+                        let _ = collapse_database
+                            .set_setting(SIDEBAR_COLLAPSED_SETTING, if next { "1" } else { "0" });
                     },
                     i { class: "fa-solid fa-bars" }
                 }
@@ -158,6 +156,13 @@ pub fn Sidebar(mut current_page: Signal<AppPage>) -> Element {
                 }
                 button {
                     r#type: "button",
+                    class: if current_page() == AppPage::Subscriptions { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| current_page.set(AppPage::Subscriptions),
+                    i { class: "fa-solid fa-link" }
+                    span { "{i18n.t(\"Subscribes\")}" }
+                }
+                button {
+                    r#type: "button",
                     class: if current_page() == AppPage::Proxies { "nav-item active" } else { "nav-item" },
                     onclick: move |_| current_page.set(AppPage::Proxies),
                     i { class: "fa-solid fa-server" }
@@ -165,11 +170,12 @@ pub fn Sidebar(mut current_page: Signal<AppPage>) -> Element {
                 }
                 button {
                     r#type: "button",
-                    class: if current_page() == AppPage::Subscriptions { "nav-item active" } else { "nav-item" },
-                    onclick: move |_| current_page.set(AppPage::Subscriptions),
-                    i { class: "fa-solid fa-link" }
-                    span { "{i18n.t(\"Subscribes\")}" }
+                    class: if current_page() == AppPage::Failover { "nav-item active" } else { "nav-item" },
+                    onclick: move |_| current_page.set(AppPage::Failover),
+                    i { class: "fa-solid fa-shuffle" }
+                    span { "{i18n.t(\"Failover\")}" }
                 }
+
                 button {
                     r#type: "button",
                     class: if current_page() == AppPage::Network { "nav-item active" } else { "nav-item" },
@@ -214,13 +220,7 @@ pub fn Sidebar(mut current_page: Signal<AppPage>) -> Element {
                         "{i18n.t(\"Disconnected\")}"
                     }
                 }
-                i {
-                    class: if core_busy() {
-                        "fa-solid fa-circle-notch fa-spin status-power"
-                    } else {
-                        "fa-solid fa-power-off status-power"
-                    }
-                }
+                i { class: if core_busy() { "fa-solid fa-circle-notch fa-spin status-power" } else { "fa-solid fa-power-off status-power" } }
             }
         }
     }

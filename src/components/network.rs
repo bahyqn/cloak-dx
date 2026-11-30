@@ -6,18 +6,76 @@ use crate::i18n::I18n;
 use crate::services::{
     app_log::{AppLog, LogLevel},
     country::{country_flag, country_name},
+    database::{Database, Subscription},
     network_test::{
         self, DnsLeakProvider, DnsLeakResult, DnsLeakVerdict, DnsResolver, IppureResult,
     },
-    proxy_core::ProxyCoreService,
+    proxy_core::{ProxyCoreService, TemporaryCore},
     proxy_test::GoogleExitResult,
     service_access::{self, ServiceCheck, ServiceId},
-    subscription_manager::country_code_from_name,
+    subscription_manager::{
+        country_code_from_name, filter_nodes_for_engine, parse_subscription_nodes,
+        subscription_node_key,
+    },
 };
 
 type GoogleState = Signal<Option<Result<GoogleExitResult, String>>>;
 type IppureState = Signal<Option<Result<IppureResult, String>>>;
 type DnsState = Signal<Option<Result<DnsLeakResult, String>>>;
+
+/// Connection a network check runs through.
+///
+/// The active node is probed through the running core, which is what the
+/// Dashboard shows. Any other node selected on the Network page gets a
+/// temporary core of its own, so testing it never disturbs the live
+/// connection.
+#[derive(Clone)]
+pub(crate) enum ProbeTarget {
+    /// The checks run through the already-running core.
+    Running(u16),
+    /// The checks run through a throwaway core started for this node.
+    Node(Box<NodeProbe>),
+}
+
+#[derive(Clone)]
+pub(crate) struct NodeProbe {
+    service: Arc<ProxyCoreService>,
+    database: Arc<Database>,
+    subscription: Subscription,
+    node_key: String,
+}
+
+impl ProbeTarget {
+    /// Whether the result belongs to the app-wide "active node" signals.
+    pub(crate) fn is_running_node(&self) -> bool {
+        matches!(self, Self::Running(_))
+    }
+
+    /// Resolves the SOCKS port the checks should use.
+    ///
+    /// The returned temporary core is kept alive by the caller for as long as
+    /// the probe runs; dropping it stops the process.
+    async fn port(&self) -> Result<(u16, Option<TemporaryCore>), String> {
+        match self {
+            Self::Running(port) => Ok((*port, None)),
+            Self::Node(probe) => {
+                let service = Arc::clone(&probe.service);
+                let database = Arc::clone(&probe.database);
+                let subscription = probe.subscription.clone();
+                let node_key = probe.node_key.clone();
+                let temporary = tokio::task::spawn_blocking(move || {
+                    service.start_temporary_core(&database, &subscription, &node_key)
+                })
+                .await
+                .map_err(|error| error.to_string())??;
+                let port = temporary
+                    .socks_port()
+                    .ok_or_else(|| "The test core did not expose a SOCKS inbound.".to_string())?;
+                Ok((port, Some(temporary)))
+            }
+        }
+    }
+}
 
 /// Results and per-card progress for the Network page.
 ///
@@ -71,27 +129,117 @@ impl NetworkTestUi {
 
 /// Network page.
 ///
-/// Every check runs through the core's SOCKS inbound, so the page describes the
-/// connection that is actually serving traffic. Nothing runs on its own: the
-/// header button tests everything, and each card can be re-tested on its own.
+/// The header selector picks the node to inspect. When it is the node the
+/// running core is serving, every check goes through that core's SOCKS inbound
+/// and the results are the app-wide "active node" results the Dashboard also
+/// shows. Any other node is probed through a temporary core, so it can be
+/// checked without touching the live connection and without overwriting the
+/// active node's results.
 #[component]
 pub fn NetworkPage() -> Element {
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let i18n = use_context::<I18n>();
     let app_log = use_context::<AppLog>();
-    let status = proxy_core.status();
-    let socks_port = if status.running {
-        status.socks_port
+    // The core can be started or stopped from the sidebar or the dashboard
+    // while this page stays open. `status()` is a plain snapshot, so polling it
+    // into a signal is what makes the header and the test buttons follow the
+    // real state instead of the state this page last rendered with.
+    let mut core_status = use_signal(|| proxy_core.status());
+    let status_probe = Arc::clone(&proxy_core);
+    use_future(move || {
+        let status_probe = Arc::clone(&status_probe);
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let next = status_probe.status();
+                if core_status() != next {
+                    core_status.set(next);
+                }
+            }
+        }
+    });
+    let status = core_status();
+    let database = use_context::<Arc<Database>>();
+    let subscription = database.selected_subscription().ok().flatten();
+    let engine = proxy_core.active_engine(&database);
+    let nodes = subscription
+        .as_ref()
+        .map(|subscription| {
+            filter_nodes_for_engine(
+                Some(&engine),
+                parse_subscription_nodes(&subscription.raw_config),
+            )
+        })
+        .unwrap_or_default();
+    let mut picked_node = use_signal(String::new);
+
+    // Results for the node the core is serving live at the app scope, so the
+    // dashboard and this page always agree and a check survives navigation.
+    let network_ui = use_context::<NetworkTestUi>();
+    // A node that is not being served gets its own result signals. They stay on
+    // this page: the dashboard describes the active connection, not whichever
+    // node was manually inspected here.
+    let mut local_google = use_signal(|| None::<Result<GoogleExitResult, String>>);
+    let mut local_ippure = use_signal(|| None::<Result<IppureResult, String>>);
+    let mut local_dns = use_signal(|| None::<Result<DnsLeakResult, String>>);
+    let local_google_running = use_signal(|| false);
+    let local_ippure_running = use_signal(|| false);
+    let local_dns_running = use_signal(|| false);
+    let mut local_service_results =
+        use_signal(HashMap::<ServiceId, Result<ServiceCheck, String>>::new);
+    let local_services_running = use_signal(|| false);
+    let mut local_google_ping = use_signal(|| None::<Result<u64, String>>);
+    let mut local_owner = use_signal(String::new);
+
+    let app_selected_key = subscription
+        .as_ref()
+        .and_then(|subscription| subscription.selected_node_key.clone());
+    let picked = picked_node();
+    let selected_key = if nodes
+        .iter()
+        .any(|node| subscription_node_key(node) == picked)
+    {
+        picked
     } else {
-        None
+        app_selected_key
+            .clone()
+            .filter(|key| nodes.iter().any(|node| &subscription_node_key(node) == key))
+            .or_else(|| nodes.first().map(subscription_node_key))
+            .unwrap_or_default()
     };
-    let node_label = status
-        .node_name
-        .clone()
+    let selected_node = nodes
+        .iter()
+        .find(|node| subscription_node_key(node) == selected_key);
+    let selected_label = selected_node
+        .map(|node| node.name.clone())
         .unwrap_or_else(|| i18n.t("No active node").to_string());
 
-    // App-scoped so results survive navigating away from this page.
-    let network_ui = use_context::<NetworkTestUi>();
+    // The running core can only answer for the node it is serving. Testing any
+    // other node starts a temporary core, so the live connection is untouched.
+    let running_here = status.running
+        && subscription
+            .as_ref()
+            .is_some_and(|subscription| status.subscription_id == Some(subscription.id));
+    let running_key = running_here.then(|| app_selected_key.clone()).flatten();
+    let running_port = running_here.then_some(status.socks_port).flatten();
+    let manual = running_port.is_none() || running_key.as_deref() != Some(selected_key.as_str());
+
+    let local_ui = NetworkTestUi {
+        google: local_google,
+        ippure: local_ippure,
+        dns: local_dns,
+        google_running: local_google_running,
+        ippure_running: local_ippure_running,
+        dns_running: local_dns_running,
+        provider: network_ui.provider,
+        services: network_ui.services,
+        service_results: local_service_results,
+        services_running: local_services_running,
+        google_ping: local_google_ping,
+        owner: local_owner,
+    };
+    let ui = if manual { local_ui } else { network_ui };
+
     let NetworkTestUi {
         google,
         ippure,
@@ -105,7 +253,29 @@ pub fn NetworkPage() -> Element {
         services_running,
         google_ping,
         owner,
-    } = network_ui;
+    } = ui;
+
+    let probe_target = if selected_key.is_empty() {
+        None
+    } else if manual {
+        subscription.as_ref().map(|subscription| {
+            ProbeTarget::Node(Box::new(NodeProbe {
+                service: Arc::clone(&proxy_core),
+                database: Arc::clone(&database),
+                subscription: subscription.clone(),
+                node_key: selected_key.clone(),
+            }))
+        })
+    } else {
+        running_port.map(ProbeTarget::Running)
+    };
+    // Each button owns a clone so it can start its own probe (and, for a
+    // temporary node, its own throwaway core) without sharing a moved value.
+    let header_target = probe_target.clone();
+    let google_target = probe_target.clone();
+    let ippure_target = probe_target.clone();
+    let dns_target = probe_target.clone();
+    let service_target = probe_target.clone();
 
     let any_running = google_running() || ippure_running() || dns_running() || services_running();
     // The service list is edited in a modal opened from the Service Access
@@ -129,7 +299,7 @@ pub fn NetworkPage() -> Element {
     // a browser experiences, and IP databases can disagree with it (a node
     // registered in one country can be routed to another). IPPure only fills in
     // when Google could not report a country.
-    let exit_country = network_ui.exit_country(status.node_name.as_deref());
+    let exit_country = ui.exit_country(selected_node.map(|node| node.name.as_str()));
     let exit_label = exit_country
         .as_deref()
         .map(|code| {
@@ -139,9 +309,16 @@ pub fn NetworkPage() -> Element {
         })
         .unwrap_or_else(|| i18n.t("the exit country").to_string());
 
-    let endpoint = match socks_port {
-        Some(port) => format!("{node_label} · SOCKS 127.0.0.1:{port}"),
-        None => i18n.t("Proxy core is offline").to_string(),
+    let endpoint = if selected_key.is_empty() {
+        i18n.t("Select a subscription in Subscribes to choose a node.")
+            .to_string()
+    } else if manual {
+        format!("{selected_label} · {}", i18n.t("Temporary test core"))
+    } else {
+        format!(
+            "{selected_label} · SOCKS 127.0.0.1:{}",
+            running_port.unwrap_or_default()
+        )
     };
 
     rsx! {
@@ -149,22 +326,55 @@ pub fn NetworkPage() -> Element {
             div { class: "settings-header",
                 h2 { class: "page-title", "{i18n.t(\"Network\")}" }
                 div { class: "settings-header-actions",
-                    p { class: "settings-hint",
-                        i { class: "fa-solid fa-circle-info" }
-                        "{endpoint}"
+                    div { class: "network-node-picker",
+                        select {
+                            id: "network-node-select",
+                            class: "proxy-sort-select network-node-select",
+                            title: i18n.t("Node to test"),
+                            "aria-label": i18n.t("Node to test"),
+                            disabled: nodes.is_empty() || any_running,
+                            value: "{selected_key}",
+                            onchange: move |event| {
+                                let key = event.value();
+                                picked_node.set(key.clone());
+                                // Results of the previous node must not linger
+                                // under the newly selected one.
+                                local_google.set(None);
+                                local_ippure.set(None);
+                                local_dns.set(None);
+                                local_service_results.set(HashMap::new());
+                                local_google_ping.set(None);
+                                local_owner.set(format!("network:{key}"));
+                            },
+                            if nodes.is_empty() {
+                                option { value: "", selected: true, "{i18n.t(\"No active node\")}" }
+                            } else {
+                                for node in nodes.iter() {
+                                    option {
+                                        value: "{subscription_node_key(node)}",
+                                        selected: subscription_node_key(node) == selected_key,
+                                        "{node.name}"
+                                    }
+                                }
+                            }
+                        }
+                        p { class: "settings-hint",
+                            i { class: "fa-solid fa-circle-info" }
+                            "{endpoint}"
+                        }
                     }
                     button {
                         class: "btn-primary network-run-btn",
-                        disabled: socks_port.is_none() || any_running,
+                        disabled: probe_target.is_none() || any_running,
                         onclick: move |_| {
-                            let Some(port) = socks_port else {
+                            let Some(target) = header_target.clone() else {
                                 return;
                             };
-                            run_google_test(port, google, google_running, owner, app_log);
-                            run_ippure_test(port, ippure, ippure_running, owner, app_log);
-                            run_dns_test(port, dns, dns_running, provider(), owner, app_log);
+                            run_google_test(target.clone(), google, google_running, owner, app_log);
+                            run_ippure_test(target.clone(), ippure, ippure_running, owner, app_log);
+                            run_dns_test(target.clone(), dns, dns_running, provider(), owner, app_log);
                             run_service_tests(
-                                port,
+                                target,
                                 services,
                                 service_results,
                                 services_running,
@@ -184,13 +394,13 @@ pub fn NetworkPage() -> Element {
                 }
             }
 
-            if socks_port.is_none() {
+            if nodes.is_empty() {
                 div { class: "network-banner",
-                    i { class: "fa-solid fa-triangle-exclamation" }
+                    i { class: "fa-solid fa-circle-info" }
                     div {
-                        strong { "{i18n.t(\"Start the proxy core first\")}" }
+                        strong { "{i18n.t(\"No node selected\")}" }
                         span {
-                            "{i18n.t(\"These checks run through the active node. Start the core from the Dashboard, then return here to inspect the connection.\")}"
+                            "{i18n.t(\"Select a subscription in Subscribes; its nodes will appear in the selector above.\")}"
                         }
                     }
                 }
@@ -206,11 +416,12 @@ pub fn NetworkPage() -> Element {
                         button {
                             class: "btn-secondary small",
                             title: "{i18n.t(\"Test Google exit\")}",
-                            disabled: socks_port.is_none() || google_running(),
+                            disabled: google_target.is_none() || google_running(),
                             onclick: move |_| {
-                                if let Some(port) = socks_port {
-                                    run_google_test(port, google, google_running, owner, app_log);
-                                }
+                                let Some(target) = google_target.clone() else {
+                                    return;
+                                };
+                                run_google_test(target, google, google_running, owner, app_log);
                             },
                             if google_running() {
                                 i { class: "fa-solid fa-rotate fa-spin" }
@@ -272,19 +483,20 @@ pub fn NetworkPage() -> Element {
                             button {
                                 class: "btn-secondary small",
                                 title: "{i18n.t(\"Test the selected services\")}",
-                                disabled: socks_port.is_none() || services_running(),
+                                disabled: service_target.is_none() || services_running(),
                                 onclick: move |_| {
-                                    if let Some(port) = socks_port {
-                                        run_service_tests(
-                                            port,
-                                            services,
-                                            service_results,
-                                            services_running,
-                                            google_ping,
-                                            owner,
-                                            app_log,
-                                        );
-                                    }
+                                    let Some(target) = service_target.clone() else {
+                                        return;
+                                    };
+                                    run_service_tests(
+                                        target,
+                                        services,
+                                        service_results,
+                                        services_running,
+                                        google_ping,
+                                        owner,
+                                        app_log,
+                                    );
                                 },
                                 if services_running() {
                                     i { class: "fa-solid fa-rotate fa-spin" }
@@ -330,11 +542,12 @@ pub fn NetworkPage() -> Element {
                         button {
                             class: "btn-secondary small",
                             title: "{i18n.t(\"Test with IPPure\")}",
-                            disabled: socks_port.is_none() || ippure_running(),
+                            disabled: ippure_target.is_none() || ippure_running(),
                             onclick: move |_| {
-                                if let Some(port) = socks_port {
-                                    run_ippure_test(port, ippure, ippure_running, owner, app_log);
-                                }
+                                let Some(target) = ippure_target.clone() else {
+                                    return;
+                                };
+                                run_ippure_test(target, ippure, ippure_running, owner, app_log);
                             },
                             if ippure_running() {
                                 i { class: "fa-solid fa-rotate fa-spin" }
@@ -385,11 +598,12 @@ pub fn NetworkPage() -> Element {
                             button {
                                 class: "btn-secondary small",
                                 title: "{i18n.t(\"Run the DNS leak check\")}",
-                                disabled: socks_port.is_none() || dns_running(),
+                                disabled: dns_target.is_none() || dns_running(),
                                 onclick: move |_| {
-                                    if let Some(port) = socks_port {
-                                        run_dns_test(port, dns, dns_running, provider(), owner, app_log);
-                                    }
+                                    let Some(target) = dns_target.clone() else {
+                                        return;
+                                    };
+                                    run_dns_test(target, dns, dns_running, provider(), owner, app_log);
                                 },
                                 if dns_running() {
                                     i { class: "fa-solid fa-rotate fa-spin" }
@@ -490,7 +704,7 @@ pub fn NetworkPage() -> Element {
 }
 
 pub(crate) fn run_google_test(
-    socks_port: u16,
+    target: ProbeTarget,
     mut state: GoogleState,
     mut running: Signal<bool>,
     owner: Signal<String>,
@@ -499,9 +713,15 @@ pub(crate) fn run_google_test(
     let test_owner = owner();
     running.set(true);
     logs.record(LogLevel::Info, "Google exit", "Google exit test started.");
-    // Not tied to this page's scope: navigating away must not cancel the test.
-    spawn_forever(async move {
-        let result = network_test::test_google_exit(socks_port).await;
+    // Results for the active node live at the app scope, so navigating away
+    // must not cancel them. A temporary node is page-local, so its probe is
+    // cancelled together with the page state it writes into.
+    let page_scoped = !target.is_running_node();
+    let task = async move {
+        let result = match target.port().await {
+            Ok((socks_port, _core)) => network_test::test_google_exit(socks_port).await,
+            Err(error) => Err(error),
+        };
         // Results describe one node; a probe that finishes after the user
         // switched nodes is dropped instead of showing up under the new one.
         if owner() == test_owner {
@@ -516,11 +736,16 @@ pub(crate) fn run_google_test(
             state.set(Some(result));
             running.set(false);
         }
-    });
+    };
+    if page_scoped {
+        spawn(task);
+    } else {
+        spawn_forever(task);
+    }
 }
 
 pub(crate) fn run_ippure_test(
-    socks_port: u16,
+    target: ProbeTarget,
     mut state: IppureState,
     mut running: Signal<bool>,
     owner: Signal<String>,
@@ -529,8 +754,12 @@ pub(crate) fn run_ippure_test(
     let test_owner = owner();
     running.set(true);
     logs.record(LogLevel::Info, "IPPure", "IPPure test started.");
-    spawn_forever(async move {
-        let result = network_test::test_ippure(socks_port).await;
+    let page_scoped = !target.is_running_node();
+    let task = async move {
+        let result = match target.port().await {
+            Ok((socks_port, _core)) => network_test::test_ippure(socks_port).await,
+            Err(error) => Err(error),
+        };
         if owner() == test_owner {
             match &result {
                 Ok(ippure) => logs.record(LogLevel::Success, "IPPure", ippure_log_message(ippure)),
@@ -539,7 +768,12 @@ pub(crate) fn run_ippure_test(
             state.set(Some(result));
             running.set(false);
         }
-    });
+    };
+    if page_scoped {
+        spawn(task);
+    } else {
+        spawn_forever(task);
+    }
 }
 
 /// Starts the DNS leak probe and writes into the app-scoped result signals.
@@ -547,7 +781,7 @@ pub(crate) fn run_ippure_test(
 /// The dashboard's DNS section runs the same probe against the same signals,
 /// so both views always show one result.
 pub(crate) fn run_dns_test(
-    socks_port: u16,
+    target: ProbeTarget,
     mut state: DnsState,
     mut running: Signal<bool>,
     provider: DnsLeakProvider,
@@ -561,8 +795,12 @@ pub(crate) fn run_dns_test(
         "DNS leak",
         format!("DNS leak test started via {}.", provider.label()),
     );
-    spawn_forever(async move {
-        let result = network_test::test_dns_leak(socks_port, provider).await;
+    let page_scoped = !target.is_running_node();
+    let task = async move {
+        let result = match target.port().await {
+            Ok((socks_port, _core)) => network_test::test_dns_leak(socks_port, provider).await,
+            Err(error) => Err(error),
+        };
         if owner() == test_owner {
             match &result {
                 Ok(data) => {
@@ -589,7 +827,12 @@ pub(crate) fn run_dns_test(
             state.set(Some(result));
             running.set(false);
         }
-    });
+    };
+    if page_scoped {
+        spawn(task);
+    } else {
+        spawn_forever(task);
+    }
 }
 
 /// Starts the Service Access checks and the Google ping probe.
@@ -598,7 +841,7 @@ pub(crate) fn run_dns_test(
 /// dashboard's Google Ping row is filled even when Google is not one of the
 /// watched services. Both views read the same signals.
 pub(crate) fn run_service_tests(
-    socks_port: u16,
+    target: ProbeTarget,
     services: Signal<Vec<ServiceId>>,
     mut results: Signal<HashMap<ServiceId, Result<ServiceCheck, String>>>,
     mut running: Signal<bool>,
@@ -617,43 +860,56 @@ pub(crate) fn run_service_tests(
             selected.len()
         ),
     );
-    spawn_forever(async move {
-        let mut probes = Vec::with_capacity(selected.len());
-        for service in selected {
-            probes.push(tokio::spawn(async move {
-                (
-                    service,
-                    service_access::test_service(socks_port, service).await,
-                )
-            }));
-        }
-        let ping = service_access::test_google_ping(socks_port).await;
-        let mut checks = HashMap::new();
-        for probe in probes {
-            if let Ok((service, outcome)) = probe.await {
-                checks.insert(service, outcome);
+    let page_scoped = !target.is_running_node();
+    let task = async move {
+        let outcome = match target.port().await {
+            Ok((socks_port, core)) => {
+                let mut probes = Vec::with_capacity(selected.len());
+                for service in selected {
+                    probes.push(tokio::spawn(async move {
+                        (
+                            service,
+                            service_access::test_service(socks_port, service).await,
+                        )
+                    }));
+                }
+                let ping = service_access::test_google_ping(socks_port).await;
+                let mut checks = HashMap::new();
+                for probe in probes {
+                    if let Ok((service, outcome)) = probe.await {
+                        checks.insert(service, outcome);
+                    }
+                }
+                // The temporary core (when one was started) must stay alive
+                // until every probe through it has finished.
+                drop(core);
+                (Some(checks), ping)
             }
-        }
+            Err(error) => (None, Err(error)),
+        };
+        let (checks, ping) = outcome;
         // Like the other probes, a result that lands after the user switched
         // nodes belongs to the previous node and is thrown away.
         if owner() == test_owner {
-            for (service, outcome) in &checks {
-                match outcome {
-                    Ok(check) => logs.record(
-                        LogLevel::Success,
-                        "Service Access",
-                        format!(
-                            "{}: OK · {} ms (HTTP {})",
-                            service.label(),
-                            check.latency_ms,
-                            check.status
+            if let Some(checks) = &checks {
+                for (service, outcome) in checks {
+                    match outcome {
+                        Ok(check) => logs.record(
+                            LogLevel::Success,
+                            "Service Access",
+                            format!(
+                                "{}: OK · {} ms (HTTP {})",
+                                service.label(),
+                                check.latency_ms,
+                                check.status
+                            ),
                         ),
-                    ),
-                    Err(error) => logs.record(
-                        LogLevel::Error,
-                        "Service Access",
-                        format!("{}: {error}", service.label()),
-                    ),
+                        Err(error) => logs.record(
+                            LogLevel::Error,
+                            "Service Access",
+                            format!("{}: {error}", service.label()),
+                        ),
+                    }
                 }
             }
             match &ping {
@@ -665,10 +921,15 @@ pub(crate) fn run_service_tests(
                 Err(error) => logs.record(LogLevel::Error, "Google Ping", error.clone()),
             }
             google_ping.set(Some(ping));
-            results.set(checks);
+            results.set(checks.unwrap_or_default());
             running.set(false);
         }
-    });
+    };
+    if page_scoped {
+        spawn(task);
+    } else {
+        spawn_forever(task);
+    }
 }
 
 /// Formats a Google exit result for the application log.

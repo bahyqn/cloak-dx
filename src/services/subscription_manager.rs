@@ -11,6 +11,32 @@ use super::database::{Database, Subscription};
 /// refresh follows the same route as the user's traffic by default.
 pub const UPDATE_VIA_PROXY_SETTING: &str = "subscription_update_via_proxy";
 
+/// User-Agent sent when a subscription has none configured and sing-box is the
+/// engine that will run it. Providers answer it with their richest sing-box
+/// JSON config (Hysteria, TUIC and AnyTLS nodes included).
+pub const DEFAULT_SING_BOX_USER_AGENT: &str = "sing-box";
+
+/// User-Agent used when Xray is the engine that will run the subscription.
+///
+/// Xray cannot read sing-box JSON, so the provider has to be asked for the
+/// v2ray link list that Xray-based clients (v2rayNG, v2rayN, Xray itself)
+/// receive. Those clients are what makes the same subscription usable from
+/// Xray at all.
+pub const DEFAULT_XRAY_USER_AGENT: &str = "v2rayNG/1.9.16";
+
+/// Default client identity for subscriptions fetched on behalf of `engine`.
+///
+/// The payload a provider returns depends on the User-Agent, and each engine
+/// only reads some of those formats. Asking for the wrong one leaves the core
+/// with nodes it cannot run.
+pub fn default_user_agent(engine: &str) -> &'static str {
+    if engine == "xray" {
+        DEFAULT_XRAY_USER_AGENT
+    } else {
+        DEFAULT_SING_BOX_USER_AGENT
+    }
+}
+
 /// Whether subscription downloads should use the running core's SOCKS port.
 pub fn updates_via_proxy(database: &Database) -> bool {
     database
@@ -99,21 +125,72 @@ impl NodeStatisticsProvider for ConfiguredNodeCounter {
 /// `proxy_port` is the running core's SOCKS port. It is used only while the
 /// user's proxy preference is enabled; with no core running (or the preference
 /// off) the request goes out directly.
+///
+/// `engine` is the core that will run the subscription. It decides the default
+/// User-Agent (and triggers a retry), because a provider serves a different
+/// payload format to each client and only some of those formats are readable by
+/// a given engine.
 pub async fn refresh_subscription(
     database: &Database,
     subscription: &Subscription,
     proxy_port: Option<u16>,
+    engine: &str,
 ) -> Result<(), String> {
     let proxy_port = if updates_via_proxy(database) {
         proxy_port
     } else {
         None
     };
-    let user_agent = if subscription.user_agent.is_empty() {
-        "cloak-dx"
+    let stored_user_agent = subscription.user_agent.trim();
+    let user_agent = if stored_user_agent.is_empty() {
+        default_user_agent(engine)
     } else {
-        subscription.user_agent.as_str()
+        stored_user_agent
     };
+    let (mut metadata, mut body) = fetch_subscription(subscription, proxy_port, user_agent).await?;
+    // An explicit User-Agent may still make the provider answer with sing-box
+    // JSON. Xray cannot run that format, so ask again with the client identity
+    // Xray-based clients use before giving up — and never overwrite a usable
+    // payload with one the core cannot read.
+    if engine == "xray" && !xray_understands(&body) {
+        if user_agent == DEFAULT_XRAY_USER_AGENT {
+            return Err(
+                "The provider does not offer a subscription format Xray-core can use.".to_string(),
+            );
+        }
+        let (retry_metadata, retry_body) =
+            fetch_subscription(subscription, proxy_port, DEFAULT_XRAY_USER_AGENT).await?;
+        if !xray_understands(&retry_body) {
+            return Err(
+                "The provider does not offer a subscription format Xray-core can use.".to_string(),
+            );
+        }
+        metadata = retry_metadata;
+        body = retry_body;
+    }
+    let statistics = ConfiguredNodeCounter.statistics(&body);
+
+    database
+        .update_subscription_refresh(
+            subscription.id,
+            &body,
+            &format_bytes(metadata.upload),
+            &format_bytes(metadata.download),
+            &format_bytes(metadata.total),
+            metadata.expire,
+            metadata.reset,
+            statistics.node_count,
+            statistics.usable_node_count,
+        )
+        .map_err(|error| error.to_string())
+}
+
+/// Downloads the subscription with the given User-Agent.
+async fn fetch_subscription(
+    subscription: &Subscription,
+    proxy_port: Option<u16>,
+    user_agent: &str,
+) -> Result<(SubscriptionInfo, String), String> {
     let mut builder = Client::builder()
         .user_agent(user_agent)
         .timeout(Duration::from_secs(30));
@@ -140,21 +217,50 @@ pub async fn refresh_subscription(
         .map(parse_subscription_userinfo)
         .unwrap_or_default();
     let body = response.text().await.map_err(|error| error.to_string())?;
-    let statistics = ConfiguredNodeCounter.statistics(&body);
+    Ok((metadata, body))
+}
 
-    database
-        .update_subscription_refresh(
-            subscription.id,
-            &body,
-            &format_bytes(metadata.upload),
-            &format_bytes(metadata.download),
-            &format_bytes(metadata.total),
-            metadata.expire,
-            metadata.reset,
-            statistics.node_count,
-            statistics.usable_node_count,
-        )
-        .map_err(|error| error.to_string())
+/// Whether `engine` can run at least one node from the stored payload.
+///
+/// An empty payload means nothing has been fetched yet; that is handled by the
+/// normal refresh schedule instead of forcing a fetch here.
+pub fn engine_understands(engine: &str, payload: &str) -> bool {
+    if payload.trim().is_empty() {
+        return true;
+    }
+    match engine {
+        "xray" => xray_understands(payload),
+        // sing-box reads its own JSON, Clash YAML and proxy link lists, which
+        // covers every payload a provider sends.
+        _ => true,
+    }
+}
+
+/// Whether Xray-core can run at least one node from this stored payload.
+///
+/// Xray only reads full Xray JSON configs and proxy URI lists. sing-box JSON
+/// and Clash YAML subscriptions are parsed for display but contain no Xray
+/// outbounds, so asking the provider again with an Xray-compatible client is
+/// the only way to make those subscriptions usable under Xray.
+pub fn xray_understands(payload: &str) -> bool {
+    let payload = decode_subscription(payload);
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) {
+        return value
+            .get("outbounds")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|outbounds| {
+                outbounds.iter().any(|outbound| {
+                    outbound
+                        .get("protocol")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(xray_supports_protocol)
+                })
+            });
+    }
+    payload.lines().any(|line| {
+        parse_proxy_uri(line.trim().trim_start_matches('\u{feff}'))
+            .is_some_and(|node| xray_supports_protocol(&node.protocol))
+    })
 }
 
 /// Parses the timestamp SQLite writes for `last_updated` and `created_at`.
@@ -257,20 +363,12 @@ pub fn parse_subscription_nodes(raw_subscription: &str) -> Vec<SubscriptionNode>
 /// Subscription links use their own short names (`ss`) while Clash and
 /// sing-box configs use the long ones (`shadowsocks`), so both forms are
 /// accepted. Protocols such as Hysteria, TUIC, AnyTLS, ShadowsocksR and SSH
-/// have no Xray outbound and would only fail at runtime.
+/// have no Xray outbound, and WireGuard links are not converted by the config
+/// builder yet; their nodes would only fail at runtime.
 pub fn xray_supports_protocol(protocol: &str) -> bool {
     matches!(
         protocol.to_ascii_lowercase().as_str(),
-        "vless"
-            | "vmess"
-            | "trojan"
-            | "ss"
-            | "shadowsocks"
-            | "socks"
-            | "socks5"
-            | "http"
-            | "https"
-            | "wireguard"
+        "vless" | "vmess" | "trojan" | "ss" | "shadowsocks" | "socks" | "socks5" | "http" | "https"
     )
 }
 
@@ -1194,7 +1292,6 @@ mod tests {
             "socks5",
             "http",
             "https",
-            "wireguard",
         ] {
             assert!(xray_supports_protocol(protocol), "{protocol}");
         }
@@ -1206,9 +1303,56 @@ mod tests {
             "anytls",
             "ssr",
             "ssh",
+            // WireGuard is a valid Xray outbound, but the URI converter does
+            // not build one, so offering the node would only fail at start.
+            "wireguard",
         ] {
             assert!(!xray_supports_protocol(protocol), "{protocol}");
         }
+    }
+
+    #[test]
+    fn default_user_agent_follows_the_engine_that_runs_the_subscription() {
+        assert_eq!(
+            super::default_user_agent("xray"),
+            super::DEFAULT_XRAY_USER_AGENT
+        );
+        assert_eq!(
+            super::default_user_agent("sing-box"),
+            super::DEFAULT_SING_BOX_USER_AGENT
+        );
+        assert_eq!(super::DEFAULT_XRAY_USER_AGENT, "v2rayNG/1.9.16");
+    }
+
+    #[test]
+    fn xray_reads_proxy_lists_and_xray_configs_but_not_sing_box_payloads() {
+        let uri_list = "vless://uuid@a.example.com:443#VLESS\n\
+                        trojan://secret@b.example.com:443#Trojan\n";
+        assert!(super::xray_understands(uri_list));
+
+        // Providers often base64-encode the link list.
+        let encoded = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(uri_list)
+        };
+        assert!(super::xray_understands(&encoded));
+
+        // A list with nothing Xray can dial is not usable either.
+        assert!(!super::xray_understands(
+            "hysteria2://secret@a.example.com:443#HY2\n"
+        ));
+
+        let xray_config = r#"{"outbounds":[{"protocol":"vmess","settings":{}}]}"#;
+        assert!(super::xray_understands(xray_config));
+
+        let sing_box_json = r#"{"outbounds":[
+            {"type":"vless","tag":"node-a","server":"a.example"},
+            {"type":"hysteria2","tag":"node-b","server":"b.example"}
+        ]}"#;
+        assert!(!super::xray_understands(sing_box_json));
+
+        let clash = "proxies:\n  - name: node-a\n    type: vless\n";
+        assert!(!super::xray_understands(clash));
     }
 
     #[test]
