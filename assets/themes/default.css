@@ -572,6 +572,12 @@
     /* Keep the cards off the scrollbar without pushing the scrollbar itself
        back into the window. */
     padding-right: 0.75rem;
+    /* This is the scrolling clip container. Hover lifts the card by 4px and
+       its shadow spreads around it, so the grid keeps padding above and
+       below: the first and last rows stay fully visible instead of being
+       clipped by the scrollport. */
+    padding-top: 1rem;
+    padding-bottom: 2.75rem;
 }
 
 /* Compact toolbar action that scrolls the node list to the active card. */
@@ -582,6 +588,13 @@
 
 .proxies-page .node-card {
     min-width: 0;
+}
+
+/* Hover keeps the lift from the base rule and adds the accent ring, matching
+   the selected card's outline. */
+.proxies-page .node-card:hover {
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 1px var(--accent-color), 0 10px 30px rgba(0, 0, 0, 0.2);
 }
 
 .google-exit-region {
@@ -877,10 +890,14 @@
     text-overflow: ellipsis;
 }
 
-/* The hint sits to the right of the selector and keeps the node name and
-   proxy endpoint on the same line. */
+/* The hint sits to the right of the selector and names the node the core is
+   actually serving; it does not follow the selector's option. */
 .network-node-picker .settings-hint {
     min-width: 0;
+}
+
+.network-running-node i {
+    color: var(--success-color);
 }
 
 .network-run-btn {

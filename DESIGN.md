@@ -446,7 +446,7 @@ The Network page inspects the node chosen in its header selector. When that node
 
 ### 3.1 Page state and entry points
 
-- The header shows a selector with the selected subscription's nodes and, underneath it, the node name plus `SOCKS 127.0.0.1:<port>` when the running core serves that node, or `Temporary test core` when a throwaway core will be used.
+- The header shows a selector with the selected subscription's nodes. To its right, a static label names the node the running core is actually serving (or “No running node”); it deliberately does not follow the selector, because picking an option only changes what the checks target.
 - When no subscription or node is available, the banner says so and all test buttons are disabled.
 - The running core can only answer for the node it serves. Selecting another node switches the page to a temporary probe and its results stay on the page; the selector defaults to the app's selected node, so the live connection stays the default target.
 - The page follows the core state while it stays open: the sidebar and the dashboard can start or stop the core, and `ProxyCoreService::status()` is only a snapshot, so the page polls it into a signal like the sidebar indicator does. Without that poll the header kept showing the state it was last rendered with.

@@ -210,9 +210,6 @@ pub fn NetworkPage() -> Element {
     let selected_node = nodes
         .iter()
         .find(|node| subscription_node_key(node) == selected_key);
-    let selected_label = selected_node
-        .map(|node| node.name.clone())
-        .unwrap_or_else(|| i18n.t("No active node").to_string());
 
     // The running core can only answer for the node it is serving. Testing any
     // other node starts a temporary core, so the live connection is untouched.
@@ -309,16 +306,16 @@ pub fn NetworkPage() -> Element {
         })
         .unwrap_or_else(|| i18n.t("the exit country").to_string());
 
-    let endpoint = if selected_key.is_empty() {
-        i18n.t("Select a subscription in Subscribes to choose a node.")
-            .to_string()
-    } else if manual {
-        format!("{selected_label} · {}", i18n.t("Temporary test core"))
+    // The label next to the selector describes the connection the core is
+    // actually serving. Changing the selector only changes what the checks
+    // target, so this text deliberately does not follow the selected option.
+    let running_node = if status.running {
+        status
+            .node_name
+            .clone()
+            .unwrap_or_else(|| i18n.t("No active node").to_string())
     } else {
-        format!(
-            "{selected_label} · SOCKS 127.0.0.1:{}",
-            running_port.unwrap_or_default()
-        )
+        i18n.t("No running node").to_string()
     };
 
     rsx! {
@@ -358,9 +355,9 @@ pub fn NetworkPage() -> Element {
                                 }
                             }
                         }
-                        p { class: "settings-hint",
-                            i { class: "fa-solid fa-circle-info" }
-                            "{endpoint}"
+                        p { class: "settings-hint network-running-node",
+                            i { class: "fa-solid fa-satellite-dish" }
+                            "{running_node}"
                         }
                     }
                     button {

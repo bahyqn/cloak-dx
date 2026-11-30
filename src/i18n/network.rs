@@ -5,11 +5,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Network", "网络"),
     ("No active node", "无活动节点"),
     ("Node to test", "要测试的节点"),
-    ("Temporary test core", "临时测试核心"),
-    (
-        "Select a subscription in Subscribes to choose a node.",
-        "请先在订阅页面选择一个订阅以选择节点。",
-    ),
+    ("No running node", "当前无运行节点"),
     ("No node selected", "未选择节点"),
     (
         "Select a subscription in Subscribes; its nodes will appear in the selector above.",
