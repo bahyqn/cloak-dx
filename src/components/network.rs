@@ -219,7 +219,12 @@ pub fn NetworkPage() -> Element {
             .is_some_and(|subscription| status.subscription_id == Some(subscription.id));
     let running_key = running_here.then(|| app_selected_key.clone()).flatten();
     let running_port = running_here.then_some(status.socks_port).flatten();
-    let manual = running_port.is_none() || running_key.as_deref() != Some(selected_key.as_str());
+    // Results are shared with the Dashboard whenever the inspected node is
+    // the app's selected node, even while the core is stopped: Failover's
+    // automatic checks publish there too, so the page fills itself.
+    let shared_results =
+        !selected_key.is_empty() && app_selected_key.as_deref() == Some(selected_key.as_str());
+    let manual = !shared_results;
 
     let local_ui = NetworkTestUi {
         google: local_google,
@@ -254,7 +259,9 @@ pub fn NetworkPage() -> Element {
 
     let probe_target = if selected_key.is_empty() {
         None
-    } else if manual {
+    } else if running_port.is_some() && running_key.as_deref() == Some(selected_key.as_str()) {
+        running_port.map(ProbeTarget::Running)
+    } else {
         subscription.as_ref().map(|subscription| {
             ProbeTarget::Node(Box::new(NodeProbe {
                 service: Arc::clone(&proxy_core),
@@ -263,8 +270,6 @@ pub fn NetworkPage() -> Element {
                 node_key: selected_key.clone(),
             }))
         })
-    } else {
-        running_port.map(ProbeTarget::Running)
     };
     // Each button owns a clone so it can start its own probe (and, for a
     // temporary node, its own throwaway core) without sharing a moved value.

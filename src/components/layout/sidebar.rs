@@ -57,6 +57,13 @@ pub fn Sidebar(mut current_page: Signal<AppPage>) -> Element {
         .map(|install| install.engine);
     let engine = core_engine().or(selected_engine);
     let core_name = core_display_name(engine.as_deref());
+    // Auto Failover state of the selected subscription, shown on the Failover
+    // nav item so the switch can be read at a glance from any page.
+    let auto_failover_on = database
+        .selected_subscription()
+        .ok()
+        .flatten()
+        .is_some_and(|subscription| database.failover_enabled(subscription.id).unwrap_or(false));
 
     // Clicking the indicator toggles the core, matching the dashboard button.
     // Starting can take a few seconds, so the control is disabled meanwhile.
@@ -170,7 +177,13 @@ pub fn Sidebar(mut current_page: Signal<AppPage>) -> Element {
                 }
                 button {
                     r#type: "button",
-                    class: if current_page() == AppPage::Failover { "nav-item active" } else { "nav-item" },
+                    class: if current_page() == AppPage::Failover {
+                        if auto_failover_on { "nav-item active auto-failover-on" } else { "nav-item active auto-failover-off" }
+                    } else if auto_failover_on {
+                        "nav-item auto-failover-on"
+                    } else {
+                        "nav-item auto-failover-off"
+                    },
                     onclick: move |_| current_page.set(AppPage::Failover),
                     i { class: "fa-solid fa-shuffle" }
                     span { "{i18n.t(\"Failover\")}" }

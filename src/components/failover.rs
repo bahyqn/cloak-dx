@@ -12,7 +12,14 @@ use dioxus::prelude::*;
 
 use crate::i18n::I18n;
 use crate::services::{
+    country::{country_flag, country_name},
     database::{Database, FailoverGroup},
+    failover::{
+        selected_test, set_selected_test, set_test_interval_minutes, test_group_now,
+        test_interval_minutes, FailoverProbeUi, NodeCheck, NodeConnectivity,
+        MAX_TEST_INTERVAL_MINUTES,
+    },
+    network_test::DnsLeakVerdict,
     proxy_core::ProxyCoreService,
     subscription_manager::{
         filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key, SubscriptionNode,
@@ -28,11 +35,45 @@ struct ChainRowData {
     detail: String,
     primary: bool,
     missing: bool,
+    locked: bool,
     can_move_up: bool,
     can_move_down: bool,
     on_move_up: EventHandler<()>,
     on_move_down: EventHandler<()>,
     on_remove: EventHandler<()>,
+    probes: Vec<ProbeBadge>,
+}
+
+/// The rules shown in the Auto Failover help dialog.
+const FAILOVER_RULES: [&str; 5] = [
+    "If the node selected on Proxy Nodes is not part of any failover group, Auto Failover turns off automatically.",
+    "Every group has a Test button that immediately checks the group's nodes with the selected checks.",
+    "The primary is always the node currently in use. Activating a group makes that node its primary; the other nodes are backups used to find a replacement.",
+    "A primary whose latency, Google exit, Google ping, IPPure location and human ratio, and DNS leak are all normal is never replaced.",
+    "Only a backup whose checks are all normal can replace an unhealthy primary; a backup with latency or Google exit problems is excluded. The best eligible backup (lowest latency, then lowest Google ping, then highest human ratio) is used.",
+];
+
+/// One row in the multi-select check menu.
+struct CheckRowData {
+    key: &'static str,
+    label: &'static str,
+    checked: bool,
+    on_toggle: EventHandler<bool>,
+}
+
+/// One group tab; its test button works without activating the group.
+struct GroupTabData {
+    id: i64,
+    name: String,
+    active: bool,
+    on_test: EventHandler<()>,
+}
+
+/// Compact connectivity result shown to the right of a node name.
+struct ProbeBadge {
+    class: String,
+    text: String,
+    title: String,
 }
 
 #[component]
@@ -44,6 +85,14 @@ pub fn FailoverPage() -> Element {
     let _revision = data_revision();
     let mut picked = use_signal(String::new);
     let mut selected_group = use_signal(|| 0_i64);
+    let mut checks_open = use_signal(|| false);
+    let mut show_rules = use_signal(|| false);
+    let testing_group = use_signal(|| None::<i64>);
+    let probe_ui = use_context::<FailoverProbeUi>();
+    // Reading the signal re-renders the page as each node's result arrives.
+    let probe_results = (probe_ui.results)();
+    let test_interval = test_interval_minutes(&database);
+    let test_selection = selected_test(&database);
 
     let selected = database.selected_subscription().ok().flatten();
     let enabled = selected
@@ -59,14 +108,48 @@ pub fn FailoverPage() -> Element {
         .unwrap_or_default();
     let subscription_id = selected.as_ref().map(|subscription| subscription.id);
     let selected_group_id = selected_group();
+    // Until the user picks a tab (or after a deletion), the active group is
+    // the one shown and highlighted.
     let group = groups
         .iter()
         .find(|group| group.id == selected_group_id)
+        .or_else(|| groups.iter().find(|group| group.active))
         .or_else(|| groups.first());
     let selected_tab_id = group.map(|group| group.id);
+    let selected_node_key = selected
+        .as_ref()
+        .and_then(|subscription| subscription.selected_node_key.clone());
     let group_tabs = groups
         .iter()
-        .map(|group| (group.id, group.name.clone(), group.active))
+        .map(|group| {
+            let test_database = Arc::clone(&database);
+            let test_core = Arc::clone(&proxy_core);
+            let test_subscription = selected.clone();
+            let test_group = group.clone();
+            let test_ui = probe_ui;
+            let mut busy = testing_group;
+            GroupTabData {
+                id: group.id,
+                name: group.name.clone(),
+                active: group.active,
+                on_test: EventHandler::new(move |_: ()| {
+                    if (busy)().is_some() {
+                        return;
+                    }
+                    let Some(subscription) = test_subscription.clone() else {
+                        return;
+                    };
+                    let group = test_group.clone();
+                    busy.set(Some(group.id));
+                    let database = Arc::clone(&test_database);
+                    let proxy_core = Arc::clone(&test_core);
+                    spawn(async move {
+                        test_group_now(database, proxy_core, subscription, group, test_ui).await;
+                        busy.set(None);
+                    });
+                }),
+            }
+        })
         .collect::<Vec<_>>();
     let chain = group.map(|group| group.nodes.clone()).unwrap_or_default();
 
@@ -123,7 +206,17 @@ pub fn FailoverPage() -> Element {
     };
 
     let chain_rows = group
-        .map(|group| chain_rows(&database, &i18n, group, &nodes_by_key, data_revision))
+        .map(|group| {
+            chain_rows(
+                &database,
+                &i18n,
+                group,
+                selected_node_key.as_deref(),
+                &nodes_by_key,
+                &probe_results,
+                data_revision,
+            )
+        })
         .unwrap_or_default();
     let add_handler = group.map(|group| {
         add_handler(
@@ -187,9 +280,22 @@ pub fn FailoverPage() -> Element {
 
     let activate_database = Arc::clone(&database);
     let mut activate_revision = data_revision;
+    let activate_primary = selected_node_key.clone();
+    let activate_chain = group.map(|group| (group.id, group.nodes.clone()));
     let on_activate = move |_: MouseEvent| {
         if current_group_id == 0 || current_subscription_id == 0 {
             return;
+        }
+        // Rule 3: activating a group makes the in-use node its primary.
+        if let (Some(primary), Some((group_id, chain))) =
+            (activate_primary.clone(), activate_chain.clone())
+        {
+            if group_id == current_group_id {
+                let mut next = chain;
+                next.retain(|key| key != &primary);
+                next.insert(0, primary);
+                let _ = activate_database.set_failover_group_nodes(group_id, &next);
+            }
         }
         if activate_database
             .set_active_failover_group(current_subscription_id, current_group_id)
@@ -230,6 +336,48 @@ pub fn FailoverPage() -> Element {
         }
     };
 
+    let check_rows = NodeCheck::ALL
+        .into_iter()
+        .map(|check| {
+            let database = Arc::clone(&database);
+            let mut revision = data_revision;
+            CheckRowData {
+                key: check.key(),
+                label: check.label(),
+                checked: test_selection.contains(check),
+                on_toggle: EventHandler::new(move |enabled: bool| {
+                    // Read the current selection at click time so quick
+                    // consecutive toggles cannot overwrite each other.
+                    let current = selected_test(&database);
+                    if set_selected_test(&database, current.with(check, enabled)).is_ok() {
+                        revision.with_mut(|revision| *revision += 1);
+                    }
+                }),
+            }
+        })
+        .collect::<Vec<_>>();
+    let selected_checks = test_selection.count();
+    let checks_summary = if selected_checks == NodeCheck::ALL.len() {
+        i18n.t("All tests").to_string()
+    } else if selected_checks == 0 {
+        i18n.t("No checks").to_string()
+    } else {
+        format!("{selected_checks} {}", i18n.t("checks"))
+    };
+
+    let interval_database = Arc::clone(&database);
+    let mut interval_revision = data_revision;
+    let on_interval = move |event: FormEvent| {
+        let Ok(minutes) = event.value().trim().parse::<u64>() else {
+            // Re-render so the field shows the stored value again.
+            interval_revision.with_mut(|revision| *revision += 1);
+            return;
+        };
+        if set_test_interval_minutes(&interval_database, minutes).is_ok() {
+            interval_revision.with_mut(|revision| *revision += 1);
+        }
+    };
+
     let status = proxy_core.status();
     let running_here = selected
         .as_ref()
@@ -256,18 +404,27 @@ pub fn FailoverPage() -> Element {
                         "{i18n.t(\"Keep this connection alive by moving to a backup node when the current one stops answering.\")}"
                     }
                 }
-                label {
-                    class: if selected.is_some() { "toggle-switch failover-toggle" } else { "toggle-switch failover-toggle is-disabled" },
-                    title: i18n.t("Enable or disable automatic failover for this subscription"),
-                    span { class: "failover-toggle-label", "{i18n.t(\"Auto Failover\")}" }
-                    input {
-                        r#type: "checkbox",
-                        id: "failover-enabled-toggle",
-                        checked: enabled,
-                        disabled: selected.is_none(),
-                        onchange: on_toggle,
+                div { class: "failover-switch-group",
+                    label {
+                        class: if selected.is_some() { "toggle-switch failover-toggle" } else { "toggle-switch failover-toggle is-disabled" },
+                        title: i18n.t("Enable or disable automatic failover for this subscription"),
+                        span { class: "failover-toggle-label", "{i18n.t(\"Auto Failover\")}" }
+                        input {
+                            r#type: "checkbox",
+                            id: "failover-enabled-toggle",
+                            checked: enabled,
+                            disabled: selected.is_none(),
+                            onchange: on_toggle,
+                        }
+                        span { class: "slider" }
                     }
-                    span { class: "slider" }
+                    button {
+                        class: "btn-icon failover-rules-btn",
+                        title: i18n.t("Auto Failover rules"),
+                        "aria-label": i18n.t("Auto Failover rules"),
+                        onclick: move |_| show_rules.set(true),
+                        i { class: "fa-solid fa-circle-question" }
+                    }
                 }
             }
             if let Some(subscription) = selected.as_ref() {
@@ -291,6 +448,57 @@ pub fn FailoverPage() -> Element {
                 div { class: "failover-card",
                     div { class: "failover-card-header",
                         h3 { "{i18n.t(\"Failover groups\")}" }
+                        div { class: "failover-card-actions",
+                            div { class: "failover-checks",
+                                button {
+                                    class: "failover-check-toggle",
+                                    title: i18n.t("Checks to run"),
+                                    "aria-label": i18n.t("Checks to run"),
+                                    "aria-expanded": checks_open().to_string(),
+                                    onclick: move |_| checks_open.set(!checks_open()),
+                                    i { class: "fa-solid fa-list-check" }
+                                    span { "{checks_summary}" }
+                                    i { class: "fa-solid fa-chevron-down" }
+                                }
+                                if checks_open() {
+                                    div {
+                                        class: "failover-check-backdrop",
+                                        onclick: move |_| checks_open.set(false),
+                                    }
+                                    div { class: "failover-check-menu",
+                                        for row in check_rows {
+                                            label {
+                                                key: "{row.key}",
+                                                class: "failover-check-row",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: row.checked,
+                                                    onchange: move |event| {
+                                                        row.on_toggle.call(event.checked())
+                                                    },
+                                                }
+                                                span { "{i18n.t(row.label)}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            label {
+                                class: "failover-interval",
+                                title: i18n.t("Automatic failover test interval"),
+                                span { "{i18n.t(\"Test every\")}" }
+                                input {
+                                    class: "form-input failover-interval-input",
+                                    r#type: "number",
+                                    min: "1",
+                                    max: "{MAX_TEST_INTERVAL_MINUTES}",
+                                    value: "{test_interval}",
+                                    "aria-label": i18n.t("Automatic failover test interval"),
+                                    onchange: on_interval,
+                                }
+                                span { "{i18n.t(\"min\")}" }
+                            }
+                        }
                     }
                     p { class: "failover-description",
                         "{i18n.t(\"Each group is an ordered chain of a primary node and its backups. Only the active group is used.\")}"
@@ -309,17 +517,32 @@ pub fn FailoverPage() -> Element {
                             i { class: "fa-solid fa-plus" }
                             span { "{i18n.t(\"New group\")}" }
                         }
-                        if !groups.is_empty() {
+                        if !group_tabs.is_empty() {
                             div { class: "failover-group-tabs",
-                                for (tab_id, tab_name, tab_active) in group_tabs {
-                                    button {
-                                        key: "{tab_id}",
-                                        class: if selected_tab_id == Some(tab_id) { "failover-group-tab selected" } else { "failover-group-tab" },
-                                        onclick: move |_| selected_group.set(tab_id),
-                                        if tab_active {
-                                            i { class: "fa-solid fa-circle-check" }
+                                for tab in group_tabs {
+                                    div {
+                                        key: "{tab.id}",
+                                        class: if selected_tab_id == Some(tab.id) { "failover-group-tab selected" } else { "failover-group-tab" },
+                                        button {
+                                            class: "failover-group-tab-name",
+                                            onclick: move |_| selected_group.set(tab.id),
+                                            if tab.active {
+                                                i { class: "fa-solid fa-circle-check" }
+                                            }
+                                            span { "{tab.name}" }
                                         }
-                                        span { "{tab_name}" }
+                                        button {
+                                            class: "failover-group-tab-test",
+                                            title: i18n.t("Test group"),
+                                            "aria-label": i18n.t("Test group"),
+                                            disabled: (testing_group)().is_some(),
+                                            onclick: move |_| tab.on_test.call(()),
+                                            if (testing_group)() == Some(tab.id) {
+                                                i { class: "fa-solid fa-rotate fa-spin" }
+                                            } else {
+                                                i { class: "fa-solid fa-vial" }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -379,7 +602,7 @@ pub fn FailoverPage() -> Element {
                             }
                         } else {
                             p { class: "failover-description",
-                                "{i18n.t(\"The connection moves to the next node after repeated failures.\")}"
+                                "{i18n.t(\"The best healthy backup replaces the primary when its checks fail.\")}"
                             }
                         }
                         if chain_rows.is_empty() {
@@ -398,8 +621,21 @@ pub fn FailoverPage() -> Element {
                                             "{row.number}"
                                         }
                                         div { class: "failover-node-info",
-                                            strong { class: "failover-node-name", "{row.name}" }
-                                            span { class: "failover-node-detail", "{row.detail}" }
+                                            div { class: "failover-node-heading",
+                                                strong { class: "failover-node-name", "{row.name}" }
+                                                span { class: "failover-node-detail", "{row.detail}" }
+                                            }
+                                            if !row.probes.is_empty() {
+                                                div { class: "failover-probes",
+                                                    for badge in row.probes.iter() {
+                                                        span {
+                                                            class: "{badge.class}",
+                                                            title: "{badge.title}",
+                                                            "{badge.text}"
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                         span {
                                             class: if row.primary { "failover-role primary" } else { "failover-role" },
@@ -426,6 +662,7 @@ pub fn FailoverPage() -> Element {
                                                 class: "btn-icon",
                                                 title: "{i18n.t(\"Remove from chain\")}",
                                                 "aria-label": "{i18n.t(\"Remove from chain\")}",
+                                                disabled: row.locked,
                                                 onclick: move |_| row.on_remove.call(()),
                                                 i { class: "fa-solid fa-trash" }
                                             }
@@ -484,6 +721,35 @@ pub fn FailoverPage() -> Element {
                     p { "{i18n.t(\"Select a subscription in Subscribes to configure failover.\")}" }
                 }
             }
+            if show_rules() {
+                div {
+                    class: "modal-overlay active",
+                    id: "failover-rules-modal",
+                    role: "dialog",
+                    "aria-modal": "true",
+                    div { class: "modal failover-rules-modal",
+                        div { class: "modal-header",
+                            h3 { "{i18n.t(\"Auto Failover Rules\")}" }
+                            button {
+                                class: "modal-close",
+                                "aria-label": "{i18n.t(\"Close dialog\")}",
+                                onclick: move |_| show_rules.set(false),
+                                i { class: "fa-solid fa-xmark" }
+                            }
+                        }
+                        div { class: "modal-body",
+                            ol { class: "failover-rules-list",
+                                for rule in FAILOVER_RULES {
+                                    li { "{i18n.t(rule)}" }
+                                }
+                            }
+                            p { class: "failover-rules-note",
+                                "{i18n.t(\"Replacement decisions run only when the check selection is All tests; a partial selection is diagnostic.\")}"
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -497,69 +763,215 @@ fn chain_rows(
     database: &Arc<Database>,
     i18n: &I18n,
     group: &FailoverGroup,
+    selected_node_key: Option<&str>,
     nodes_by_key: &HashMap<String, SubscriptionNode>,
+    probe_results: &HashMap<String, NodeConnectivity>,
     data_revision: Signal<u64>,
 ) -> Vec<ChainRowData> {
     let group_id = group.id;
-    group
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(index, key)| {
-            let node = nodes_by_key.get(key);
-            let label = if index == 0 {
-                i18n.t("Primary").to_string()
-            } else {
-                format!("{} {index}", i18n.t("Backup"))
-            };
-            let name = node.map(|node| node.name.clone()).unwrap_or_else(|| {
-                i18n.t("Node is not available for the selected core")
-                    .to_string()
-            });
-            let detail = node
-                .map(|node| format!("{} · {}", node.protocol, node.address))
-                .unwrap_or_default();
+    // The in-use node is the primary; show it first even when the stored chain
+    // still has another node at position 0 (the background task normalizes
+    // the stored order shortly after a selection change).
+    let primary_key =
+        selected_node_key.filter(|key| group.nodes.iter().any(|node_key| node_key == key));
+    let mut ordered_nodes = Vec::with_capacity(group.nodes.len());
+    if let Some(primary) = primary_key {
+        ordered_nodes.push(primary.to_string());
+    }
+    for key in &group.nodes {
+        if Some(key.as_str()) != primary_key {
+            ordered_nodes.push(key.clone());
+        }
+    }
+    let has_primary = primary_key.is_some();
+    let mut rows = Vec::with_capacity(ordered_nodes.len());
+    let mut backup_number = 0_usize;
+    for (index, key) in ordered_nodes.iter().enumerate() {
+        let primary = Some(key.as_str()) == primary_key;
+        let label = if primary {
+            i18n.t("Primary").to_string()
+        } else {
+            backup_number += 1;
+            format!("{} {backup_number}", i18n.t("Backup"))
+        };
+        let node = nodes_by_key.get(key);
+        let name = node.map(|node| node.name.clone()).unwrap_or_else(|| {
+            i18n.t("Node is not available for the selected core")
+                .to_string()
+        });
+        // The address is intentionally omitted; the protocol alone keeps
+        // the row compact next to the test results.
+        let detail = node.map(|node| node.protocol.clone()).unwrap_or_default();
+        let probes = probe_badges(i18n, probe_results.get(key));
 
-            let edit = |mutate: fn(&mut Vec<String>, usize)| {
-                let database = Arc::clone(database);
-                let mut revision = data_revision;
-                let mut next = group.nodes.clone();
-                EventHandler::new(move |_: ()| {
-                    mutate(&mut next, index);
-                    if database.set_failover_group_nodes(group_id, &next).is_ok() {
-                        revision.with_mut(|revision| *revision += 1);
-                    }
-                })
-            };
+        let edit_order = ordered_nodes.clone();
+        let edit = |mutate: fn(&mut Vec<String>, usize)| {
+            let mut next = edit_order.clone();
+            let database_for_edit = Arc::clone(database);
+            let mut revision = data_revision;
+            EventHandler::new(move |_: ()| {
+                mutate(&mut next, index);
+                if database_for_edit
+                    .set_failover_group_nodes(group_id, &next)
+                    .is_ok()
+                {
+                    revision.with_mut(|revision| *revision += 1);
+                }
+            })
+        };
+        let can_move_up = !primary && index > usize::from(has_primary);
+        rows.push(ChainRowData {
+            key: key.clone(),
+            number: index + 1,
+            label,
+            name,
+            detail,
+            primary,
+            missing: node.is_none(),
+            locked: primary,
+            can_move_up,
+            can_move_down: !primary && index + 1 < ordered_nodes.len(),
+            on_move_up: edit(|chain, index| {
+                if index > 0 {
+                    chain.swap(index, index - 1);
+                }
+            }),
+            on_move_down: edit(|chain, index| {
+                if index + 1 < chain.len() {
+                    chain.swap(index, index + 1);
+                }
+            }),
+            on_remove: edit(|chain, index| {
+                if index < chain.len() {
+                    chain.remove(index);
+                }
+            }),
+            probes,
+        });
+    }
+    rows
+}
 
-            ChainRowData {
-                key: key.clone(),
-                number: index + 1,
-                label,
-                name,
-                detail,
-                primary: index == 0,
-                missing: node.is_none(),
-                can_move_up: index > 0,
-                can_move_down: index + 1 < group.nodes.len(),
-                on_move_up: edit(|chain, index| {
-                    if index > 0 {
-                        chain.swap(index, index - 1);
-                    }
+/// Turns the background probe result into the small badges next to a name.
+fn probe_badges(i18n: &I18n, state: Option<&NodeConnectivity>) -> Vec<ProbeBadge> {
+    match state {
+        None => Vec::new(),
+        Some(NodeConnectivity::Testing) => vec![ProbeBadge {
+            class: "failover-probe testing".to_string(),
+            text: i18n.t("Testing...").to_string(),
+            title: i18n.t("Connectivity test running").to_string(),
+        }],
+        Some(NodeConnectivity::Failed(error)) => vec![ProbeBadge {
+            class: "failover-probe failed".to_string(),
+            text: i18n.t("Failed").to_string(),
+            title: error.clone(),
+        }],
+        Some(NodeConnectivity::Ready(probe)) => {
+            let mut badges = Vec::with_capacity(3);
+            match probe.latency_ms {
+                Some(milliseconds) => badges.push(ProbeBadge {
+                    class: "failover-probe ok".to_string(),
+                    text: format!("{milliseconds} ms"),
+                    title: i18n.t("Latency").to_string(),
                 }),
-                on_move_down: edit(|chain, index| {
-                    if index + 1 < chain.len() {
-                        chain.swap(index, index + 1);
-                    }
-                }),
-                on_remove: edit(|chain, index| {
-                    if index < chain.len() {
-                        chain.remove(index);
-                    }
+                None => badges.push(ProbeBadge {
+                    class: "failover-probe failed".to_string(),
+                    text: i18n.t("Failed").to_string(),
+                    title: i18n.t("Latency test failed").to_string(),
                 }),
             }
-        })
-        .collect()
+            match probe.exit_country.as_deref() {
+                Some(code) => badges.push(ProbeBadge {
+                    class: "failover-probe flag".to_string(),
+                    text: country_flag(code).unwrap_or_else(|| code.to_ascii_uppercase()),
+                    title: country_name(code)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| code.to_ascii_uppercase()),
+                }),
+                None => badges.push(ProbeBadge {
+                    class: "failover-probe muted".to_string(),
+                    text: "—".to_string(),
+                    title: i18n.t("Exit country unknown").to_string(),
+                }),
+            }
+            match probe.google_ping_ms {
+                Some(milliseconds) => badges.push(ProbeBadge {
+                    class: "failover-probe ok".to_string(),
+                    text: format!("G {milliseconds} ms"),
+                    title: i18n.t("Google connectivity").to_string(),
+                }),
+                None => badges.push(ProbeBadge {
+                    class: "failover-probe muted".to_string(),
+                    text: "G —".to_string(),
+                    title: i18n.t("Google connectivity failed").to_string(),
+                }),
+            }
+            // IPPure reports where the exit is and how human its traffic looks.
+            if let Some(code) = probe.ippure_country.as_deref() {
+                badges.push(ProbeBadge {
+                    class: "failover-probe flag".to_string(),
+                    text: country_flag(code).unwrap_or_else(|| code.to_ascii_uppercase()),
+                    title: probe
+                        .ippure_place
+                        .clone()
+                        .or_else(|| country_name(code).map(str::to_string))
+                        .unwrap_or_else(|| code.to_ascii_uppercase()),
+                });
+            }
+            match (probe.human_ratio, probe.bot_ratio) {
+                (Some(human), Some(bot)) => badges.push(ProbeBadge {
+                    class: "failover-probe ratio".to_string(),
+                    text: format!("{human:.0}% / {bot:.0}%"),
+                    title: i18n.t("Human / Bot ratio").to_string(),
+                }),
+                (Some(human), None) => badges.push(ProbeBadge {
+                    class: "failover-probe ratio".to_string(),
+                    text: format!("{human:.0}% {}", i18n.t("human")),
+                    title: i18n.t("Human / Bot ratio").to_string(),
+                }),
+                (None, Some(bot)) => badges.push(ProbeBadge {
+                    class: "failover-probe ratio".to_string(),
+                    text: format!("{bot:.0}% {}", i18n.t("bot")),
+                    title: i18n.t("Human / Bot ratio").to_string(),
+                }),
+                (None, None) if probe.ippure_country.is_none() => badges.push(ProbeBadge {
+                    class: "failover-probe muted".to_string(),
+                    text: "IP —".to_string(),
+                    title: i18n.t("IPPure check failed").to_string(),
+                }),
+                (None, None) => {}
+            }
+            match probe.dns_verdict {
+                Some(verdict) => badges.push(ProbeBadge {
+                    class: format!("failover-probe {}", dns_class(verdict)),
+                    text: dns_text(verdict).to_string(),
+                    title: i18n.t(verdict.label()).to_string(),
+                }),
+                None => badges.push(ProbeBadge {
+                    class: "failover-probe muted".to_string(),
+                    text: "DNS —".to_string(),
+                    title: i18n.t("DNS leak check failed").to_string(),
+                }),
+            }
+            badges
+        }
+    }
+}
+
+fn dns_class(verdict: DnsLeakVerdict) -> &'static str {
+    match verdict {
+        DnsLeakVerdict::Protected => "ok",
+        DnsLeakVerdict::Mixed => "warn",
+        DnsLeakVerdict::Leaking => "failed",
+    }
+}
+
+fn dns_text(verdict: DnsLeakVerdict) -> &'static str {
+    match verdict {
+        DnsLeakVerdict::Protected => "DNS OK",
+        DnsLeakVerdict::Mixed => "DNS ?",
+        DnsLeakVerdict::Leaking => "DNS LEAK",
+    }
 }
 
 /// Appends the picked node to a group's chain.

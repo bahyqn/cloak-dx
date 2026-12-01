@@ -16,7 +16,7 @@ use crate::{
     services::{
         app_log::{AppLog, AppLogEntry},
         database::Database,
-        failover::run_failover,
+        failover::{run_failover_probes, FailoverProbeUi, NodeConnectivity, SharedNetworkResults},
         network_test::{DnsLeakProvider, DnsLeakResult, IppureResult},
         proxy_core::ProxyCoreService,
         proxy_test::GoogleExitResult,
@@ -88,6 +88,9 @@ pub fn App() -> Element {
     let toast_message = use_root_signal(String::new);
     let toast_generation = use_root_signal(|| 0_u64);
     let app_log_entries = use_root_signal(Vec::<AppLogEntry>::new);
+    // Per-node connectivity of the active failover group, refreshed in the
+    // background and shown next to each node on the Failover page.
+    let failover_probe_results = use_root_signal(HashMap::<String, NodeConnectivity>::new);
     // Network results are app-scoped: leaving the page must not throw away a
     // finished test, and a running one must keep going while it is closed.
     let mut network_google = use_root_signal(|| None::<Result<GoogleExitResult, String>>);
@@ -173,6 +176,9 @@ pub fn App() -> Element {
         toast_message,
         toast_generation,
     });
+    use_context_provider(|| FailoverProbeUi {
+        results: failover_probe_results,
+    });
     use_context_provider(|| NetworkTestUi {
         google: network_google,
         ippure: network_ippure,
@@ -204,19 +210,28 @@ pub fn App() -> Element {
         ));
     });
 
-    // Failover probes the running core and moves it along the chain the user
-    // configured on the Failover page. It only acts on a running core, so
-    // starting the app never changes the selected node.
+    // Failover checks the active group's nodes on a timer, enforces the
+    // group/primary rules, and moves the running core when the measurements
+    // say the primary is unhealthy and a better backup exists.
     use_hook(|| {
         let database = Arc::clone(&database);
         let proxy_core = Arc::clone(&proxy_core);
-        spawn(run_failover(
+        spawn(run_failover_probes(
             database,
             proxy_core,
             AppLog {
                 entries: app_log_entries,
             },
             data_revision,
+            FailoverProbeUi {
+                results: failover_probe_results,
+            },
+            SharedNetworkResults {
+                google: network_google,
+                ippure: network_ippure,
+                dns: network_dns,
+                google_ping,
+            },
         ));
     });
 

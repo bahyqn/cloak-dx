@@ -92,6 +92,15 @@ pub async fn test_latency(
     let socks_port = core
         .socks_port()
         .ok_or_else(|| "The generated core config does not expose a SOCKS inbound.".to_string())?;
+    probe_latency(socks_port).await
+}
+
+/// Measures latency and the Google exit through an already running core.
+///
+/// Kept separate from [`test_latency`] so a caller that needs several checks
+/// (the Failover page's node health probe) can start one temporary core and
+/// reuse its SOCKS inbound for all of them.
+pub async fn probe_latency(socks_port: u16) -> Result<LatencyTestResult, String> {
     let client = proxied_client(socks_port, NODE_TIMEOUT)?;
 
     // The exit lookup is the slowest part of the probe, so run it alongside

@@ -1780,11 +1780,30 @@ button.status-indicator:hover .status-power {
     color: #ffffff;
 }
 
+/* Node name and its checks share one row; the probe badges are vertically
+   centred against the name/protocol block. */
 .failover-node-info {
     display: flex;
     flex: 1 1 auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.failover-node-heading {
+    display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
+}
+
+.failover-probes {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
 }
 
@@ -1911,14 +1930,13 @@ button.status-indicator:hover .status-power {
 .failover-group-tab {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 7px 12px;
+    gap: 2px;
+    padding: 3px 4px 3px 10px;
     border: 1px solid var(--glass-border);
     border-radius: 999px;
     background: transparent;
     color: var(--text-secondary);
     font-size: 0.85rem;
-    cursor: pointer;
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
@@ -1931,6 +1949,42 @@ button.status-indicator:hover .status-power {
     color: var(--accent-color);
     border-color: var(--accent-color);
     background: rgba(59, 130, 246, 0.12);
+}
+
+.failover-group-tab-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 2px;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+/* Per-group manual test; does not change which group is being edited. */
+.failover-group-tab-test {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 6px;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.failover-group-tab-test:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: rgba(148, 163, 184, 0.18);
+}
+
+.failover-group-tab-test:disabled {
+    opacity: 0.4;
+    cursor: default;
 }
 
 .failover-group-tab i {
@@ -1987,4 +2041,236 @@ button.status-indicator:hover .status-power {
 .failover-group-header .btn-icon {
     margin-left: auto;
     padding: 8px;
+}
+
+/* Connectivity results shown to the right of each failover node name. */
+.failover-node-heading .failover-node-name {
+    min-width: 0;
+}
+
+.failover-probe {
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.failover-probe.testing {
+    color: var(--text-secondary);
+    background: rgba(148, 163, 184, 0.14);
+}
+
+.failover-probe.ok {
+    color: var(--success-color);
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.3);
+}
+
+.failover-probe.failed {
+    color: var(--danger-color);
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.3);
+}
+
+.failover-probe.warn {
+    color: var(--warning-color);
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.3);
+}
+
+.failover-probe.muted {
+    color: var(--text-secondary);
+    background: rgba(148, 163, 184, 0.12);
+    border-color: rgba(148, 163, 184, 0.2);
+}
+
+.failover-probe.flag {
+    padding: 0 2px;
+    border-color: transparent;
+    background: transparent;
+    font-size: 0.95rem;
+}
+
+/* Failover group header: automatic test interval and the Test button. */
+.failover-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.failover-interval {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.failover-interval-input {
+    width: 68px;
+    padding: 6px 8px;
+    font-size: 0.85rem;
+    text-align: center;
+}
+
+/* IPPure's human / bot split; neutral so it does not compete with the
+   latency and verdict colours. */
+.failover-probe.ratio {
+    color: var(--text-primary);
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(148, 163, 184, 0.25);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Multi-select of the checks the periodic Failover probe runs. */
+.failover-checks {
+    position: relative;
+}
+
+.failover-check-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: 8px;
+    background-color: rgba(0, 0, 0, 0.3);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.failover-check-toggle:hover {
+    border-color: rgba(255, 255, 255, 0.3);
+}
+
+.failover-check-toggle i {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.failover-check-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+}
+
+.failover-check-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 910;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 210px;
+    padding: 8px;
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    background: var(--bg-color);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.failover-check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 0.85rem;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.failover-check-row:hover {
+    background: rgba(148, 163, 184, 0.12);
+}
+
+.failover-check-row input {
+    accent-color: var(--accent-color);
+}
+
+/* Auto Failover switch with the rules help button. */
+.failover-switch-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.failover-rules-btn {
+    padding: 8px;
+}
+
+.failover-rules-modal {
+    max-width: 560px;
+}
+
+.failover-rules-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0;
+    padding-left: 1.25rem;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+    line-height: 1.55;
+}
+
+.failover-rules-list li::marker {
+    color: var(--accent-color);
+    font-weight: 700;
+}
+
+.failover-rules-note {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.5;
+    opacity: 0.85;
+}
+
+/* Failover nav item: the whole entry is highlighted in a different colour
+   depending on the Auto Failover switch, so its state is visible at a
+   glance from any page. */
+.nav-links button.nav-item.auto-failover-on {
+    color: var(--success-color);
+    border-color: rgba(16, 185, 129, 0.35);
+    background: rgba(16, 185, 129, 0.1);
+}
+
+.nav-links button.nav-item.auto-failover-on i {
+    color: var(--success-color);
+}
+
+.nav-links button.nav-item.auto-failover-on:hover,
+.nav-links button.nav-item.auto-failover-on.active {
+    color: var(--success-color);
+    border-color: rgba(16, 185, 129, 0.55);
+    background: rgba(16, 185, 129, 0.16);
+    box-shadow: 0 0 15px rgba(16, 185, 129, 0.12);
+}
+
+/* Off is tinted amber so both states are visibly coloured, not only the on
+   one; the normal nav colour is never used for this item. */
+.nav-links button.nav-item.auto-failover-off {
+    color: var(--warning-color);
+    border-color: rgba(245, 158, 11, 0.3);
+    background: rgba(245, 158, 11, 0.08);
+}
+
+.nav-links button.nav-item.auto-failover-off i {
+    color: var(--warning-color);
+}
+
+.nav-links button.nav-item.auto-failover-off:hover,
+.nav-links button.nav-item.auto-failover-off.active {
+    color: var(--warning-color);
+    border-color: rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.14);
+    box-shadow: 0 0 15px rgba(245, 158, 11, 0.1);
 }
