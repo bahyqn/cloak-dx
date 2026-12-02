@@ -14,14 +14,10 @@ use crate::services::{
     proxy_test::GoogleExitResult,
     service_access::{self, ServiceCheck, ServiceId},
     subscription_manager::{
-        country_code_from_name, filter_nodes_for_engine, parse_subscription_nodes,
-        subscription_node_key,
+        filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
     },
+    test_results::{NetworkCheck, SharedTestResults},
 };
-
-type GoogleState = Signal<Option<Result<GoogleExitResult, String>>>;
-type IppureState = Signal<Option<Result<IppureResult, String>>>;
-type DnsState = Signal<Option<Result<DnsLeakResult, String>>>;
 
 /// Connection a network check runs through.
 ///
@@ -46,11 +42,6 @@ pub(crate) struct NodeProbe {
 }
 
 impl ProbeTarget {
-    /// Whether the result belongs to the app-wide "active node" signals.
-    pub(crate) fn is_running_node(&self) -> bool {
-        matches!(self, Self::Running(_))
-    }
-
     /// Resolves the SOCKS port the checks should use.
     ///
     /// The returned temporary core is kept alive by the caller for as long as
@@ -77,64 +68,26 @@ impl ProbeTarget {
     }
 }
 
-/// Results and per-card progress for the Network page.
+/// App-scoped inputs for the Network page and the dashboard's test card.
 ///
-/// The state lives at the app scope, so switching to another view and back
-/// keeps whatever finished earlier (and a test keeps running while the page is
-/// closed).
+/// The measured results themselves live in [`SharedTestResults`], keyed by
+/// node, so every view reads one set of values.
 #[derive(Clone, Copy)]
 pub struct NetworkTestUi {
-    pub google: GoogleState,
-    pub ippure: IppureState,
-    pub dns: DnsState,
-    pub google_running: Signal<bool>,
-    pub ippure_running: Signal<bool>,
-    pub dns_running: Signal<bool>,
     pub provider: Signal<DnsLeakProvider>,
     /// The services watched by the Service Access card and the dashboard.
     /// Shared so both views always show the same list.
     pub services: Signal<Vec<ServiceId>>,
-    pub service_results: Signal<HashMap<ServiceId, Result<ServiceCheck, String>>>,
-    pub services_running: Signal<bool>,
-    /// Google round trip measured by the service checks, for the dashboard's
-    /// Google Ping row.
-    pub google_ping: Signal<Option<Result<u64, String>>>,
-    /// Subscription + node the stored results describe. Results that finish
-    /// after the selection changed are discarded instead of attributed to the
-    /// new node.
-    pub owner: Signal<String>,
-}
-
-impl NetworkTestUi {
-    /// Country the active connection exits from, preferring Google's own
-    /// localization over IP databases. The Network page and the dashboard's
-    /// DNS summary both use it so they judge the same resolver set the same
-    /// way.
-    ///
-    /// When neither probe has reported a country yet, the running node's flag
-    /// is the intended exit (`node_name`), so a DNS test run on its own can
-    /// still tell whether the resolvers sit outside the tunnel.
-    pub(crate) fn exit_country(self, node_name: Option<&str>) -> Option<String> {
-        (self.google)()
-            .and_then(|result| result.ok())
-            .and_then(|exit| exit.country_code)
-            .or_else(|| {
-                (self.ippure)()
-                    .and_then(|result| result.ok())
-                    .and_then(|ippure| ippure.country_code)
-            })
-            .or_else(|| node_name.and_then(country_code_from_name))
-    }
 }
 
 /// Network page.
 ///
 /// The header selector picks the node to inspect. When it is the node the
-/// running core is serving, every check goes through that core's SOCKS inbound
-/// and the results are the app-wide "active node" results the Dashboard also
-/// shows. Any other node is probed through a temporary core, so it can be
-/// checked without touching the live connection and without overwriting the
-/// active node's results.
+/// running core is serving, every check goes through that core's SOCKS inbound;
+/// any other node is probed through a temporary core, so it can be checked
+/// without touching the live connection. Either way the results go into the
+/// app-wide per-node store (`SharedTestResults`), which the Dashboard and the
+/// Failover page read too.
 #[component]
 pub fn NetworkPage() -> Element {
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
@@ -173,23 +126,12 @@ pub fn NetworkPage() -> Element {
         .unwrap_or_default();
     let mut picked_node = use_signal(String::new);
 
-    // Results for the node the core is serving live at the app scope, so the
-    // dashboard and this page always agree and a check survives navigation.
     let network_ui = use_context::<NetworkTestUi>();
-    // A node that is not being served gets its own result signals. They stay on
-    // this page: the dashboard describes the active connection, not whichever
-    // node was manually inspected here.
-    let mut local_google = use_signal(|| None::<Result<GoogleExitResult, String>>);
-    let mut local_ippure = use_signal(|| None::<Result<IppureResult, String>>);
-    let mut local_dns = use_signal(|| None::<Result<DnsLeakResult, String>>);
-    let local_google_running = use_signal(|| false);
-    let local_ippure_running = use_signal(|| false);
-    let local_dns_running = use_signal(|| false);
-    let mut local_service_results =
-        use_signal(HashMap::<ServiceId, Result<ServiceCheck, String>>::new);
-    let local_services_running = use_signal(|| false);
-    let mut local_google_ping = use_signal(|| None::<Result<u64, String>>);
-    let mut local_owner = use_signal(String::new);
+    let shared = use_context::<SharedTestResults>();
+    let NetworkTestUi {
+        mut provider,
+        mut services,
+    } = network_ui;
 
     let app_selected_key = subscription
         .as_ref()
@@ -219,43 +161,6 @@ pub fn NetworkPage() -> Element {
             .is_some_and(|subscription| status.subscription_id == Some(subscription.id));
     let running_key = running_here.then(|| app_selected_key.clone()).flatten();
     let running_port = running_here.then_some(status.socks_port).flatten();
-    // Results are shared with the Dashboard whenever the inspected node is
-    // the app's selected node, even while the core is stopped: Failover's
-    // automatic checks publish there too, so the page fills itself.
-    let shared_results =
-        !selected_key.is_empty() && app_selected_key.as_deref() == Some(selected_key.as_str());
-    let manual = !shared_results;
-
-    let local_ui = NetworkTestUi {
-        google: local_google,
-        ippure: local_ippure,
-        dns: local_dns,
-        google_running: local_google_running,
-        ippure_running: local_ippure_running,
-        dns_running: local_dns_running,
-        provider: network_ui.provider,
-        services: network_ui.services,
-        service_results: local_service_results,
-        services_running: local_services_running,
-        google_ping: local_google_ping,
-        owner: local_owner,
-    };
-    let ui = if manual { local_ui } else { network_ui };
-
-    let NetworkTestUi {
-        google,
-        ippure,
-        mut dns,
-        google_running,
-        ippure_running,
-        dns_running,
-        mut provider,
-        mut services,
-        mut service_results,
-        services_running,
-        google_ping,
-        owner,
-    } = ui;
 
     let probe_target = if selected_key.is_empty() {
         None
@@ -274,24 +179,49 @@ pub fn NetworkPage() -> Element {
     // Each button owns a clone so it can start its own probe (and, for a
     // temporary node, its own throwaway core) without sharing a moved value.
     let header_target = probe_target.clone();
+    let header_key = selected_key.clone();
     let google_target = probe_target.clone();
+    let google_key = selected_key.clone();
     let ippure_target = probe_target.clone();
+    let ippure_key = selected_key.clone();
     let dns_target = probe_target.clone();
+    let dns_key = selected_key.clone();
     let service_target = probe_target.clone();
+    let service_key = selected_key.clone();
+    let provider_key = selected_key.clone();
+    let picker_key = selected_key.clone();
 
-    let any_running = google_running() || ippure_running() || dns_running() || services_running();
+    // Every view publishes into one per-node map, so whichever page (or the
+    // background failover cycle) started a test, this selector shows the
+    // node's latest results until that node's next test replaces them.
+    let network_snapshot = (shared.network)();
+    let running_snapshot = (shared.running)();
+    let node_results = network_snapshot
+        .get(&selected_key)
+        .cloned()
+        .unwrap_or_default();
+    let node_running = running_snapshot.get(&selected_key);
+    let google_running =
+        node_running.is_some_and(|checks| checks.contains(&NetworkCheck::GoogleExit));
+    let ippure_running = node_running.is_some_and(|checks| checks.contains(&NetworkCheck::Ippure));
+    let dns_running = node_running.is_some_and(|checks| checks.contains(&NetworkCheck::Dns));
+    let services_running = node_running.is_some_and(|checks| {
+        checks.contains(&NetworkCheck::Services) || checks.contains(&NetworkCheck::GooglePing)
+    });
+    let any_running = node_running.is_some_and(|checks| !checks.is_empty());
+
     // The service list is edited in a modal opened from the Service Access
     // card instead of a row of selects, so up to four services can be checked
     // in one place.
     let mut service_picker_open = use_signal(|| false);
-    let google_result = google();
-    let ippure_result = ippure();
-    let dns_result = dns();
+    let google_result = node_results.google_exit.clone();
+    let ippure_result = node_results.ippure.clone();
+    let dns_result = node_results.dns.clone();
     let services_snapshot = services();
-    let service_snapshot = service_results();
-    let google_ping_snapshot = google_ping();
+    let service_snapshot = node_results.services.clone().unwrap_or_default();
+    let google_ping_snapshot = node_results.google_ping.clone();
     let (ping_text, ping_color) = match google_ping_snapshot.as_ref() {
-        None if services_running() => (i18n.t("Testing...").to_string(), "var(--text-secondary)"),
+        None if services_running => (i18n.t("Testing...").to_string(), "var(--text-secondary)"),
         None => ("-- ms".to_string(), "var(--text-secondary)"),
         Some(Ok(milliseconds)) => (format!("{milliseconds} ms"), "var(--success-color)"),
         Some(Err(_)) => (i18n.t("Failed").to_string(), "var(--danger-color)"),
@@ -301,7 +231,7 @@ pub fn NetworkPage() -> Element {
     // a browser experiences, and IP databases can disagree with it (a node
     // registered in one country can be routed to another). IPPure only fills in
     // when Google could not report a country.
-    let exit_country = ui.exit_country(selected_node.map(|node| node.name.as_str()));
+    let exit_country = node_results.exit_country(selected_node.map(|node| node.name.as_str()));
     let exit_label = exit_country
         .as_deref()
         .map(|code| {
@@ -337,16 +267,9 @@ pub fn NetworkPage() -> Element {
                             disabled: nodes.is_empty() || any_running,
                             value: "{selected_key}",
                             onchange: move |event| {
-                                let key = event.value();
-                                picked_node.set(key.clone());
-                                // Results of the previous node must not linger
-                                // under the newly selected one.
-                                local_google.set(None);
-                                local_ippure.set(None);
-                                local_dns.set(None);
-                                local_service_results.set(HashMap::new());
-                                local_google_ping.set(None);
-                                local_owner.set(format!("network:{key}"));
+                                // Results stay keyed by node, so switching the
+                                // selector shows that node's last measurements.
+                                picked_node.set(event.value());
                             },
                             if nodes.is_empty() {
                                 option { value: "", selected: true, "{i18n.t(\"No active node\")}" }
@@ -372,18 +295,10 @@ pub fn NetworkPage() -> Element {
                             let Some(target) = header_target.clone() else {
                                 return;
                             };
-                            run_google_test(target.clone(), google, google_running, owner, app_log);
-                            run_ippure_test(target.clone(), ippure, ippure_running, owner, app_log);
-                            run_dns_test(target.clone(), dns, dns_running, provider(), owner, app_log);
-                            run_service_tests(
-                                target,
-                                services,
-                                service_results,
-                                services_running,
-                                google_ping,
-                                owner,
-                                app_log,
-                            );
+                            run_google_test(target.clone(), shared, header_key.clone(), app_log);
+                            run_ippure_test(target.clone(), shared, header_key.clone(), app_log);
+                            run_dns_test(target.clone(), shared, header_key.clone(), provider(), app_log);
+                            run_service_tests(target, shared, header_key.clone(), services, app_log);
                         },
                         if any_running {
                             i { class: "fa-solid fa-rotate fa-spin" }
@@ -409,7 +324,7 @@ pub fn NetworkPage() -> Element {
             }
 
             div { class: "network-grid",
-                div { class: "settings-card network-card",
+                div { class: "settings-card network-card network-card-google",
                     h3 {
                         span { class: "network-card-title",
                             i { class: "fa-brands fa-google" }
@@ -418,14 +333,14 @@ pub fn NetworkPage() -> Element {
                         button {
                             class: "btn-secondary small",
                             title: "{i18n.t(\"Test Google exit\")}",
-                            disabled: google_target.is_none() || google_running(),
+                            disabled: google_target.is_none() || google_running,
                             onclick: move |_| {
                                 let Some(target) = google_target.clone() else {
                                     return;
                                 };
-                                run_google_test(target, google, google_running, owner, app_log);
+                                run_google_test(target, shared, google_key.clone(), app_log);
                             },
-                            if google_running() {
+                            if google_running {
                                 i { class: "fa-solid fa-rotate fa-spin" }
                             } else {
                                 i { class: "fa-solid fa-rotate" }
@@ -437,7 +352,7 @@ pub fn NetworkPage() -> Element {
                             }
                         }
                     }
-                    {google_card_body(i18n, google_result.as_ref(), google_running())}
+                    {google_card_body(i18n, google_result.as_ref(), google_running)}
                 }
 
                 // div { class: "settings-card network-card",
@@ -465,7 +380,7 @@ pub fn NetworkPage() -> Element {
                 //     }
                 //     {ippure_card_body(i18n, ippure_result.as_ref(), ippure_running())}
                 // }
-                div { class: "settings-card network-card",
+                div { class: "settings-card network-card network-card-services",
                     h3 {
                         span { class: "network-card-title",
                             i { class: "fa-solid fa-globe" }
@@ -477,7 +392,7 @@ pub fn NetworkPage() -> Element {
                                 id: "service-picker-btn",
                                 title: "{i18n.t(\"Choose services\")}",
                                 "aria-label": "{i18n.t(\"Choose services\")}",
-                                disabled: services_running(),
+                                disabled: services_running,
                                 onclick: move |_| service_picker_open.set(true),
                                 i { class: "fa-solid fa-list-check" }
                                 "{i18n.t(\"Choose\")}"
@@ -485,22 +400,20 @@ pub fn NetworkPage() -> Element {
                             button {
                                 class: "btn-secondary small",
                                 title: "{i18n.t(\"Test the selected services\")}",
-                                disabled: service_target.is_none() || services_running(),
+                                disabled: service_target.is_none() || services_running,
                                 onclick: move |_| {
                                     let Some(target) = service_target.clone() else {
                                         return;
                                     };
                                     run_service_tests(
                                         target,
+                                        shared,
+                                        service_key.clone(),
                                         services,
-                                        service_results,
-                                        services_running,
-                                        google_ping,
-                                        owner,
                                         app_log,
                                     );
                                 },
-                                if services_running() {
+                                if services_running {
                                     i { class: "fa-solid fa-rotate fa-spin" }
                                 } else {
                                     i { class: "fa-solid fa-rotate" }
@@ -521,7 +434,7 @@ pub fn NetworkPage() -> Element {
                             }
                         } else {
                             for service in services_snapshot.iter() {
-                                {service_row(i18n, *service, service_snapshot.get(service), services_running())}
+                                {service_row(i18n, *service, service_snapshot.get(service), services_running)}
                             }
                         }
                         div { class: "network-kv",
@@ -535,7 +448,7 @@ pub fn NetworkPage() -> Element {
                     }
                 }
 
-                div { class: "settings-card network-card",
+                div { class: "settings-card network-card network-card-ippure",
                     h3 {
                         span { class: "network-card-title",
                             i { class: "fa-solid fa-shield-halved" }
@@ -544,14 +457,14 @@ pub fn NetworkPage() -> Element {
                         button {
                             class: "btn-secondary small",
                             title: "{i18n.t(\"Test with IPPure\")}",
-                            disabled: ippure_target.is_none() || ippure_running(),
+                            disabled: ippure_target.is_none() || ippure_running,
                             onclick: move |_| {
                                 let Some(target) = ippure_target.clone() else {
                                     return;
                                 };
-                                run_ippure_test(target, ippure, ippure_running, owner, app_log);
+                                run_ippure_test(target, shared, ippure_key.clone(), app_log);
                             },
-                            if ippure_running() {
+                            if ippure_running {
                                 i { class: "fa-solid fa-rotate fa-spin" }
                             } else {
                                 i { class: "fa-solid fa-rotate" }
@@ -563,7 +476,7 @@ pub fn NetworkPage() -> Element {
                             }
                         }
                     }
-                    {ippure_card_body(i18n, ippure_result.as_ref(), ippure_running())}
+                    {ippure_card_body(i18n, ippure_result.as_ref(), ippure_running)}
                 }
 
                 div { class: "settings-card network-card dns-card",
@@ -578,12 +491,18 @@ pub fn NetworkPage() -> Element {
                                 title: "{i18n.t(\"DNS leak check provider\")}",
                                 "aria-label": "{i18n.t(\"DNS leak check provider\")}",
                                 value: provider().value(),
-                                disabled: dns_running(),
+                                disabled: dns_running,
                                 onchange: move |event| {
                                     let next = DnsLeakProvider::from_value(&event.value());
                                     if next != provider() {
                                         provider.set(next);
-                                        dns.set(None);
+                                        // The stored verdict was measured with
+                                        // the previous provider.
+                                        if !provider_key.is_empty() {
+                                            shared.update(&provider_key, |results| {
+                                                results.dns = None;
+                                            });
+                                        }
                                     }
                                 },
                                 option {
@@ -600,14 +519,14 @@ pub fn NetworkPage() -> Element {
                             button {
                                 class: "btn-secondary small",
                                 title: "{i18n.t(\"Run the DNS leak check\")}",
-                                disabled: dns_target.is_none() || dns_running(),
+                                disabled: dns_target.is_none() || dns_running,
                                 onclick: move |_| {
                                     let Some(target) = dns_target.clone() else {
                                         return;
                                     };
-                                    run_dns_test(target, dns, dns_running, provider(), owner, app_log);
+                                    run_dns_test(target, shared, dns_key.clone(), provider(), app_log);
                                 },
-                                if dns_running() {
+                                if dns_running {
                                     i { class: "fa-solid fa-rotate fa-spin" }
                                 } else {
                                     i { class: "fa-solid fa-rotate" }
@@ -626,7 +545,7 @@ pub fn NetworkPage() -> Element {
                             dns_result.as_ref(),
                             exit_country.as_deref(),
                             &exit_label,
-                            dns_running(),
+                            dns_running,
                         )
                     }
                 }
@@ -659,6 +578,7 @@ pub fn NetworkPage() -> Element {
                                         let selected = services_snapshot.contains(&service);
                                         let at_limit =
                                             !selected && services_snapshot.len() >= ServiceId::SELECTED_LIMIT;
+                                        let picker_key = picker_key.clone();
                                         rsx! {
                                             label {
                                                 key: "{service.id()}",
@@ -666,7 +586,7 @@ pub fn NetworkPage() -> Element {
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: selected,
-                                                    disabled: services_running() || at_limit,
+                                                    disabled: services_running || at_limit,
                                                     onchange: move |event| {
                                                         let next = ServiceId::set_selected(
                                                             &services(),
@@ -674,10 +594,13 @@ pub fn NetworkPage() -> Element {
                                                             event.checked(),
                                                         );
                                                         services.set(next.clone());
-                                                        service_results
-                                                            .with_mut(|results| {
-                                                                results.retain(|watched, _| next.contains(watched));
+                                                        if !picker_key.is_empty() {
+                                                            shared.update(&picker_key, |results| {
+                                                                if let Some(map) = results.services.as_mut() {
+                                                                    map.retain(|watched, _| next.contains(watched));
+                                                                }
                                                             });
+                                                        }
                                                     },
                                                 }
                                                 span { class: "service-picker-name", "{service.label()}" }
@@ -707,153 +630,131 @@ pub fn NetworkPage() -> Element {
 
 pub(crate) fn run_google_test(
     target: ProbeTarget,
-    mut state: GoogleState,
-    mut running: Signal<bool>,
-    owner: Signal<String>,
+    shared: SharedTestResults,
+    node_key: String,
     logs: AppLog,
 ) {
-    let test_owner = owner();
-    running.set(true);
+    shared.start(&node_key, NetworkCheck::GoogleExit);
+    let generation = shared.current_generation();
     logs.record(LogLevel::Info, "Google exit", "Google exit test started.");
-    // Results for the active node live at the app scope, so navigating away
-    // must not cancel them. A temporary node is page-local, so its probe is
-    // cancelled together with the page state it writes into.
-    let page_scoped = !target.is_running_node();
+    // Results live at the app scope, so navigating away must not cancel them;
+    // the node key keeps a late answer attached to the node it describes.
     let task = async move {
         let result = match target.port().await {
             Ok((socks_port, _core)) => network_test::test_google_exit(socks_port).await,
             Err(error) => Err(error),
         };
-        // Results describe one node; a probe that finishes after the user
-        // switched nodes is dropped instead of showing up under the new one.
-        if owner() == test_owner {
-            match &result {
-                Ok(exit) => logs.record(
-                    LogLevel::Success,
-                    "Google exit",
-                    google_exit_log_message(exit),
-                ),
-                Err(error) => logs.record(LogLevel::Error, "Google exit", error.clone()),
-            }
-            state.set(Some(result));
-            running.set(false);
+        match &result {
+            Ok(exit) => logs.record(
+                LogLevel::Success,
+                "Google exit",
+                google_exit_log_message(exit),
+            ),
+            Err(error) => logs.record(LogLevel::Error, "Google exit", error.clone()),
+        }
+        if shared.is_current(generation) {
+            shared.update(&node_key, |results| results.google_exit = Some(result));
+            shared.finish(&node_key, NetworkCheck::GoogleExit);
         }
     };
-    if page_scoped {
-        spawn(task);
-    } else {
-        spawn_forever(task);
-    }
+    spawn_forever(task);
 }
 
 pub(crate) fn run_ippure_test(
     target: ProbeTarget,
-    mut state: IppureState,
-    mut running: Signal<bool>,
-    owner: Signal<String>,
+    shared: SharedTestResults,
+    node_key: String,
     logs: AppLog,
 ) {
-    let test_owner = owner();
-    running.set(true);
+    shared.start(&node_key, NetworkCheck::Ippure);
+    let generation = shared.current_generation();
     logs.record(LogLevel::Info, "IPPure", "IPPure test started.");
-    let page_scoped = !target.is_running_node();
     let task = async move {
         let result = match target.port().await {
             Ok((socks_port, _core)) => network_test::test_ippure(socks_port).await,
             Err(error) => Err(error),
         };
-        if owner() == test_owner {
-            match &result {
-                Ok(ippure) => logs.record(LogLevel::Success, "IPPure", ippure_log_message(ippure)),
-                Err(error) => logs.record(LogLevel::Error, "IPPure", error.clone()),
-            }
-            state.set(Some(result));
-            running.set(false);
+        match &result {
+            Ok(ippure) => logs.record(LogLevel::Success, "IPPure", ippure_log_message(ippure)),
+            Err(error) => logs.record(LogLevel::Error, "IPPure", error.clone()),
+        }
+        if shared.is_current(generation) {
+            shared.update(&node_key, |results| results.ippure = Some(result));
+            shared.finish(&node_key, NetworkCheck::Ippure);
         }
     };
-    if page_scoped {
-        spawn(task);
-    } else {
-        spawn_forever(task);
-    }
+    spawn_forever(task);
 }
 
-/// Starts the DNS leak probe and writes into the app-scoped result signals.
+/// Starts the DNS leak probe and writes into the shared per-node results.
 ///
-/// The dashboard's DNS section runs the same probe against the same signals,
-/// so both views always show one result.
+/// The dashboard's DNS section runs the same probe against the same node, so
+/// both views always show one result.
 pub(crate) fn run_dns_test(
     target: ProbeTarget,
-    mut state: DnsState,
-    mut running: Signal<bool>,
+    shared: SharedTestResults,
+    node_key: String,
     provider: DnsLeakProvider,
-    owner: Signal<String>,
     logs: AppLog,
 ) {
-    let test_owner = owner();
-    running.set(true);
+    shared.start(&node_key, NetworkCheck::Dns);
+    let generation = shared.current_generation();
     logs.record(
         LogLevel::Info,
         "DNS leak",
         format!("DNS leak test started via {}.", provider.label()),
     );
-    let page_scoped = !target.is_running_node();
     let task = async move {
         let result = match target.port().await {
             Ok((socks_port, _core)) => network_test::test_dns_leak(socks_port, provider).await,
             Err(error) => Err(error),
         };
-        if owner() == test_owner {
-            match &result {
-                Ok(data) => {
-                    let fallback = data
-                        .fallback
-                        .map(|fallback| format!(" (via {})", fallback.label()))
-                        .unwrap_or_default();
-                    logs.record(
-                        LogLevel::Success,
-                        "DNS leak",
-                        format!(
-                            "{}: {} resolver(s) observed{fallback}.",
-                            provider.label(),
-                            data.resolvers.len()
-                        ),
-                    );
-                }
-                Err(error) => logs.record(
-                    LogLevel::Error,
+        match &result {
+            Ok(data) => {
+                let fallback = data
+                    .fallback
+                    .map(|fallback| format!(" (via {})", fallback.label()))
+                    .unwrap_or_default();
+                logs.record(
+                    LogLevel::Success,
                     "DNS leak",
-                    format!("{}: {error}", provider.label()),
-                ),
+                    format!(
+                        "{}: {} resolver(s) observed{fallback}.",
+                        provider.label(),
+                        data.resolvers.len()
+                    ),
+                );
             }
-            state.set(Some(result));
-            running.set(false);
+            Err(error) => logs.record(
+                LogLevel::Error,
+                "DNS leak",
+                format!("{}: {error}", provider.label()),
+            ),
+        }
+        if shared.is_current(generation) {
+            shared.update(&node_key, |results| results.dns = Some(result));
+            shared.finish(&node_key, NetworkCheck::Dns);
         }
     };
-    if page_scoped {
-        spawn(task);
-    } else {
-        spawn_forever(task);
-    }
+    spawn_forever(task);
 }
 
 /// Starts the Service Access checks and the Google ping probe.
 ///
 /// Selected services are probed concurrently; the ping always runs so the
 /// dashboard's Google Ping row is filled even when Google is not one of the
-/// watched services. Both views read the same signals.
+/// watched services. Both views read the same per-node results.
 pub(crate) fn run_service_tests(
     target: ProbeTarget,
+    shared: SharedTestResults,
+    node_key: String,
     services: Signal<Vec<ServiceId>>,
-    mut results: Signal<HashMap<ServiceId, Result<ServiceCheck, String>>>,
-    mut running: Signal<bool>,
-    mut google_ping: Signal<Option<Result<u64, String>>>,
-    owner: Signal<String>,
     logs: AppLog,
 ) {
-    let test_owner = owner();
     let selected = services();
-    running.set(true);
+    shared.start(&node_key, NetworkCheck::Services);
+    shared.start(&node_key, NetworkCheck::GooglePing);
+    let generation = shared.current_generation();
     logs.record(
         LogLevel::Info,
         "Service Access",
@@ -862,12 +763,11 @@ pub(crate) fn run_service_tests(
             selected.len()
         ),
     );
-    let page_scoped = !target.is_running_node();
     let task = async move {
         let outcome = match target.port().await {
             Ok((socks_port, core)) => {
                 let mut probes = Vec::with_capacity(selected.len());
-                for service in selected {
+                for service in selected.iter().copied() {
                     probes.push(tokio::spawn(async move {
                         (
                             service,
@@ -887,51 +787,57 @@ pub(crate) fn run_service_tests(
                 drop(core);
                 (Some(checks), ping)
             }
-            Err(error) => (None, Err(error)),
+            Err(error) => {
+                // Record the failure under every watched service so the rows
+                // show it instead of a blank slot.
+                let failed = selected
+                    .iter()
+                    .copied()
+                    .map(|service| (service, Err(error.clone())))
+                    .collect();
+                (Some(failed), Err(error))
+            }
         };
         let (checks, ping) = outcome;
-        // Like the other probes, a result that lands after the user switched
-        // nodes belongs to the previous node and is thrown away.
-        if owner() == test_owner {
-            if let Some(checks) = &checks {
-                for (service, outcome) in checks {
-                    match outcome {
-                        Ok(check) => logs.record(
-                            LogLevel::Success,
-                            "Service Access",
-                            format!(
-                                "{}: OK · {} ms (HTTP {})",
-                                service.label(),
-                                check.latency_ms,
-                                check.status
-                            ),
+        if let Some(checks) = &checks {
+            for (service, outcome) in checks {
+                match outcome {
+                    Ok(check) => logs.record(
+                        LogLevel::Success,
+                        "Service Access",
+                        format!(
+                            "{}: OK · {} ms (HTTP {})",
+                            service.label(),
+                            check.latency_ms,
+                            check.status
                         ),
-                        Err(error) => logs.record(
-                            LogLevel::Error,
-                            "Service Access",
-                            format!("{}: {error}", service.label()),
-                        ),
-                    }
+                    ),
+                    Err(error) => logs.record(
+                        LogLevel::Error,
+                        "Service Access",
+                        format!("{}: {error}", service.label()),
+                    ),
                 }
             }
-            match &ping {
-                Ok(milliseconds) => logs.record(
-                    LogLevel::Success,
-                    "Google Ping",
-                    format!("{milliseconds} ms"),
-                ),
-                Err(error) => logs.record(LogLevel::Error, "Google Ping", error.clone()),
-            }
-            google_ping.set(Some(ping));
-            results.set(checks.unwrap_or_default());
-            running.set(false);
+        }
+        match &ping {
+            Ok(milliseconds) => logs.record(
+                LogLevel::Success,
+                "Google Ping",
+                format!("{milliseconds} ms"),
+            ),
+            Err(error) => logs.record(LogLevel::Error, "Google Ping", error.clone()),
+        }
+        if shared.is_current(generation) {
+            shared.update(&node_key, |results| {
+                results.services = checks;
+                results.google_ping = Some(ping);
+            });
+            shared.finish(&node_key, NetworkCheck::Services);
+            shared.finish(&node_key, NetworkCheck::GooglePing);
         }
     };
-    if page_scoped {
-        spawn(task);
-    } else {
-        spawn_forever(task);
-    }
+    spawn_forever(task);
 }
 
 /// Formats a Google exit result for the application log.

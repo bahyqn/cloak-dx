@@ -1,5 +1,8 @@
 use dioxus::prelude::*;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use crate::{
     components::{
@@ -16,15 +19,16 @@ use crate::{
     services::{
         app_log::{AppLog, AppLogEntry},
         database::Database,
-        failover::{run_failover_probes, FailoverProbeUi, NodeConnectivity, SharedNetworkResults},
-        network_test::{DnsLeakProvider, DnsLeakResult, IppureResult},
+        failover::run_failover_probes,
+        network_test::DnsLeakProvider,
         proxy_core::ProxyCoreService,
         proxy_test::GoogleExitResult,
-        service_access::{ServiceCheck, ServiceId},
+        service_access::ServiceId,
         subscription_manager::{
             filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
         },
         subscription_updater::run_auto_updates,
+        test_results::{NetworkCheck, NodeNetworkResults, SharedTestResults},
     },
     theme::{Theme, ThemeStyles, THEME_SETTING_KEY},
 };
@@ -88,17 +92,12 @@ pub fn App() -> Element {
     let toast_message = use_root_signal(String::new);
     let toast_generation = use_root_signal(|| 0_u64);
     let app_log_entries = use_root_signal(Vec::<AppLogEntry>::new);
-    // Per-node connectivity of the active failover group, refreshed in the
-    // background and shown next to each node on the Failover page.
-    let failover_probe_results = use_root_signal(HashMap::<String, NodeConnectivity>::new);
-    // Network results are app-scoped: leaving the page must not throw away a
-    // finished test, and a running one must keep going while it is closed.
-    let mut network_google = use_root_signal(|| None::<Result<GoogleExitResult, String>>);
-    let mut network_ippure = use_root_signal(|| None::<Result<IppureResult, String>>);
-    let mut network_dns = use_root_signal(|| None::<Result<DnsLeakResult, String>>);
-    let mut network_google_running = use_root_signal(|| false);
-    let mut network_ippure_running = use_root_signal(|| false);
-    let mut network_dns_running = use_root_signal(|| false);
+    // Every Network-style result is kept per node, in memory, until that node's
+    // next test replaces it. The Dashboard, Network and Failover pages all read
+    // and write these same signals.
+    let network_results = use_root_signal(HashMap::<String, NodeNetworkResults>::new);
+    let network_running = use_root_signal(HashMap::<String, HashSet<NetworkCheck>>::new);
+    let network_generation = use_root_signal(|| 0_u64);
     let network_provider = use_root_signal(DnsLeakProvider::default);
     // Service Access is shared by the Network card (where the services are
     // picked in a modal) and the dashboard rows, so both views test the same
@@ -111,10 +110,6 @@ pub fn App() -> Element {
         .filter(|selection| !selection.is_empty())
         .unwrap_or_else(ServiceId::default_selection);
     let services = use_root_signal(|| service_selection);
-    let mut service_results =
-        use_root_signal(HashMap::<ServiceId, Result<ServiceCheck, String>>::new);
-    let mut services_running = use_root_signal(|| false);
-    let mut google_ping = use_root_signal(|| None::<Result<u64, String>>);
 
     let _revision = data_revision();
     let active_subscription = database.selected_subscription().ok().flatten();
@@ -138,23 +133,25 @@ pub fn App() -> Element {
             .or_else(|| nodes.first().cloned())
     });
 
-    // Network results describe one node. The owner is the subscription plus
-    // the selected node's key, so changing either drops every stored result
-    // instead of showing the previous node's measurements.
-    let network_owner_key = active_subscription
+    // Results are keyed by node, so only changing the subscription or the
+    // engine invalidates them; the selected node may change freely.
+    let results_owner_key = active_subscription
         .as_ref()
-        .map(|subscription| {
-            let node_key = selected_node
-                .as_ref()
-                .map(subscription_node_key)
-                .unwrap_or_default();
-            format!("{}:{}:{node_key}", subscription.id, active_engine)
-        })
+        .map(|subscription| format!("{}:{active_engine}", subscription.id))
         .unwrap_or_default();
-    let mut network_owner = use_root_signal(|| network_owner_key.clone());
+    let mut results_owner = use_root_signal(|| results_owner_key.clone());
     // Tracks the core the live test values were measured with. Switching cores
     // then drops them together with the persisted history it no longer matches.
     let mut test_engine = use_root_signal(|| active_engine.clone());
+
+    let shared_results = SharedTestResults {
+        latencies,
+        packet_losses,
+        exits,
+        network: network_results,
+        running: network_running,
+        generation: network_generation,
+    };
 
     use_context_provider(|| AppLog {
         entries: app_log_entries,
@@ -176,22 +173,17 @@ pub fn App() -> Element {
         toast_message,
         toast_generation,
     });
-    use_context_provider(|| FailoverProbeUi {
-        results: failover_probe_results,
+    use_context_provider(|| SharedTestResults {
+        latencies,
+        packet_losses,
+        exits,
+        network: network_results,
+        running: network_running,
+        generation: network_generation,
     });
     use_context_provider(|| NetworkTestUi {
-        google: network_google,
-        ippure: network_ippure,
-        dns: network_dns,
-        google_running: network_google_running,
-        ippure_running: network_ippure_running,
-        dns_running: network_dns_running,
         provider: network_provider,
-        owner: network_owner,
         services,
-        service_results,
-        services_running,
-        google_ping,
     });
 
     // Auto update runs for the whole session. It starts with the app, checks
@@ -223,21 +215,13 @@ pub fn App() -> Element {
                 entries: app_log_entries,
             },
             data_revision,
-            FailoverProbeUi {
-                results: failover_probe_results,
-            },
-            SharedNetworkResults {
-                google: network_google,
-                ippure: network_ippure,
-                dns: network_dns,
-                google_ping,
-            },
+            shared_results,
         ));
     });
 
     // `data_revision` changes whenever the selected subscription or node
-    // changes, which is exactly when the network results stop describing the
-    // active connection.
+    // changes. Results are keyed by node, so only the subscription/engine pair
+    // invalidates them; switching nodes keeps each node's last measurements.
     use_effect(move || {
         let _ = data_revision();
         let next_engine = active_engine.clone();
@@ -246,31 +230,26 @@ pub fn App() -> Element {
             // The stored history is already scoped by engine. Everything held
             // in memory was measured with the previous core, so stop the
             // workers and start the next view from the new engine's data.
-            reset_proxy_test_results(ProxyTestUi {
-                latencies,
-                packet_losses,
-                downloads,
-                uploads,
-                exits,
-                testing,
-                batch_running,
-                sort_mode,
-                toast_message,
-                toast_generation,
-            });
+            reset_proxy_test_results(
+                ProxyTestUi {
+                    latencies,
+                    packet_losses,
+                    downloads,
+                    uploads,
+                    exits,
+                    testing,
+                    batch_running,
+                    sort_mode,
+                    toast_message,
+                    toast_generation,
+                },
+                shared_results,
+            );
         }
-        let next = network_owner_key.clone();
-        if network_owner() != next {
-            network_owner.set(next);
-            network_google.set(None);
-            network_ippure.set(None);
-            network_dns.set(None);
-            network_google_running.set(false);
-            network_ippure_running.set(false);
-            network_dns_running.set(false);
-            service_results.set(HashMap::new());
-            services_running.set(false);
-            google_ping.set(None);
+        let next = results_owner_key.clone();
+        if results_owner() != next {
+            results_owner.set(next);
+            shared_results.clear();
         }
     });
 

@@ -24,6 +24,7 @@ use crate::{
             refresh_subscription, subscription_node_country_code, subscription_node_key,
             SubscriptionNode,
         },
+        test_results::SharedTestResults,
         xray_settings::XraySettings,
     },
 };
@@ -60,7 +61,7 @@ pub(crate) fn cancel_proxy_test_runs(ui: ProxyTestUi) {
 /// engine, but live values belong to the previous core. Clearing them in the
 /// same event that switches engines avoids a render where old failures would
 /// still be applied to the new engine's node list (and hidden by Hide Timeout).
-pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi) {
+pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi, shared: SharedTestResults) {
     invalidate_proxy_test_runs();
     let mut latencies = ui.latencies;
     let mut packet_losses = ui.packet_losses;
@@ -76,6 +77,7 @@ pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi) {
     exits.set(HashMap::new());
     testing.set(HashMap::new());
     batch_running.set(None);
+    shared.clear();
 }
 
 /// Makes every running test worker stop before its next node. Callers that
@@ -228,6 +230,7 @@ pub fn ProxiesPage() -> Element {
         })
     };
     let test_ui = use_context::<ProxyTestUi>();
+    let shared_results = use_context::<SharedTestResults>();
     let app_log = use_context::<AppLog>();
     let i18n = use_context::<I18n>();
     let mut batch_running = test_ui.batch_running;
@@ -455,7 +458,7 @@ pub fn ProxiesPage() -> Element {
                 // The node list for the new engine is rendered right after the
                 // revision bump; drop the previous core's live failures first
                 // so Hide Timeout cannot hide nodes using stale results.
-                reset_proxy_test_results(test_ui);
+                reset_proxy_test_results(test_ui, shared_results);
                 switch_logs.record(
                     LogLevel::Info,
                     "Proxy core",

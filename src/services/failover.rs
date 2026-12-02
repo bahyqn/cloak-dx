@@ -17,6 +17,11 @@
 //! A fast connectivity probe through the running core still catches a dead
 //! primary between measurement cycles; it triggers a fresh full check before
 //! choosing the replacement.
+//!
+//! Each node's measurements are published into the app-wide per-node result
+//! store (`SharedTestResults`), the same one the Dashboard and Network page
+//! write, so the Failover page shows results from any of them and a result
+//! stays until that node's next test replaces it.
 
 use std::{
     collections::HashMap,
@@ -24,7 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dioxus::prelude::{ReadableExt, Signal, WritableExt};
+use dioxus::prelude::{Signal, WritableExt};
 
 use super::{
     app_log::{AppLog, LogLevel},
@@ -36,6 +41,7 @@ use super::{
     subscription_manager::{
         filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
     },
+    test_results::{NetworkCheck, SharedTestResults},
 };
 
 /// How often the loop looks for a reason to run (new active group, edited
@@ -49,41 +55,13 @@ pub const FAILURE_THRESHOLD: u32 = 2;
 /// Delay before the first node test so startup is not competing with it.
 const NODE_TEST_START_DELAY: Duration = Duration::from_secs(20);
 
-/// Periodic connectivity results for the nodes of the active failover group.
-///
-/// The Failover page reads this to show the checks next to each node. It keeps
-/// the results in memory only: they describe the current chain, not persisted
-/// history.
-#[derive(Clone, Copy)]
-pub struct FailoverProbeUi {
-    pub results: Signal<HashMap<String, NodeConnectivity>>,
-}
-
-/// The Network page's app-wide result signals.
-///
-/// Failover tests the same checks as Network's Test All, so its results for
-/// the node in use are published here; Network and the Dashboard then show
-/// them without the user having to run a test manually.
-#[derive(Clone, Copy)]
-pub struct SharedNetworkResults {
-    pub google: Signal<Option<Result<GoogleExitResult, String>>>,
-    pub ippure: Signal<Option<Result<IppureResult, String>>>,
-    pub dns: Signal<Option<Result<DnsLeakResult, String>>>,
-    pub google_ping: Signal<Option<Result<u64, String>>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum NodeConnectivity {
-    Testing,
-    Ready(Box<NodeProbe>),
-    Failed(String),
-}
-
 /// Results of the Network-style checks the Failover page shows per node.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeProbe {
     /// `None` when the latency probe did not answer.
     pub latency_ms: Option<u64>,
+    /// Packet loss reported by the latency probe.
+    pub packet_loss_percent: Option<u8>,
     /// Google exit country, when the exit lookup succeeded.
     pub exit_country: Option<String>,
     /// Google round trip measured by the connectivity check.
@@ -96,7 +74,7 @@ pub struct NodeProbe {
     pub bot_ratio: Option<f64>,
     /// DNS leak verdict; `None` when the check itself failed.
     pub dns_verdict: Option<DnsLeakVerdict>,
-    // The full results are kept so they can be published to the Network page.
+    // The full results are kept so they can be published to the shared store.
     pub google_exit: Option<GoogleExitResult>,
     pub ippure: Option<IppureResult>,
     pub dns: Option<DnsLeakResult>,
@@ -297,8 +275,7 @@ pub async fn run_failover_probes(
     proxy_core: Arc<ProxyCoreService>,
     logs: AppLog,
     mut data_revision: Signal<u64>,
-    mut ui: FailoverProbeUi,
-    network: SharedNetworkResults,
+    shared: SharedTestResults,
 ) {
     tokio::time::sleep(NODE_TEST_START_DELAY).await;
     let mut signature: Option<(i64, i64, Vec<String>, TestSelection)> = None;
@@ -327,12 +304,13 @@ pub async fn run_failover_probes(
                 if signature.as_ref() != Some(&current) || due {
                     signature = Some(current);
                     last_run = Some(Instant::now());
-                    test_nodes(&proxy_core, &database, target.clone(), selection, ui).await;
-                    publish_primary_results(&database, &target, selection, ui, network);
+                    let results =
+                        test_nodes(&proxy_core, &database, target, selection, shared).await;
                     // Failover needs every measurement; a partial selection is
                     // diagnostic only and never moves the connection.
                     if selection == TestSelection::ALL {
-                        evaluate_failover(&database, &proxy_core, logs, data_revision, ui).await;
+                        evaluate_failover(&database, &proxy_core, logs, data_revision, &results)
+                            .await;
                     }
                 }
                 failures = connectivity_check(
@@ -340,8 +318,7 @@ pub async fn run_failover_probes(
                     &proxy_core,
                     logs,
                     &mut data_revision,
-                    ui,
-                    network,
+                    shared,
                     failures,
                 )
                 .await;
@@ -350,9 +327,6 @@ pub async fn run_failover_probes(
                 signature = None;
                 last_run = None;
                 failures = 0;
-                if !ui.results.read().is_empty() {
-                    ui.results.set(HashMap::new());
-                }
             }
         }
         tokio::time::sleep(NODE_TEST_CHECK_INTERVAL).await;
@@ -432,8 +406,7 @@ async fn connectivity_check(
     proxy_core: &Arc<ProxyCoreService>,
     logs: AppLog,
     data_revision: &mut Signal<u64>,
-    ui: FailoverProbeUi,
-    network: SharedNetworkResults,
+    shared: SharedTestResults,
     failures: u32,
 ) -> u32 {
     let Some(subscription) = database.selected_subscription().ok().flatten() else {
@@ -461,9 +434,9 @@ async fn connectivity_check(
                 return next;
             }
             if let Some(target) = probe_target(database, proxy_core) {
-                test_nodes(proxy_core, database, target.clone(), TestSelection::ALL, ui).await;
-                publish_primary_results(database, &target, TestSelection::ALL, ui, network);
-                evaluate_failover(database, proxy_core, logs, *data_revision, ui).await;
+                let results =
+                    test_nodes(proxy_core, database, target, TestSelection::ALL, shared).await;
+                evaluate_failover(database, proxy_core, logs, *data_revision, &results).await;
             }
             0
         }
@@ -480,7 +453,7 @@ async fn evaluate_failover(
     proxy_core: &Arc<ProxyCoreService>,
     logs: AppLog,
     mut data_revision: Signal<u64>,
-    ui: FailoverProbeUi,
+    results: &HashMap<String, NodeProbe>,
 ) {
     let Some(subscription) = database.selected_subscription().ok().flatten() else {
         return;
@@ -505,8 +478,7 @@ async fn evaluate_failover(
         None => return,
     };
 
-    let results = (ui.results)();
-    let Some(NodeConnectivity::Ready(primary)) = results.get(&primary_key) else {
+    let Some(primary) = results.get(&primary_key) else {
         return;
     };
     if metrics_normal(primary) {
@@ -515,7 +487,7 @@ async fn evaluate_failover(
 
     let mut best: Option<(String, NodeProbe)> = None;
     for key in group.nodes.iter().filter(|key| key != &&primary_key) {
-        if let Some(NodeConnectivity::Ready(probe)) = results.get(key) {
+        if let Some(probe) = results.get(key) {
             if !metrics_normal(probe) {
                 continue;
             }
@@ -523,7 +495,7 @@ async fn evaluate_failover(
                 .as_ref()
                 .is_none_or(|(_, current)| is_better(probe, current))
             {
-                best = Some((key.clone(), (**probe).clone()));
+                best = Some((key.clone(), probe.clone()));
             }
         }
     }
@@ -582,58 +554,117 @@ async fn evaluate_failover(
     }
 }
 
-/// Mirrors the primary's results into the Network page's shared signals.
+/// Publishes one node's probe into the shared per-node result store.
 ///
-/// Only the node currently in use is published: the Network page and the
-/// Dashboard describe that connection, while backups stay in the Failover
-/// page's per-node map.
-fn publish_primary_results(
-    database: &Database,
-    target: &NodeTestTarget,
+/// The Failover page, Dashboard and Network page all read the same signals, so
+/// a result measured by the background cycle shows up everywhere and is only
+/// replaced by that node's next test.
+fn publish_node_results(
+    key: &str,
+    probe: &NodeProbe,
     selection: TestSelection,
-    ui: FailoverProbeUi,
-    network: SharedNetworkResults,
+    shared: SharedTestResults,
 ) {
-    let Some(current) = database.selected_subscription().ok().flatten() else {
-        return;
-    };
-    if current.id != target.subscription.id {
-        return;
+    let latency_selected = selection.contains(NodeCheck::Latency);
+    let exit_selected = selection.contains(NodeCheck::GoogleExit);
+    if latency_selected {
+        let mut latencies = shared.latencies;
+        let mut packet_losses = shared.packet_losses;
+        match probe.latency_ms {
+            Some(milliseconds) => {
+                latencies
+                    .write()
+                    .insert(key.to_string(), format!("{milliseconds} ms"));
+                match probe.packet_loss_percent {
+                    Some(loss) => {
+                        packet_losses
+                            .write()
+                            .insert(key.to_string(), format!("{loss} %"));
+                    }
+                    None => {
+                        packet_losses.write().remove(key);
+                    }
+                }
+            }
+            None => {
+                latencies
+                    .write()
+                    .insert(key.to_string(), "Failed".to_string());
+                packet_losses.write().remove(key);
+            }
+        }
     }
-    let Some(primary_key) = current.selected_node_key.as_deref() else {
-        return;
-    };
-    if !target.group.nodes.iter().any(|key| key == primary_key) {
-        return;
+    if let Some(exit) = &probe.google_exit {
+        let mut exits = shared.exits;
+        exits.write().insert(key.to_string(), exit.clone());
     }
-    let results = (ui.results)();
-    let Some(NodeConnectivity::Ready(probe)) = results.get(primary_key) else {
-        return;
-    };
 
-    if selection.contains(NodeCheck::Latency) || selection.contains(NodeCheck::GoogleExit) {
-        if let Some(exit) = &probe.google_exit {
-            let mut google = network.google;
-            google.set(Some(Ok(exit.clone())));
+    shared.update(key, |results| {
+        if latency_selected || exit_selected {
+            results.google_exit = Some(match &probe.google_exit {
+                Some(exit) => Ok(exit.clone()),
+                None => Err("Google exit check failed.".to_string()),
+            });
         }
+        if selection.contains(NodeCheck::GoogleConnectivity) {
+            results.google_ping = Some(match probe.google_ping_ms {
+                Some(milliseconds) => Ok(milliseconds),
+                None => Err("Google connectivity check failed.".to_string()),
+            });
+        }
+        if selection.contains(NodeCheck::Ippure) {
+            results.ippure = Some(match &probe.ippure {
+                Some(ippure) => Ok(ippure.clone()),
+                None => Err("IPPure check failed.".to_string()),
+            });
+        }
+        if selection.contains(NodeCheck::Dns) {
+            results.dns = Some(match &probe.dns {
+                Some(dns) => Ok(dns.clone()),
+                None => Err("DNS leak check failed.".to_string()),
+            });
+        }
+    });
+}
+
+/// Replaces a node's results with the failure that prevented the probe.
+fn publish_node_failure(
+    key: &str,
+    error: &str,
+    selection: TestSelection,
+    shared: SharedTestResults,
+) {
+    if selection.contains(NodeCheck::Latency) {
+        let mut latencies = shared.latencies;
+        let mut packet_losses = shared.packet_losses;
+        latencies
+            .write()
+            .insert(key.to_string(), "Failed".to_string());
+        packet_losses.write().remove(key);
     }
-    if selection.contains(NodeCheck::Ippure) {
-        if let Some(ippure) = &probe.ippure {
-            let mut signal = network.ippure;
-            signal.set(Some(Ok(ippure.clone())));
+    shared.update(key, |results| {
+        if selection.contains(NodeCheck::Latency) || selection.contains(NodeCheck::GoogleExit) {
+            results.google_exit = Some(Err(error.to_string()));
         }
-    }
-    if selection.contains(NodeCheck::Dns) {
-        if let Some(dns) = &probe.dns {
-            let mut signal = network.dns;
-            signal.set(Some(Ok(dns.clone())));
+        if selection.contains(NodeCheck::GoogleConnectivity) {
+            results.google_ping = Some(Err(error.to_string()));
         }
-    }
-    if selection.contains(NodeCheck::GoogleConnectivity) {
-        if let Some(milliseconds) = probe.google_ping_ms {
-            let mut signal = network.google_ping;
-            signal.set(Some(Ok(milliseconds)));
+        if selection.contains(NodeCheck::Ippure) {
+            results.ippure = Some(Err(error.to_string()));
         }
+        if selection.contains(NodeCheck::Dns) {
+            results.dns = Some(Err(error.to_string()));
+        }
+    });
+}
+
+fn network_check(check: NodeCheck) -> NetworkCheck {
+    match check {
+        NodeCheck::Latency => NetworkCheck::Latency,
+        NodeCheck::GoogleExit => NetworkCheck::GoogleExit,
+        NodeCheck::GoogleConnectivity => NetworkCheck::GooglePing,
+        NodeCheck::Ippure => NetworkCheck::Ippure,
+        NodeCheck::Dns => NetworkCheck::Dns,
     }
 }
 
@@ -690,14 +721,14 @@ pub async fn test_group_now(
     proxy_core: Arc<ProxyCoreService>,
     subscription: Subscription,
     group: FailoverGroup,
-    ui: FailoverProbeUi,
+    shared: SharedTestResults,
 ) {
     let selection = selected_test(&database);
     if selection.is_empty() {
         return;
     }
     if let Some(target) = target_for_group(&database, &proxy_core, subscription, group) {
-        test_nodes(&proxy_core, &database, target, selection, ui).await;
+        let _ = test_nodes(&proxy_core, &database, target, selection, shared).await;
     }
 }
 
@@ -796,6 +827,7 @@ fn probe_node(runtime: &tokio::runtime::Runtime, port: u16, selection: TestSelec
     let mut probe = NodeProbe::default();
     if let Some(result) = latency {
         probe.latency_ms = Some(result.milliseconds);
+        probe.packet_loss_percent = Some(result.packet_loss_percent);
         if let Ok(exit) = result.google_exit {
             probe.exit_country = exit.country_code.clone();
             probe.google_exit = Some(exit);
@@ -820,34 +852,45 @@ fn probe_node(runtime: &tokio::runtime::Runtime, port: u16, selection: TestSelec
     probe
 }
 
-/// Probes every node sequentially and updates the shared result map.
+/// Probes every node sequentially and publishes each result as it completes.
+///
+/// Returns the structured probes so the caller can decide whether to fail
+/// over. Every result is also written to the shared per-node store, which the
+/// Failover, Dashboard and Network pages read; a node whose temporary core
+/// cannot start replaces its stored results with that failure.
 async fn test_nodes(
     proxy_core: &Arc<ProxyCoreService>,
     database: &Arc<Database>,
     target: NodeTestTarget,
     selection: TestSelection,
-    mut ui: FailoverProbeUi,
-) {
+    shared: SharedTestResults,
+) -> HashMap<String, NodeProbe> {
+    let mut results = HashMap::new();
     if selection.is_empty() {
         // Nothing selected: no checks to run, and no temporary cores either.
-        ui.results.set(HashMap::new());
-        return;
+        return results;
     }
     let NodeTestTarget {
         subscription, keys, ..
     } = target;
-    ui.results.set(
-        keys.iter()
-            .map(|key| (key.clone(), NodeConnectivity::Testing))
-            .collect(),
-    );
+    let generation = shared.current_generation();
+    for key in &keys {
+        for check in NodeCheck::ALL {
+            if selection.contains(check) {
+                shared.start(key, network_check(check));
+            }
+        }
+    }
+    // A worker that cannot start its runtime returns without sending anything;
+    // this copy lets the cleanup below drop the progress markers either way.
+    let progress_keys = keys.clone();
 
     let service = Arc::clone(proxy_core);
     let database = Arc::clone(database);
     // Signals use unsynchronised storage, so the blocking worker sends results
     // back to this async side instead of touching them across threads.
     let (sender, mut receiver) =
-        tokio::sync::mpsc::unbounded_channel::<(String, NodeConnectivity)>();
+        tokio::sync::mpsc::unbounded_channel::<(String, Result<NodeProbe, String>)>();
     let worker = tokio::task::spawn_blocking(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -856,33 +899,58 @@ async fn test_nodes(
             return;
         };
         for key in keys {
-            let connectivity = match service.start_temporary_core(&database, &subscription, &key) {
+            let outcome = match service.start_temporary_core(&database, &subscription, &key) {
                 Ok(core) => {
                     let probe = core
                         .socks_port()
                         .map(|port| probe_node(&runtime, port, selection));
                     // Keep the temporary core alive until the checks finish.
                     drop(core);
-                    match probe {
-                        Some(probe) => NodeConnectivity::Ready(Box::new(probe)),
-                        None => NodeConnectivity::Failed(
-                            "The test core did not expose a SOCKS inbound.".to_string(),
-                        ),
-                    }
+                    probe.ok_or_else(|| "The test core did not expose a SOCKS inbound.".to_string())
                 }
-                Err(error) => NodeConnectivity::Failed(error),
+                Err(error) => Err(error),
             };
-            if sender.send((key, connectivity)).is_err() {
+            if sender.send((key, outcome)).is_err() {
                 break;
             }
         }
     });
-    while let Some((key, connectivity)) = receiver.recv().await {
-        ui.results.with_mut(|map| {
-            map.insert(key, connectivity);
-        });
+    while let Some((key, outcome)) = receiver.recv().await {
+        // The store was reset (engine or subscription change): stop consuming
+        // results so they cannot land in the new view.
+        if !shared.is_current(generation) {
+            break;
+        }
+        match outcome {
+            Ok(probe) => {
+                publish_node_results(&key, &probe, selection, shared);
+                results.insert(key.clone(), probe);
+            }
+            Err(error) => publish_node_failure(&key, &error, selection, shared),
+        }
+        for check in NodeCheck::ALL {
+            if selection.contains(check) {
+                shared.finish(&key, network_check(check));
+            }
+        }
     }
+    drop(receiver);
     let _ = worker.await;
+    // Every node that produced a result cleared its own markers above; this
+    // also clears any node the worker never reached.
+    if shared.is_current(generation) {
+        for key in &progress_keys {
+            for check in NodeCheck::ALL {
+                if selection.contains(check) {
+                    shared.finish(key, network_check(check));
+                }
+            }
+        }
+    } else {
+        // A stale cycle must not drive a failover decision on a partial set.
+        results.clear();
+    }
+    results
 }
 
 #[cfg(test)]
@@ -893,6 +961,7 @@ mod tests {
     fn healthy(latency: u64, ping: u64, human: f64) -> NodeProbe {
         NodeProbe {
             latency_ms: Some(latency),
+            packet_loss_percent: Some(0),
             exit_country: Some("US".to_string()),
             google_ping_ms: Some(ping),
             ippure_country: Some("US".to_string()),

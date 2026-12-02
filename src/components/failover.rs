@@ -6,10 +6,14 @@
 //! and moves the running core along it when the connection stops working.
 //! Editing happens here and is saved immediately.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
+use crate::components::proxies::ProxyTestUi;
 use crate::i18n::I18n;
 use crate::services::{
     app_log::{AppLog, LogLevel},
@@ -17,14 +21,15 @@ use crate::services::{
     database::{Database, FailoverGroup},
     failover::{
         selected_test, set_selected_test, set_test_interval_minutes, test_group_now,
-        test_interval_minutes, FailoverProbeUi, NodeCheck, NodeConnectivity,
-        MAX_TEST_INTERVAL_MINUTES,
+        test_interval_minutes, NodeCheck, MAX_TEST_INTERVAL_MINUTES,
     },
     network_test::DnsLeakVerdict,
     proxy_core::ProxyCoreService,
+    proxy_test::GoogleExitResult,
     subscription_manager::{
         filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key, SubscriptionNode,
     },
+    test_results::{NetworkCheck, NodeNetworkResults, SharedTestResults},
 };
 
 /// One row of the configured chain, with the handlers its buttons call.
@@ -77,6 +82,14 @@ struct ProbeBadge {
     title: String,
 }
 
+/// Snapshot of the shared per-node results used to render a chain row.
+struct ChainResults<'a> {
+    network: &'a HashMap<String, NodeNetworkResults>,
+    running: &'a HashMap<String, HashSet<NetworkCheck>>,
+    latencies: &'a HashMap<String, String>,
+    exits: &'a HashMap<String, GoogleExitResult>,
+}
+
 #[component]
 pub fn FailoverPage() -> Element {
     let database = use_context::<Arc<Database>>();
@@ -89,9 +102,14 @@ pub fn FailoverPage() -> Element {
     let mut checks_open = use_signal(|| false);
     let mut show_rules = use_signal(|| false);
     let testing_group = use_signal(|| None::<i64>);
-    let probe_ui = use_context::<FailoverProbeUi>();
-    // Reading the signal re-renders the page as each node's result arrives.
-    let probe_results = (probe_ui.results)();
+    let shared = use_context::<SharedTestResults>();
+    let test_ui = use_context::<ProxyTestUi>();
+    // Results are shared with the Dashboard and Network page, so a test run
+    // there fills these badges too.
+    let network_results = (shared.network)();
+    let running_results = (shared.running)();
+    let latency_results = (test_ui.latencies)();
+    let exit_results = (test_ui.exits)();
     let test_interval = test_interval_minutes(&database);
     let test_selection = selected_test(&database);
 
@@ -127,7 +145,7 @@ pub fn FailoverPage() -> Element {
             let test_core = Arc::clone(&proxy_core);
             let test_subscription = selected.clone();
             let test_group = group.clone();
-            let test_ui = probe_ui;
+            let test_shared = shared;
             let mut busy = testing_group;
             GroupTabData {
                 id: group.id,
@@ -144,8 +162,12 @@ pub fn FailoverPage() -> Element {
                     busy.set(Some(group.id));
                     let database = Arc::clone(&test_database);
                     let proxy_core = Arc::clone(&test_core);
+                    // The completion clears this page's spinner, so the run is
+                    // page-scoped; every finished node still publishes into the
+                    // app-scoped results before the task ends.
                     spawn(async move {
-                        test_group_now(database, proxy_core, subscription, group, test_ui).await;
+                        test_group_now(database, proxy_core, subscription, group, test_shared)
+                            .await;
                         busy.set(None);
                     });
                 }),
@@ -208,13 +230,19 @@ pub fn FailoverPage() -> Element {
 
     let chain_rows = group
         .map(|group| {
+            let results = ChainResults {
+                network: &network_results,
+                running: &running_results,
+                latencies: &latency_results,
+                exits: &exit_results,
+            };
             chain_rows(
                 &database,
                 &i18n,
                 group,
                 selected_node_key.as_deref(),
                 &nodes_by_key,
-                &probe_results,
+                &results,
                 data_revision,
             )
         })
@@ -811,7 +839,7 @@ fn chain_rows(
     group: &FailoverGroup,
     selected_node_key: Option<&str>,
     nodes_by_key: &HashMap<String, SubscriptionNode>,
-    probe_results: &HashMap<String, NodeConnectivity>,
+    probe_results: &ChainResults<'_>,
     data_revision: Signal<u64>,
 ) -> Vec<ChainRowData> {
     let group_id = group.id;
@@ -848,7 +876,7 @@ fn chain_rows(
         // The address is intentionally omitted; the protocol alone keeps
         // the row compact next to the test results.
         let detail = node.map(|node| node.protocol.clone()).unwrap_or_default();
-        let probes = probe_badges(i18n, probe_results.get(key));
+        let probes = probe_badges(i18n, key, probe_results);
 
         let edit_order = ordered_nodes.clone();
         let edit = |mutate: fn(&mut Vec<String>, usize)| {
@@ -898,73 +926,104 @@ fn chain_rows(
     rows
 }
 
-/// Turns the background probe result into the small badges next to a name.
-fn probe_badges(i18n: &I18n, state: Option<&NodeConnectivity>) -> Vec<ProbeBadge> {
-    match state {
-        None => Vec::new(),
-        Some(NodeConnectivity::Testing) => vec![ProbeBadge {
+/// Turns the shared per-node results into the small badges next to a name.
+///
+/// The values come from whichever page measured them last: the Failover
+/// cycle, the Dashboard's Test All or the Network page. A check that has never
+/// run for the node stays hidden instead of showing a misleading failure.
+fn probe_badges(i18n: &I18n, key: &str, results: &ChainResults<'_>) -> Vec<ProbeBadge> {
+    if results
+        .running
+        .get(key)
+        .is_some_and(|checks| !checks.is_empty())
+    {
+        return vec![ProbeBadge {
             class: "failover-probe testing".to_string(),
             text: i18n.t("Testing...").to_string(),
             title: i18n.t("Connectivity test running").to_string(),
-        }],
-        Some(NodeConnectivity::Failed(error)) => vec![ProbeBadge {
-            class: "failover-probe failed".to_string(),
-            text: i18n.t("Failed").to_string(),
-            title: error.clone(),
-        }],
-        Some(NodeConnectivity::Ready(probe)) => {
-            let mut badges = Vec::with_capacity(3);
-            match probe.latency_ms {
-                Some(milliseconds) => badges.push(ProbeBadge {
-                    class: "failover-probe ok".to_string(),
-                    text: format!("{milliseconds} ms"),
-                    title: i18n.t("Latency").to_string(),
-                }),
-                None => badges.push(ProbeBadge {
-                    class: "failover-probe failed".to_string(),
-                    text: i18n.t("Failed").to_string(),
-                    title: i18n.t("Latency test failed").to_string(),
-                }),
-            }
-            match probe.exit_country.as_deref() {
-                Some(code) => badges.push(ProbeBadge {
-                    class: "failover-probe flag".to_string(),
-                    text: country_flag(code).unwrap_or_else(|| code.to_ascii_uppercase()),
-                    title: country_name(code)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| code.to_ascii_uppercase()),
-                }),
-                None => badges.push(ProbeBadge {
-                    class: "failover-probe muted".to_string(),
-                    text: "—".to_string(),
-                    title: i18n.t("Exit country unknown").to_string(),
-                }),
-            }
-            match probe.google_ping_ms {
-                Some(milliseconds) => badges.push(ProbeBadge {
-                    class: "failover-probe ok".to_string(),
-                    text: format!("G {milliseconds} ms"),
-                    title: i18n.t("Google connectivity").to_string(),
-                }),
-                None => badges.push(ProbeBadge {
-                    class: "failover-probe muted".to_string(),
-                    text: "G —".to_string(),
-                    title: i18n.t("Google connectivity failed").to_string(),
-                }),
-            }
-            // IPPure reports where the exit is and how human its traffic looks.
-            if let Some(code) = probe.ippure_country.as_deref() {
+        }];
+    }
+    let ok = |text: String, title: String| ProbeBadge {
+        class: "failover-probe ok".to_string(),
+        text,
+        title,
+    };
+    let muted = |text: &str, title: String| ProbeBadge {
+        class: "failover-probe muted".to_string(),
+        text: text.to_string(),
+        title,
+    };
+    let failed = |text: &str, title: String| ProbeBadge {
+        class: "failover-probe failed".to_string(),
+        text: text.to_string(),
+        title,
+    };
+
+    let network = results.network.get(key);
+    let mut badges = Vec::with_capacity(6);
+
+    match results.latencies.get(key) {
+        Some(text) if text == "Failed" => {
+            badges.push(failed("Failed", i18n.t("Latency test failed").to_string()));
+        }
+        Some(text) => {
+            badges.push(ok(text.clone(), i18n.t("Latency").to_string()));
+        }
+        None => {}
+    }
+
+    let google = network.and_then(|results| results.google_exit.as_ref());
+    // The latency probe also reports the exit, and both publish into their own
+    // shared maps; either source identifies the exit country.
+    let exit_country = results
+        .exits
+        .get(key)
+        .and_then(|exit| exit.country_code.clone())
+        .or_else(|| {
+            google
+                .and_then(|result| result.as_ref().ok())
+                .and_then(|exit| exit.country_code.clone())
+        });
+    if let Some(code) = exit_country.as_deref() {
+        badges.push(ProbeBadge {
+            class: "failover-probe flag".to_string(),
+            text: country_flag(code).unwrap_or_else(|| code.to_ascii_uppercase()),
+            title: country_name(code)
+                .map(str::to_string)
+                .unwrap_or_else(|| code.to_ascii_uppercase()),
+        });
+    } else if let Some(Err(error)) = google {
+        badges.push(muted("—", error.clone()));
+    }
+
+    match network.and_then(|results| results.google_ping.as_ref()) {
+        Some(Ok(milliseconds)) => {
+            badges.push(ok(
+                format!("G {milliseconds} ms"),
+                i18n.t("Google connectivity").to_string(),
+            ));
+        }
+        Some(Err(error)) => {
+            badges.push(muted("G —", error.clone()));
+        }
+        None => {}
+    }
+
+    // IPPure reports where the exit is and how human its traffic looks.
+    match network.and_then(|results| results.ippure.as_ref()) {
+        Some(Ok(ippure)) => {
+            if let Some(code) = ippure.country_code.as_deref() {
                 badges.push(ProbeBadge {
                     class: "failover-probe flag".to_string(),
                     text: country_flag(code).unwrap_or_else(|| code.to_ascii_uppercase()),
-                    title: probe
-                        .ippure_place
+                    title: ippure
+                        .place
                         .clone()
                         .or_else(|| country_name(code).map(str::to_string))
                         .unwrap_or_else(|| code.to_ascii_uppercase()),
                 });
             }
-            match (probe.human_ratio, probe.bot_ratio) {
+            match (ippure.human_ratio, ippure.bot_ratio) {
                 (Some(human), Some(bot)) => badges.push(ProbeBadge {
                     class: "failover-probe ratio".to_string(),
                     text: format!("{human:.0}% / {bot:.0}%"),
@@ -980,28 +1039,30 @@ fn probe_badges(i18n: &I18n, state: Option<&NodeConnectivity>) -> Vec<ProbeBadge
                     text: format!("{bot:.0}% {}", i18n.t("bot")),
                     title: i18n.t("Human / Bot ratio").to_string(),
                 }),
-                (None, None) if probe.ippure_country.is_none() => badges.push(ProbeBadge {
-                    class: "failover-probe muted".to_string(),
-                    text: "IP —".to_string(),
-                    title: i18n.t("IPPure check failed").to_string(),
-                }),
+                (None, None) if ippure.country_code.is_none() => {
+                    badges.push(muted("IP —", i18n.t("IPPure check failed").to_string()));
+                }
                 (None, None) => {}
             }
-            match probe.dns_verdict {
-                Some(verdict) => badges.push(ProbeBadge {
-                    class: format!("failover-probe {}", dns_class(verdict)),
-                    text: dns_text(verdict).to_string(),
-                    title: i18n.t(verdict.label()).to_string(),
-                }),
-                None => badges.push(ProbeBadge {
-                    class: "failover-probe muted".to_string(),
-                    text: "DNS —".to_string(),
-                    title: i18n.t("DNS leak check failed").to_string(),
-                }),
-            }
-            badges
         }
+        Some(Err(error)) => badges.push(muted("IP —", error.clone())),
+        None => {}
     }
+
+    match network.and_then(|results| results.dns.as_ref()) {
+        Some(Ok(data)) => {
+            let verdict = data.verdict(exit_country.as_deref());
+            badges.push(ProbeBadge {
+                class: format!("failover-probe {}", dns_class(verdict)),
+                text: dns_text(verdict).to_string(),
+                title: i18n.t(verdict.label()).to_string(),
+            });
+        }
+        Some(Err(error)) => badges.push(muted("DNS —", error.clone())),
+        None => {}
+    }
+
+    badges
 }
 
 fn dns_class(verdict: DnsLeakVerdict) -> &'static str {

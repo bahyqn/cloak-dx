@@ -148,6 +148,20 @@
     min-width: 0;
 }
 
+/* The dashboard's protocol chip replaced the server address; a monospace pill
+   keeps `vless tcp reality` readable next to the core uptime. */
+.node-protocol .protocol-chip {
+    padding: 2px 8px;
+    border: 1px solid var(--glass-border);
+    border-radius: 999px;
+    background: var(--glass-bg);
+    color: var(--text-primary);
+    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.75rem;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
 /* Hints placed inside a settings card use the same visual language as the
    header hint, which is only styled under `.settings-header-actions`. */
 .settings-card .settings-hint {
@@ -948,12 +962,48 @@
     grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
     gap: 1.5rem;
     padding-bottom: 1rem;
+    /* Each card keeps its own reserved height; only cards that opt into the
+       same size line up with each other. */
     align-items: start;
 }
 
 .network-grid .settings-card {
     max-width: none;
     min-width: 0;
+}
+
+/* The three areas change their contents when a test finishes. Each reserves
+   the footprint of its populated layout up front, so the empty and loading
+   states already occupy the final size and nothing jumps when data arrives.
+   Google Exit and Service Access share one height; IPPure, with its score,
+   meter and badges, needs a taller one. */
+.network-card-google,
+.network-card-services,
+.network-card-ippure {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    padding: 1rem;
+}
+
+.network-card-google,
+.network-card-services {
+    min-height: 15rem;
+}
+
+.network-card-ippure {
+    min-height: 20rem;
+}
+
+/* The card's reserved height decides the size; let the placeholder and the
+   service rows fill it so an empty card reads like the populated one. */
+.network-card-google > .network-empty,
+.network-card-ippure > .network-empty,
+.network-card-services .network-empty,
+.network-card-services > .network-kv-list {
+    flex: 1 1 auto;
+    min-height: 0;
 }
 
 .network-card h3 {

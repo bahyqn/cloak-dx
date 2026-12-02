@@ -17,6 +17,7 @@ use crate::{
         network_test::{DnsLeakResult, DnsLeakVerdict},
         proxy_core::{ProxyCoreService, ProxyCoreStatus},
         subscription_manager::{subscription_node_key, SubscriptionNode},
+        test_results::{NetworkCheck, SharedTestResults},
     },
 };
 
@@ -30,53 +31,49 @@ pub(super) fn ConnectivityTests(
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let app_log = use_context::<AppLog>();
     let test_ui = use_context::<ProxyTestUi>();
-    let network_ui = use_context::<NetworkTestUi>();
-    let NetworkTestUi {
-        google,
-        google_running,
-        ippure,
-        ippure_running,
-        dns,
-        dns_running,
-        provider,
-        services,
-        service_results,
-        services_running,
-        google_ping,
-        owner,
-        ..
-    } = network_ui;
-    // The DNS rows read the same app-scoped signals as the Network page, so a
-    // test started there shows up here immediately (and vice versa).
-    let dns_result = dns();
-    let running = dns_running();
+    let shared = use_context::<SharedTestResults>();
+    let NetworkTestUi { provider, services } = use_context::<NetworkTestUi>();
+    let node_key = selected_node.as_ref().map(subscription_node_key);
+    // The Dashboard reads the same per-node results the Network page and the
+    // failover probes publish, so a test started anywhere fills this card.
+    let network_snapshot = (shared.network)();
+    let running_snapshot = (shared.running)();
+    let node_results = node_key
+        .as_deref()
+        .and_then(|key| network_snapshot.get(key))
+        .cloned()
+        .unwrap_or_default();
+    let node_running = node_key
+        .as_deref()
+        .and_then(|key| running_snapshot.get(key));
+    let dns_result = node_results.dns.clone();
+    let running = node_running.is_some_and(|checks| checks.contains(&NetworkCheck::Dns));
+    let services_running = node_running.is_some_and(|checks| {
+        checks.contains(&NetworkCheck::Services) || checks.contains(&NetworkCheck::GooglePing)
+    });
     let status = use_core_status(Arc::clone(&proxy_core));
     let socks_port = if status.running {
         status.socks_port
     } else {
         None
     };
+    let node_name = selected_node
+        .as_ref()
+        .map(|node| node.name.as_str())
+        .or(status.node_name.as_deref());
     let (leak_summary, leak_style, pollution_summary, pollution_style) = dns_summary(
         dns_result.as_ref(),
-        network_ui
-            .exit_country(status.node_name.as_deref())
-            .as_deref(),
+        node_results.exit_country(node_name).as_deref(),
         running,
     );
     let leak_text = i18n.t(leak_summary);
     let pollution_text = i18n.t(pollution_summary);
+    let dns_key = node_key.clone();
     let run_dns = move |_| {
-        let Some(port) = socks_port else {
+        let (Some(port), Some(key)) = (socks_port, dns_key.clone()) else {
             return;
         };
-        run_dns_test(
-            ProbeTarget::Running(port),
-            dns,
-            dns_running,
-            provider(),
-            owner,
-            app_log,
-        );
+        run_dns_test(ProbeTarget::Running(port), shared, key, provider(), app_log);
     };
 
     // Latency and packet loss are measured by the Proxies page; this card
@@ -93,7 +90,6 @@ pub(super) fn ConnectivityTests(
     let persisted_results = subscription_id
         .and_then(|subscription_id| database.node_test_results(subscription_id, &engine).ok())
         .unwrap_or_default();
-    let node_key = selected_node.as_ref().map(subscription_node_key);
     let persisted_result = node_key.as_deref().and_then(|node_key| {
         persisted_results
             .iter()
@@ -105,7 +101,8 @@ pub(super) fn ConnectivityTests(
     let latency_running = node_key
         .as_deref()
         .and_then(|key| testing_snapshot.get(key).copied())
-        == Some(TestKind::Latency);
+        == Some(TestKind::Latency)
+        || node_running.is_some_and(|checks| checks.contains(&NetworkCheck::Latency));
     let latency_snapshot = (test_ui.latencies)();
     let live_latency = node_key
         .as_deref()
@@ -149,26 +146,18 @@ pub(super) fn ConnectivityTests(
         Some(loss) => (format!("{loss} %"), packet_loss_style(loss)),
         None => ("-- %".to_string(), String::new()),
     };
-    let google_ping_snapshot = google_ping();
+    let google_ping_result = node_results.google_ping.clone();
     let (ping_text, ping_color) =
-        google_ping_outcome(google_ping_snapshot.as_ref(), services_running());
+        google_ping_outcome(google_ping_result.as_ref(), services_running);
     let selected_services = services();
-    let service_snapshot = service_results();
-    let running_services = services_running();
-    let can_run_services = socks_port.is_some() && !running_services;
+    let service_snapshot = node_results.services.clone().unwrap_or_default();
+    let can_run_services = socks_port.is_some() && !services_running;
+    let services_key = node_key.clone();
     let run_services = move |_| {
-        let Some(port) = socks_port else {
+        let (Some(port), Some(key)) = (socks_port, services_key.clone()) else {
             return;
         };
-        run_service_tests(
-            ProbeTarget::Running(port),
-            services,
-            service_results,
-            services_running,
-            google_ping,
-            owner,
-            app_log,
-        );
+        run_service_tests(ProbeTarget::Running(port), shared, key, services, app_log);
     };
 
     let can_test_latency = node_key.is_some() && subscription.is_some() && !latency_running;
@@ -208,40 +197,19 @@ pub(super) fn ConnectivityTests(
             test_ui,
             app_log,
         );
-        let Some(port) = socks_port else {
+        let (Some(port), Some(key)) = (socks_port, all_key.clone()) else {
             return;
         };
-        run_google_test(
-            ProbeTarget::Running(port),
-            google,
-            google_running,
-            owner,
-            app_log,
-        );
-        run_ippure_test(
-            ProbeTarget::Running(port),
-            ippure,
-            ippure_running,
-            owner,
-            app_log,
-        );
+        run_google_test(ProbeTarget::Running(port), shared, key.clone(), app_log);
+        run_ippure_test(ProbeTarget::Running(port), shared, key.clone(), app_log);
         run_dns_test(
             ProbeTarget::Running(port),
-            dns,
-            dns_running,
+            shared,
+            key.clone(),
             provider(),
-            owner,
             app_log,
         );
-        run_service_tests(
-            ProbeTarget::Running(port),
-            services,
-            service_results,
-            services_running,
-            google_ping,
-            owner,
-            app_log,
-        );
+        run_service_tests(ProbeTarget::Running(port), shared, key, services, app_log);
     };
 
     rsx! {
@@ -323,12 +291,12 @@ pub(super) fn ConnectivityTests(
                     class: "btn-secondary small",
                     disabled: !can_run_services,
                     onclick: run_services,
-                    if running_services {
+                    if services_running {
                         i { class: "fa-solid fa-rotate fa-spin" }
                     } else {
                         i { class: "fa-solid fa-play" }
                     }
-                    if running_services {
+                    if services_running {
                         "{i18n.t(\"Running...\")}"
                     } else if service_snapshot.is_empty() {
                         "{i18n.t(\"Run\")}"
@@ -346,7 +314,7 @@ pub(super) fn ConnectivityTests(
                 } else {
                     for service in selected_services.iter() {
                         {
-                            let (status, color) = service_outcome(service_snapshot.get(service), running_services);
+                            let (status, color) = service_outcome(service_snapshot.get(service), services_running);
                             rsx! {
                                 div { key: "{service.id()}", class: "result-item",
                                     span { class: "label", "{service.label()}" }

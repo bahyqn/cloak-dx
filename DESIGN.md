@@ -439,7 +439,7 @@ The Failover page (`src/components/failover.rs`, `src/services/failover.rs`) pro
 - **Rules 4 and 5 — replacement:** a node is *healthy* when latency, Google exit, Google ping, IPPure location, human/bot ratio and the DNS verdict (`Protected`) are all present. A healthy primary is never replaced. When the primary is unhealthy, the best backup whose checks are all healthy replaces it (latency and Google exit problems make a backup ineligible); “best” means lowest latency, then lowest Google ping, then highest human ratio. The switch uses `switch_to_node`, which persists the new node, so the Proxies page and the next start follow it. Decisions run only when the check selection is `all`; a partial selection is diagnostic and never moves the connection.
 - A fast probe through the running core (`proxy_test::probe_switched_node`) still catches a dead primary between cycles: two failures force a fresh full check before the replacement decision.
 - Results live in the in-memory `FailoverProbeUi` map and appear as compact badges to the right of each node's name: latency in ms (or `Failed`), the Google exit country flag, the Google ping (`G … ms`), IPPure's location flag plus its human/bot ratio (`92% / 8%`), and the DNS verdict (`DNS OK` / `DNS ?` / `DNS LEAK`). Nothing is persisted.
-- When the primary is the node in use, its check results are also written into the app-wide Network results (`SharedNetworkResults`): Google exit, IPPure, DNS leak and Google ping. Network and the Dashboard therefore show the automatic measurements without clicking Test; the backup nodes stay in the Failover page's own map. Service Access checks are not part of the failover probe.
+- When the primary is the node in use, its check results are written into the same app-wide per-node result store the Network page and the Dashboard use (Google exit, Google ping, IPPure, DNS leak, and latency/packet loss for the Proxies grid), so the automatic measurements appear everywhere without clicking Test. Service Access checks are not part of the failover probe.
 - The **Auto Failover** switch has a help button that opens a dialog listing the rules above.
 - The sidebar's Failover nav item is tinted green (icon/text, border and background) while Auto Failover is on and amber while it is off; the normal nav colour is not used for this item, so the switch state is visible from any page.
 - Only the selected subscription is configurable for now.
@@ -454,8 +454,8 @@ The Network page inspects the node chosen in its header selector. When that node
 
 - The header shows a selector with the selected subscription's nodes. To its right, a static label names the node the running core is actually serving (or “No running node”); it deliberately does not follow the selector, because picking an option only changes what the checks target.
 - When no subscription or node is available, the banner says so and all test buttons are disabled.
-- The running core can only answer for the node it serves. Selecting another node switches the page to a temporary probe and its results stay on the page; the selector defaults to the app's selected node, so the live connection stays the default target.
-- The app-selected node always uses the shared results, even while the core is stopped: Failover's automatic checks publish that node's measurements there, so Network and the Dashboard fill themselves without a manual Test. The probe itself falls back to a temporary core while no core is running.
+- The running core can only answer for the node it serves. Selecting another node switches the page to a temporary probe; its results are stored in the same per-node map, so they remain available when that node is selected again.
+- Every result lives in one app-level, per-node store (`SharedTestResults` in `src/services/test_results.rs`) shared by the Dashboard's Test All, this page's Test button and the Failover page's group test. A check's result is kept until the next test of the same node replaces it; switching nodes or pages does not clear it.
 - The page follows the core state while it stays open: the sidebar and the dashboard can start or stop the core, and `ProxyCoreService::status()` is only a snapshot, so the page polls it into a signal like the sidebar indicator does. Without that poll the header kept showing the state it was last rendered with.
 - The top **Test** button launches four checks at once:
   - Google Exit;
@@ -464,10 +464,10 @@ The Network page inspects the node chosen in its header selector. When that node
   - Service Access (including Google Ping).
 - Each card has its own **Test / Re-test** button.
 - The Service Access card has a **Choose** button next to its test button; it opens the service picker modal described in 3.4, so the watched services are edited in one place instead of through a row of selects.
-- While any check is running, the top button shows a spinning icon and the node selector is disabled.
-- Results for the active node are stored in app-level signals: switching to another page and back does not lose them, and checks that are still running are not canceled when leaving the page. Results for another node are page-local and are canceled together with the page.
-- When the selected subscription + selected node key changes, the active-node results are cleared to avoid showing the previous node’s results under the new node; picking another node on this page clears the page-local results.
-- Late check results verify the `owner`; if the node changed in the meantime, the result is discarded and not written back.
+- While any check is running for the selected node, the top button shows a spinning icon and the node selector is disabled.
+- The Google Exit, Service Access and IPPure areas reserve the height of their populated layout through `min-height` in `assets/themes/default.css`: Google Exit and Service Access share one height (`15rem`) and IPPure has its own, taller one (`20rem`) for its score, meter and badges. The empty and loading states therefore already occupy the final footprint, so the layout does not jump when results arrive; the cards also carry a small inner padding.
+- Results survive navigation and node switches because they are stored per node at the app scope. A probe started on this page is never canceled by leaving it.
+- Selecting a node shows that node's last measurements; no clearing happens on selection.
 
 ### 3.2 Google Exit
 
@@ -570,12 +570,12 @@ Implementation: `network_test::test_dns_leak`.
   - `Mixed` → `Unknown` / `Unknown`
   - `Leaking` → `Leaking` / `Polluted`
 
-### 3.6 Result ownership and concurrency
+### 3.6 Result sharing and concurrency
 
-- Each check has its own `running` signal; the top button combines them into a single “any running” state.
-- The `run_*` functions use `spawn_forever`, and tests are not bound to the page scope.
-- The `owner` (subscription id + node key) is captured at startup and compared again when finished; mismatches are discarded.
-- Result reset logic lives in `src/app.rs` and is triggered by `data_revision`.
+- Every check's progress is recorded per node in `SharedTestResults::running`; the top button combines the selected node's checks into a single “any running” state.
+- The `run_*` functions use `spawn_forever` and write into the app-scoped per-node store, so a finished result is never attributed to the node currently on screen by accident: the node key is captured when the check starts.
+- Results are retained in memory per node and replaced only when that node's next test of the same check completes.
+- Result reset logic lives in `src/app.rs` and is triggered by `data_revision`: changing the subscription or the active engine clears the store; changing the selected node does not.
 
 ---
 
@@ -735,7 +735,7 @@ This setting does **not** enter the generated core config, so saving it does not
 - Rows are keyed by `(subscription_id, engine, node_key)`. `engine` is the running core, or the core selected in Settings when nothing is running; rows written by an older build predate the column and are attributed to `xray`. Switching engines therefore reads only that engine's history, drops the in-memory values measured with the previous core, and cancels running tests.
 - Speed-test results exist **only in memory** and are not written to the database; restarting the app clears them.
 - The Proxies page reads the database’s latency and exit results on startup, so after restarting the app the previous latency / packet loss / exit results are still visible.
-- The dashboard’s Connectivity Test card reads the same live signals and the same `node_test_results` rows as the Proxies page, so a latency / packet-loss result produced by a test run on either page appears on both. Switching nodes no longer discards the live results of the node that becomes selected; switching engines still drops the in-memory values because they were measured with the previous core.
+- The dashboard’s Connectivity Test card reads the same live signals and the same `node_test_results` rows as the Proxies page, so a latency / packet-loss result produced by a test run on either page appears on both. The Network-style rows (Google exit/ping, IPPure, DNS, Service Access) come from the shared per-node store, so the Dashboard’s Test All, the Network page’s Test and the Failover group test all fill the same values. Switching nodes keeps every node’s measurements; switching engines still drops the in-memory values because they were measured with the previous core.
 - The Proxies page and the dashboard only list nodes the active engine can dial. Xray hides protocols it has no outbound for (Hysteria/Hysteria2, TUIC, AnyTLS, ShadowsocksR, SSH); sing-box keeps Hysteria2/TUIC/AnyTLS/SSH and hides ShadowsocksR. A previously selected node that disappears falls back to the first visible node.
 - Node cards show:
   - Latency + packet loss;

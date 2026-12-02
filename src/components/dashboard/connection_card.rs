@@ -11,11 +11,10 @@ use crate::{
         subscription_manager::{
             subscription_node_country_code, subscription_node_key, SubscriptionNode,
         },
+        test_results::SharedTestResults,
     },
 };
 use dioxus::prelude::*;
-
-const ADDRESS_MAX_CHARS: usize = 30;
 
 #[component]
 pub(super) fn ConnectionCard(
@@ -107,13 +106,23 @@ pub(super) fn ConnectionCard(
     // node's Google exit probe. The subscription's own flag is only a
     // fallback until that node has been tested.
     let test_ui = use_context::<ProxyTestUi>();
+    let shared = use_context::<SharedTestResults>();
     let exit_snapshot = (test_ui.exits)();
+    let network_snapshot = (shared.network)();
     let active_engine = proxy_core.active_engine(&database);
     let node_key = selected_node.as_ref().map(subscription_node_key);
     let exit_country_code = node_key.as_deref().and_then(|node_key| {
-        exit_snapshot
+        // A Network-page or failover test may be the most recent exit probe.
+        network_snapshot
             .get(node_key)
+            .and_then(|results| results.google_exit.as_ref())
+            .and_then(|result| result.as_ref().ok())
             .and_then(|exit| exit.country_code.clone())
+            .or_else(|| {
+                exit_snapshot
+                    .get(node_key)
+                    .and_then(|exit| exit.country_code.clone())
+            })
             .or_else(|| {
                 let subscription = subscription.as_ref()?;
                 database
@@ -138,11 +147,13 @@ pub(super) fn ConnectionCard(
         .as_ref()
         .map(|node| node.name.as_str())
         .unwrap_or(i18n.t("Selecting..."));
-    let node_address_full = selected_node
+    // The meta row shows how the node is dialled (`vless tcp reality`) instead
+    // of its server address: the protocol is what tells the two apart at a
+    // glance, and the address is already listed with the node elsewhere.
+    let protocol_label = selected_node
         .as_ref()
-        .map(|node| node.address.clone())
-        .unwrap_or_else(|| "---.---.---.---".to_string());
-    let node_address = truncate_address(&node_address_full, ADDRESS_MAX_CHARS);
+        .map(protocol_label)
+        .unwrap_or_else(|| "---".to_string());
     let expire_at = subscription
         .as_ref()
         .and_then(|subscription| subscription.expire_at);
@@ -163,9 +174,11 @@ pub(super) fn ConnectionCard(
                 div { class: "status-details",
                     h2 { id: "dashboard-node-name", "{node_name}" }
                     div { class: "status-meta",
-                        span { class: "meta-item",
-                            i { class: "fa-solid fa-network-wired" }
-                            span { id: "dashboard-node-ip", title: "{node_address_full}", "{node_address}" }
+                        span {
+                            class: "meta-item node-protocol",
+                            title: "{protocol_label}",
+                            i { class: "fa-solid fa-code" }
+                            span { class: "protocol-chip", id: "dashboard-node-protocol", "{protocol_label}" }
                         }
                         span { class: "meta-item",
                             i { class: "fa-regular fa-clock" }
@@ -206,12 +219,20 @@ pub(super) fn ConnectionCard(
     }
 }
 
-fn truncate_address(address: &str, max_chars: usize) -> String {
-    if address.chars().count() <= max_chars {
-        return address.to_string();
+/// How the node is dialled, e.g. `vless tcp reality`.
+///
+/// The security layer is left out when the node does not use one, so a plain
+/// node reads `trojan tcp` instead of `trojan tcp none`.
+fn protocol_label(node: &SubscriptionNode) -> String {
+    let mut parts = vec![
+        node.protocol.to_ascii_lowercase(),
+        node.transport.to_ascii_lowercase(),
+    ];
+    let tls = node.tls.trim();
+    if !tls.is_empty() && !tls.eq_ignore_ascii_case("none") {
+        parts.push(tls.to_ascii_lowercase());
     }
-    let truncated = address.chars().take(max_chars).collect::<String>();
-    format!("{truncated}…")
+    parts.join(" ")
 }
 
 fn format_uptime(seconds: Option<u64>) -> String {
@@ -264,7 +285,18 @@ fn parse_traffic_bytes(value: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_uptime, format_used_traffic, truncate_address};
+    use super::{format_uptime, format_used_traffic, protocol_label};
+    use crate::services::subscription_manager::SubscriptionNode;
+
+    fn node(protocol: &str, transport: &str, tls: &str) -> SubscriptionNode {
+        SubscriptionNode {
+            name: "node".to_string(),
+            protocol: protocol.to_string(),
+            transport: transport.to_string(),
+            tls: tls.to_string(),
+            address: "node.example.com".to_string(),
+        }
+    }
 
     #[test]
     fn dashboard_uptime_is_formatted_as_hours_minutes_seconds() {
@@ -281,13 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_address_is_truncated_after_thirty_characters() {
-        let short = "node.example.com";
-        assert_eq!(truncate_address(short, 30), short);
-
-        let long = "a".repeat(31);
-        let truncated = truncate_address(&long, 30);
-        assert_eq!(truncated, format!("{}…", "a".repeat(30)));
-        assert_eq!(truncated.chars().count(), 31);
+    fn dashboard_protocol_shows_protocol_transport_and_security() {
+        assert_eq!(
+            protocol_label(&node("VLESS", "TCP", "reality")),
+            "vless tcp reality"
+        );
+        // A node without a security layer only names its protocol and transport.
+        assert_eq!(protocol_label(&node("trojan", "tcp", "None")), "trojan tcp");
     }
 }

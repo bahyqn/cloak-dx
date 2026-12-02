@@ -13,5 +13,6 @@ pub mod sing_box_settings;
 pub mod subscription_manager;
 pub mod subscription_updater;
 mod system_proxy;
+pub mod test_results;
 mod xray_config;
 pub mod xray_settings;
