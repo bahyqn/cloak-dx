@@ -74,8 +74,8 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "每个组都有测试按钮，点击后会立即用所选检查项测试该组的节点。",
     ),
     (
-        "The primary is always the node currently in use. Activating a group makes that node its primary; the other nodes are backups used to find a replacement.",
-        "主节点始终是当前正在使用的节点。启用某个组时，该节点会成为这个组的主节点，其余节点作为备用节点用于挑选替代者。",
+        "Activating a group switches the connection to that group's primary node (its first node); the previous node is not added to the group. The other nodes are backups used to find a replacement.",
+        "启用某个组时，会将连接切换到该组的主节点（即组内第一个节点），之前使用的节点不会被加入到该组。其余节点作为备用节点用于挑选替代者。",
     ),
     (
         "A primary whose latency, Google exit, Google ping, IPPure location and human ratio, and DNS leak are all normal is never replaced.",

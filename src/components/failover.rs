@@ -8,10 +8,11 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::i18n::I18n;
 use crate::services::{
+    app_log::{AppLog, LogLevel},
     country::{country_flag, country_name},
     database::{Database, FailoverGroup},
     failover::{
@@ -48,7 +49,7 @@ struct ChainRowData {
 const FAILOVER_RULES: [&str; 5] = [
     "If the node selected on Proxy Nodes is not part of any failover group, Auto Failover turns off automatically.",
     "Every group has a Test button that immediately checks the group's nodes with the selected checks.",
-    "The primary is always the node currently in use. Activating a group makes that node its primary; the other nodes are backups used to find a replacement.",
+    "Activating a group switches the connection to that group's primary node (its first node); the previous node is not added to the group. The other nodes are backups used to find a replacement.",
     "A primary whose latency, Google exit, Google ping, IPPure location and human ratio, and DNS leak are all normal is never replaced.",
     "Only a backup whose checks are all normal can replace an unhealthy primary; a backup with latency or Google exit problems is excluded. The best eligible backup (lowest latency, then lowest Google ping, then highest human ratio) is used.",
 ];
@@ -279,30 +280,75 @@ pub fn FailoverPage() -> Element {
     };
 
     let activate_database = Arc::clone(&database);
+    let activate_core = Arc::clone(&proxy_core);
+    let app_log = use_context::<AppLog>();
     let mut activate_revision = data_revision;
-    let activate_primary = selected_node_key.clone();
     let activate_chain = group.map(|group| (group.id, group.nodes.clone()));
     let on_activate = move |_: MouseEvent| {
-        if current_group_id == 0 || current_subscription_id == 0 {
+        let Some((group_id, chain)) = activate_chain.clone() else {
+            return;
+        };
+        if current_subscription_id == 0 {
             return;
         }
-        // Rule 3: activating a group makes the in-use node its primary.
-        if let (Some(primary), Some((group_id, chain))) =
-            (activate_primary.clone(), activate_chain.clone())
-        {
-            if group_id == current_group_id {
-                let mut next = chain;
-                next.retain(|key| key != &primary);
-                next.insert(0, primary);
-                let _ = activate_database.set_failover_group_nodes(group_id, &next);
+        // Rule 3: activating a group switches the connection to that group's
+        // stored primary (its first node). The node used before the switch is
+        // never added to the new chain.
+        let primary = chain.first().cloned();
+        if let Some(primary) = primary.as_deref() {
+            if activate_database
+                .select_subscription_node(current_subscription_id, primary)
+                .is_err()
+            {
+                return;
             }
         }
         if activate_database
-            .set_active_failover_group(current_subscription_id, current_group_id)
-            .is_ok()
+            .set_active_failover_group(current_subscription_id, group_id)
+            .is_err()
         {
-            activate_revision.with_mut(|revision| *revision += 1);
+            return;
         }
+        activate_revision.with_mut(|revision| *revision += 1);
+
+        let Some(primary) = primary else {
+            return;
+        };
+        // Move the running core only when it serves this subscription.
+        let status = activate_core.status();
+        if !status.running || status.subscription_id != Some(current_subscription_id) {
+            return;
+        }
+        let switch_database = Arc::clone(&activate_database);
+        let switch_core = Arc::clone(&activate_core);
+        spawn_forever(async move {
+            // A config that cannot switch live restarts the core, so keep the
+            // switch off the UI thread.
+            let result = tokio::task::spawn_blocking(move || {
+                switch_core.switch_to_node(&switch_database, current_subscription_id, &primary)
+            })
+            .await;
+            match result {
+                Ok(Ok((_status, restarted))) => app_log.record(
+                    LogLevel::Success,
+                    "Failover",
+                    format!(
+                        "Activated a failover group and switched to its primary node{}.",
+                        if restarted { " (core restarted)" } else { "" }
+                    ),
+                ),
+                Ok(Err(message)) => app_log.record(
+                    LogLevel::Error,
+                    "Failover",
+                    format!("Could not switch to the group's primary node: {message}"),
+                ),
+                Err(error) => app_log.record(
+                    LogLevel::Error,
+                    "Failover",
+                    format!("Could not switch to the group's primary node: {error}"),
+                ),
+            }
+        });
     };
 
     let delete_database = Arc::clone(&database);
