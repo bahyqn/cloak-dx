@@ -28,6 +28,16 @@
                 "$tsc"
             ],
             "group": "build"
+        },
+        {
+            "label": "dx build arch",
+            "command": "dx bundle --desktop --package-types deb && cd packaging/arch && makepkg -f",
+            "type": "shell",
+            "args": [],
+            "icon": {
+                "id": "build"
+            },
+            "group": "build"
         }
     ]
 }

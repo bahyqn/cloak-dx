@@ -1,0 +1,34 @@
+pkgname=cdx
+pkgver=1.0.2
+pkgrel=1
+pkgdesc='Dioxus desktop proxy client'
+arch=('x86_64')
+license=('GPL-3.0-only')
+depends=('gtk3' 'webkit2gtk-4.1' 'xdotool' 'openssl')
+makedepends=('binutils' 'libarchive')
+
+_deb_filename="${pkgname}_${pkgver}_amd64.deb"
+_deb_path="$(realpath "$PWD/../../target/dx/cdx/bundle/linux/deb/$_deb_filename")"
+source=("$pkgname-$pkgver.deb::file://$_deb_path")
+sha256sums=('SKIP')
+
+package() {
+	local deb_file="$srcdir/$pkgname-$pkgver.deb"
+	local data_archive
+
+	data_archive="$(ar t "$deb_file" | awk '/^data\.tar(\..*)?$/ { print; exit }')"
+	if [[ -z "$data_archive" ]]; then
+		error "No data archive found in $deb_file"
+		return 1
+	fi
+
+	ar p "$deb_file" "$data_archive" > "$srcdir/$data_archive"
+	bsdtar -xf "$srcdir/$data_archive" -C "$pkgdir"
+
+	if [[ ! -x "$pkgdir/usr/bin/cdx" ]]; then
+		error 'The Debian package does not contain usr/bin/cdx'
+		return 1
+	fi
+
+	install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

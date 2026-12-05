@@ -18,3 +18,15 @@ dx serve --platform desktop
 ```bash
 dx bundle --desktop --package-types deb
 ```
+
+### Build an Arch Linux package
+
+Install `base-devel`, `binutils`, and `libarchive` on Arch Linux. Then run:
+
+```bash
+dx bundle --desktop --package-types deb
+cd packaging/arch
+makepkg -si
+```
+
+The generated package is written to `packaging/arch/` as a `.pkg.tar.zst` file. In VS Code, the `dx build arch` task runs the Debian bundle step and builds the Arch package without installing it.
