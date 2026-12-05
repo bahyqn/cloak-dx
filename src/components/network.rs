@@ -41,6 +41,25 @@ pub(crate) struct NodeProbe {
     node_key: String,
 }
 
+impl NodeProbe {
+    /// A temporary-core target for testing one node without touching the
+    /// running connection. Used by the Network page and the Failover group
+    /// test.
+    pub(crate) fn new(
+        service: Arc<ProxyCoreService>,
+        database: Arc<Database>,
+        subscription: Subscription,
+        node_key: String,
+    ) -> Self {
+        Self {
+            service,
+            database,
+            subscription,
+            node_key,
+        }
+    }
+}
+
 impl ProbeTarget {
     /// Resolves the SOCKS port the checks should use.
     ///
@@ -628,7 +647,12 @@ pub fn NetworkPage() -> Element {
     }
 }
 
-pub(crate) fn run_google_test(
+/// Runs the Google exit probe for one node and publishes the result.
+///
+/// This is the same check the Network page's Google card, the dashboard's
+/// Test All and the Failover page's group test run; callers that do not want
+/// to wait (the per-card buttons) use [`run_google_test`] instead.
+pub(crate) async fn check_google(
     target: ProbeTarget,
     shared: SharedTestResults,
     node_key: String,
@@ -637,30 +661,36 @@ pub(crate) fn run_google_test(
     shared.start(&node_key, NetworkCheck::GoogleExit);
     let generation = shared.current_generation();
     logs.record(LogLevel::Info, "Google exit", "Google exit test started.");
-    // Results live at the app scope, so navigating away must not cancel them;
-    // the node key keeps a late answer attached to the node it describes.
-    let task = async move {
-        let result = match target.port().await {
-            Ok((socks_port, _core)) => network_test::test_google_exit(socks_port).await,
-            Err(error) => Err(error),
-        };
-        match &result {
-            Ok(exit) => logs.record(
-                LogLevel::Success,
-                "Google exit",
-                google_exit_log_message(exit),
-            ),
-            Err(error) => logs.record(LogLevel::Error, "Google exit", error.clone()),
-        }
-        if shared.is_current(generation) {
-            shared.update(&node_key, |results| results.google_exit = Some(result));
-            shared.finish(&node_key, NetworkCheck::GoogleExit);
-        }
+    let result = match target.port().await {
+        Ok((socks_port, _core)) => network_test::test_google_exit(socks_port).await,
+        Err(error) => Err(error),
     };
-    spawn_forever(task);
+    match &result {
+        Ok(exit) => logs.record(
+            LogLevel::Success,
+            "Google exit",
+            google_exit_log_message(exit),
+        ),
+        Err(error) => logs.record(LogLevel::Error, "Google exit", error.clone()),
+    }
+    if shared.is_current(generation) {
+        shared.update(&node_key, |results| results.google_exit = Some(result));
+        shared.finish(&node_key, NetworkCheck::GoogleExit);
+    }
 }
 
-pub(crate) fn run_ippure_test(
+pub(crate) fn run_google_test(
+    target: ProbeTarget,
+    shared: SharedTestResults,
+    node_key: String,
+    logs: AppLog,
+) {
+    // Results live at the app scope, so navigating away must not cancel them;
+    // the node key keeps a late answer attached to the node it describes.
+    spawn_forever(check_google(target, shared, node_key, logs));
+}
+
+pub(crate) async fn check_ippure(
     target: ProbeTarget,
     shared: SharedTestResults,
     node_key: String,
@@ -669,28 +699,30 @@ pub(crate) fn run_ippure_test(
     shared.start(&node_key, NetworkCheck::Ippure);
     let generation = shared.current_generation();
     logs.record(LogLevel::Info, "IPPure", "IPPure test started.");
-    let task = async move {
-        let result = match target.port().await {
-            Ok((socks_port, _core)) => network_test::test_ippure(socks_port).await,
-            Err(error) => Err(error),
-        };
-        match &result {
-            Ok(ippure) => logs.record(LogLevel::Success, "IPPure", ippure_log_message(ippure)),
-            Err(error) => logs.record(LogLevel::Error, "IPPure", error.clone()),
-        }
-        if shared.is_current(generation) {
-            shared.update(&node_key, |results| results.ippure = Some(result));
-            shared.finish(&node_key, NetworkCheck::Ippure);
-        }
+    let result = match target.port().await {
+        Ok((socks_port, _core)) => network_test::test_ippure(socks_port).await,
+        Err(error) => Err(error),
     };
-    spawn_forever(task);
+    match &result {
+        Ok(ippure) => logs.record(LogLevel::Success, "IPPure", ippure_log_message(ippure)),
+        Err(error) => logs.record(LogLevel::Error, "IPPure", error.clone()),
+    }
+    if shared.is_current(generation) {
+        shared.update(&node_key, |results| results.ippure = Some(result));
+        shared.finish(&node_key, NetworkCheck::Ippure);
+    }
 }
 
-/// Starts the DNS leak probe and writes into the shared per-node results.
-///
-/// The dashboard's DNS section runs the same probe against the same node, so
-/// both views always show one result.
-pub(crate) fn run_dns_test(
+pub(crate) fn run_ippure_test(
+    target: ProbeTarget,
+    shared: SharedTestResults,
+    node_key: String,
+    logs: AppLog,
+) {
+    spawn_forever(check_ippure(target, shared, node_key, logs));
+}
+
+pub(crate) async fn check_dns(
     target: ProbeTarget,
     shared: SharedTestResults,
     node_key: String,
@@ -704,54 +736,64 @@ pub(crate) fn run_dns_test(
         "DNS leak",
         format!("DNS leak test started via {}.", provider.label()),
     );
-    let task = async move {
-        let result = match target.port().await {
-            Ok((socks_port, _core)) => network_test::test_dns_leak(socks_port, provider).await,
-            Err(error) => Err(error),
-        };
-        match &result {
-            Ok(data) => {
-                let fallback = data
-                    .fallback
-                    .map(|fallback| format!(" (via {})", fallback.label()))
-                    .unwrap_or_default();
-                logs.record(
-                    LogLevel::Success,
-                    "DNS leak",
-                    format!(
-                        "{}: {} resolver(s) observed{fallback}.",
-                        provider.label(),
-                        data.resolvers.len()
-                    ),
-                );
-            }
-            Err(error) => logs.record(
-                LogLevel::Error,
-                "DNS leak",
-                format!("{}: {error}", provider.label()),
-            ),
-        }
-        if shared.is_current(generation) {
-            shared.update(&node_key, |results| results.dns = Some(result));
-            shared.finish(&node_key, NetworkCheck::Dns);
-        }
+    let result = match target.port().await {
+        Ok((socks_port, _core)) => network_test::test_dns_leak(socks_port, provider).await,
+        Err(error) => Err(error),
     };
-    spawn_forever(task);
+    match &result {
+        Ok(data) => {
+            let fallback = data
+                .fallback
+                .map(|fallback| format!(" (via {})", fallback.label()))
+                .unwrap_or_default();
+            logs.record(
+                LogLevel::Success,
+                "DNS leak",
+                format!(
+                    "{}: {} resolver(s) observed{fallback}.",
+                    provider.label(),
+                    data.resolvers.len()
+                ),
+            );
+        }
+        Err(error) => logs.record(
+            LogLevel::Error,
+            "DNS leak",
+            format!("{}: {error}", provider.label()),
+        ),
+    }
+    if shared.is_current(generation) {
+        shared.update(&node_key, |results| results.dns = Some(result));
+        shared.finish(&node_key, NetworkCheck::Dns);
+    }
 }
 
-/// Starts the Service Access checks and the Google ping probe.
+/// Starts the DNS leak probe and writes into the shared per-node results.
+///
+/// The dashboard's DNS section runs the same probe against the same node, so
+/// both views always show one result.
+pub(crate) fn run_dns_test(
+    target: ProbeTarget,
+    shared: SharedTestResults,
+    node_key: String,
+    provider: DnsLeakProvider,
+    logs: AppLog,
+) {
+    spawn_forever(check_dns(target, shared, node_key, provider, logs));
+}
+
+/// Runs the Service Access checks and the Google ping probe for one node.
 ///
 /// Selected services are probed concurrently; the ping always runs so the
 /// dashboard's Google Ping row is filled even when Google is not one of the
 /// watched services. Both views read the same per-node results.
-pub(crate) fn run_service_tests(
+pub(crate) async fn check_services(
     target: ProbeTarget,
     shared: SharedTestResults,
     node_key: String,
-    services: Signal<Vec<ServiceId>>,
+    selected: Vec<ServiceId>,
     logs: AppLog,
 ) {
-    let selected = services();
     shared.start(&node_key, NetworkCheck::Services);
     shared.start(&node_key, NetworkCheck::GooglePing);
     let generation = shared.current_generation();
@@ -763,81 +805,88 @@ pub(crate) fn run_service_tests(
             selected.len()
         ),
     );
-    let task = async move {
-        let outcome = match target.port().await {
-            Ok((socks_port, core)) => {
-                let mut probes = Vec::with_capacity(selected.len());
-                for service in selected.iter().copied() {
-                    probes.push(tokio::spawn(async move {
-                        (
-                            service,
-                            service_access::test_service(socks_port, service).await,
-                        )
-                    }));
-                }
-                let ping = service_access::test_google_ping(socks_port).await;
-                let mut checks = HashMap::new();
-                for probe in probes {
-                    if let Ok((service, outcome)) = probe.await {
-                        checks.insert(service, outcome);
-                    }
-                }
-                // The temporary core (when one was started) must stay alive
-                // until every probe through it has finished.
-                drop(core);
-                (Some(checks), ping)
+    let outcome = match target.port().await {
+        Ok((socks_port, core)) => {
+            let mut probes = Vec::with_capacity(selected.len());
+            for service in selected.iter().copied() {
+                probes.push(tokio::spawn(async move {
+                    (
+                        service,
+                        service_access::test_service(socks_port, service).await,
+                    )
+                }));
             }
-            Err(error) => {
-                // Record the failure under every watched service so the rows
-                // show it instead of a blank slot.
-                let failed = selected
-                    .iter()
-                    .copied()
-                    .map(|service| (service, Err(error.clone())))
-                    .collect();
-                (Some(failed), Err(error))
-            }
-        };
-        let (checks, ping) = outcome;
-        if let Some(checks) = &checks {
-            for (service, outcome) in checks {
-                match outcome {
-                    Ok(check) => logs.record(
-                        LogLevel::Success,
-                        "Service Access",
-                        format!(
-                            "{}: OK · {} ms (HTTP {})",
-                            service.label(),
-                            check.latency_ms,
-                            check.status
-                        ),
-                    ),
-                    Err(error) => logs.record(
-                        LogLevel::Error,
-                        "Service Access",
-                        format!("{}: {error}", service.label()),
-                    ),
+            let ping = service_access::test_google_ping(socks_port).await;
+            let mut checks = HashMap::new();
+            for probe in probes {
+                if let Ok((service, outcome)) = probe.await {
+                    checks.insert(service, outcome);
                 }
             }
+            // The temporary core (when one was started) must stay alive until
+            // every probe through it has finished.
+            drop(core);
+            (Some(checks), ping)
         }
-        match &ping {
-            Ok(milliseconds) => logs.record(
-                LogLevel::Success,
-                "Google Ping",
-                format!("{milliseconds} ms"),
-            ),
-            Err(error) => logs.record(LogLevel::Error, "Google Ping", error.clone()),
-        }
-        if shared.is_current(generation) {
-            shared.update(&node_key, |results| {
-                results.services = checks;
-                results.google_ping = Some(ping);
-            });
-            shared.finish(&node_key, NetworkCheck::Services);
-            shared.finish(&node_key, NetworkCheck::GooglePing);
+        Err(error) => {
+            // Record the failure under every watched service so the rows show
+            // it instead of a blank slot.
+            let failed = selected
+                .iter()
+                .copied()
+                .map(|service| (service, Err(error.clone())))
+                .collect();
+            (Some(failed), Err(error))
         }
     };
-    spawn_forever(task);
+    let (checks, ping) = outcome;
+    if let Some(checks) = &checks {
+        for (service, outcome) in checks {
+            match outcome {
+                Ok(check) => logs.record(
+                    LogLevel::Success,
+                    "Service Access",
+                    format!(
+                        "{}: OK · {} ms (HTTP {})",
+                        service.label(),
+                        check.latency_ms,
+                        check.status
+                    ),
+                ),
+                Err(error) => logs.record(
+                    LogLevel::Error,
+                    "Service Access",
+                    format!("{}: {error}", service.label()),
+                ),
+            }
+        }
+    }
+    match &ping {
+        Ok(milliseconds) => logs.record(
+            LogLevel::Success,
+            "Google Ping",
+            format!("{milliseconds} ms"),
+        ),
+        Err(error) => logs.record(LogLevel::Error, "Google Ping", error.clone()),
+    }
+    if shared.is_current(generation) {
+        shared.update(&node_key, |results| {
+            results.services = checks;
+            results.google_ping = Some(ping);
+        });
+        shared.finish(&node_key, NetworkCheck::Services);
+        shared.finish(&node_key, NetworkCheck::GooglePing);
+    }
+}
+
+pub(crate) fn run_service_tests(
+    target: ProbeTarget,
+    shared: SharedTestResults,
+    node_key: String,
+    services: Signal<Vec<ServiceId>>,
+    logs: AppLog,
+) {
+    spawn_forever(check_services(target, shared, node_key, services(), logs));
 }
 
 /// Formats a Google exit result for the application log.

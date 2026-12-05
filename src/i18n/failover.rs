@@ -70,8 +70,8 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "如果在代理节点页面选择的节点不属于任何故障转移组，自动故障转移会自动关闭。",
     ),
     (
-        "Every group has a Test button that immediately checks the group's nodes with the selected checks.",
-        "每个组都有测试按钮，点击后会立即用所选检查项测试该组的节点。",
+        "Every group has a Test button that runs the same checks as the Network page's Test (latency, Google exit, IPPure, DNS leak and Service Access) on every node of the group.",
+        "每个组都有测试按钮，会对组内每个节点运行与网络页面测试相同的检查（延迟、Google 出口、IPPure、DNS 泄漏和服务访问）。",
     ),
     (
         "Activating a group switches the connection to that group's primary node (its first node); the previous node is not added to the group. The other nodes are backups used to find a replacement.",

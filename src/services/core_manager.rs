@@ -153,7 +153,12 @@ fn parse_atom_releases(
             continue;
         };
         let title = title.trim();
-        if is_preview_tag(title) != (channel == Channel::Preview) {
+        // The Atom `<title>` is the release *name* (for Xray: `Xray-core
+        // v26.11.9`), while the download URL needs the release *tag*
+        // (`v26.11.9`). Reading the tag from the entry link keeps the fallback
+        // working when the GitHub API is unavailable.
+        let tag = atom_release_tag(entry).unwrap_or_else(|| title.to_string());
+        if is_preview_tag(&tag) != (channel == Channel::Preview) {
             continue;
         }
         let published_at = entry
@@ -162,15 +167,39 @@ fn parse_atom_releases(
             .and_then(|node| node.text())
             .unwrap_or_default()
             .to_string();
-        let (asset_name, download_url) = release_asset(engine, title);
+        let (asset_name, download_url) = release_asset(engine, &tag);
         releases.push(CoreRelease {
-            version: title.to_string(),
+            version: tag,
             asset_name,
             download_url,
             published_at,
         });
     }
     Ok(releases)
+}
+
+/// Release tag carried by an Atom entry's `/releases/tag/<tag>` link.
+///
+/// Falls back to the trailing component of the entry id, which is also the
+/// tag, when the feed omits the link.
+fn atom_release_tag(entry: roxmltree::Node<'_, '_>) -> Option<String> {
+    let from_link = entry
+        .children()
+        .filter(|node| node.has_tag_name("link"))
+        .filter_map(|node| node.attribute("href"))
+        .find_map(|href| href.rsplit_once("/tag/").map(|(_, tag)| tag.trim()))
+        .filter(|tag| !tag.is_empty());
+    if let Some(tag) = from_link {
+        return Some(tag.to_string());
+    }
+    entry
+        .children()
+        .find(|node| node.has_tag_name("id"))
+        .and_then(|node| node.text())
+        .map(str::trim)
+        .and_then(|id| id.rsplit('/').next())
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
 }
 
 fn is_preview_tag(tag: &str) -> bool {
@@ -204,22 +233,29 @@ pub async fn install_release(
     engine: Engine,
     channel: Channel,
     release: &CoreRelease,
+    mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<CoreInstall, String> {
     let client = reqwest::Client::builder()
         .user_agent("cloak-dx")
         .build()
         .map_err(|error| error.to_string())?;
-    let archive_bytes = client
+    let mut response = client
         .get(&release.download_url)
         .header(USER_AGENT, "cloak-dx")
         .send()
         .await
         .map_err(|error| error.to_string())?
         .error_for_status()
-        .map_err(|error| error.to_string())?
-        .bytes()
-        .await
         .map_err(|error| error.to_string())?;
+    let total_bytes = response.content_length();
+    let mut archive_bytes = Vec::new();
+    let mut downloaded_bytes = 0_u64;
+    on_progress(downloaded_bytes, total_bytes);
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        downloaded_bytes += chunk.len() as u64;
+        archive_bytes.extend_from_slice(&chunk);
+        on_progress(downloaded_bytes, total_bytes);
+    }
 
     let destination = core_directory(engine, channel, &release.version);
     fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
@@ -227,7 +263,7 @@ pub async fn install_release(
     extract_executable(
         engine,
         &release.asset_name,
-        archive_bytes.as_ref(),
+        &archive_bytes,
         &executable_path,
     )?;
     set_executable(&executable_path)?;
@@ -402,6 +438,26 @@ mod tests {
             find_asset(&sing_box_release, Engine::SingBox).unwrap()["name"],
             "sing-box-1.14.3-linux-amd64.tar.gz"
         );
+    }
+
+    #[test]
+    fn atom_titles_use_the_release_tag_in_the_download_url() {
+        // GitHub's feed names Xray releases `Xray-core v26.11.9`; only the tag
+        // from the entry link resolves to a real download.
+        let feed = r#"<feed xmlns="http://www.w3.org/2005/Atom">
+            <entry>
+                <title>Xray-core v26.11.9</title>
+                <link rel="alternate" type="text/html" href="https://github.com/XTLS/Xray-core/releases/tag/v26.11.9"/>
+                <id>tag:github.com,2008:Repository/123456/v26.11.9</id>
+                <updated>2026-11-09T07:17:13Z</updated>
+            </entry>
+        </feed>"#;
+        let releases = parse_atom_releases(feed, Engine::Xray, Channel::Main).unwrap();
+        assert_eq!(releases[0].version, "v26.11.9");
+        assert!(releases[0]
+            .download_url
+            .contains("/releases/download/v26.11.9/Xray-linux-"));
+        assert!(releases[0].download_url.ends_with(".zip"));
     }
 
     #[test]

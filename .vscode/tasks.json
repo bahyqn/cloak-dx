@@ -31,7 +31,7 @@
         },
         {
             "label": "dx build arch",
-            "command": "dx bundle --desktop --package-types deb && cd packaging/arch && makepkg -f",
+            "command": "dx bundle --desktop --package-types deb && pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD) && cp \"target/dx/cdx/bundle/linux/deb/cdx_${pkgver}_amd64.deb\" packaging/ && cd packaging/arch && makepkg -f -cC",
             "type": "shell",
             "args": [],
             "icon": {

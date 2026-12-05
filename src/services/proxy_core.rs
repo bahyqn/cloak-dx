@@ -170,6 +170,7 @@ impl Drop for TemporaryCore {
 /// previous process first, and stopping removes the generated config file.
 pub struct ProxyCoreService {
     running: Mutex<Option<RunningCore>>,
+    start_in_progress: AtomicBool,
     system_proxy: AtomicBool,
     system_proxy_applied: AtomicBool,
     /// Previous statistics sample, so the dashboard can show rates instead of
@@ -187,6 +188,7 @@ impl ProxyCoreService {
     pub fn new() -> Self {
         Self {
             running: Mutex::new(None),
+            start_in_progress: AtomicBool::new(false),
             // Starting a core should make the network work out of the box.
             system_proxy: AtomicBool::new(true),
             system_proxy_applied: AtomicBool::new(false),
@@ -420,6 +422,7 @@ impl ProxyCoreService {
         subscription: &Subscription,
         engine: &str,
     ) -> Result<ProxyCoreStatus, String> {
+        let _start_guard = CoreStartGuard::acquire(&self.start_in_progress)?;
         // The persisted selection is shared between engines, so it can name a
         // node this engine cannot dial. Start the first node the engine does
         // support, exactly like the Proxies page displays it.
@@ -1336,6 +1339,22 @@ fn wait_until_running(
     }
 }
 
+struct CoreStartGuard<'a>(&'a AtomicBool);
+
+impl<'a> CoreStartGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Result<Self, String> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self(flag))
+            .map_err(|_| "A core start is already in progress.".to_string())
+    }
+}
+
+impl Drop for CoreStartGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 fn spawn_core(
     engine: &str,
     executable: &Path,
@@ -1846,6 +1865,16 @@ pub(crate) fn runtime_directory() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_start_guard_rejects_overlap_and_releases_after_drop() {
+        let flag = AtomicBool::new(false);
+        let guard = CoreStartGuard::acquire(&flag).unwrap();
+
+        assert!(CoreStartGuard::acquire(&flag).is_err());
+        drop(guard);
+        assert!(CoreStartGuard::acquire(&flag).is_ok());
+    }
 
     #[test]
     fn a_prepared_core_reports_the_node_it_fell_back_to() {

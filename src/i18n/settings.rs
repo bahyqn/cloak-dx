@@ -18,6 +18,12 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "Download through the running core so a blocked subscription URL stays reachable. While the core is stopped, updates go out directly.",
         "通过正在运行的核心下载，以便在订阅地址被封锁时仍可访问。核心未运行时会直接下载。",
     ),
+    ("Primary check interval", "主节点检查间隔"),
+    (
+        "How often the primary node of the active failover group is checked. A failed check is confirmed right away, and if the node is down the best node in the same group replaces it automatically.",
+        "检查当前使用故障转移组主节点的频率。检测失败会立即复检，主节点不可用时会自动在同一组内切换到最优节点。",
+    ),
+    ("sec", "秒"),
     // Settings shell
     ("Settings", "设置"),
     (
@@ -73,6 +79,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Downloading", "正在下载"),
     ("Downloading...", "正在下载..."),
     ("Download and Install", "下载并安装"),
+    ("Download progress", "下载进度"),
     ("Select an available release version first.", "请先选择一个可用的发布版本。"),
     ("Loaded", "已加载"),
     ("available versions.", "个可用版本。"),

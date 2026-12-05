@@ -6,6 +6,10 @@ use crate::{
     i18n::{I18n, Language},
     services::{
         database::Database,
+        failover::{
+            primary_check_interval_seconds, set_primary_check_interval_seconds,
+            MAX_PRIMARY_CHECK_INTERVAL_SECONDS, MIN_PRIMARY_CHECK_INTERVAL_SECONDS,
+        },
         subscription_manager::{updates_via_proxy, UPDATE_VIA_PROXY_SETTING},
     },
     theme::Theme,
@@ -24,6 +28,27 @@ pub(super) fn PreferencesSettings() -> Element {
     let database = use_context::<Arc<Database>>();
     let mut update_via_proxy = use_signal(|| updates_via_proxy(&database));
     let save_database = Arc::clone(&database);
+    // How often the background monitor checks the active group's primary.
+    // Saved immediately like the other preferences.
+    let mut primary_interval = use_signal(|| primary_check_interval_seconds(&database));
+    let mut primary_interval_revision = use_signal(|| 0_u64);
+    let _ = primary_interval_revision();
+    let interval_database = Arc::clone(&database);
+    let on_primary_interval = move |event: FormEvent| {
+        let Ok(seconds) = event.value().trim().parse::<u64>() else {
+            // Re-render so the field shows the stored value again.
+            primary_interval_revision.with_mut(|revision| *revision += 1);
+            return;
+        };
+        let seconds = seconds.clamp(
+            MIN_PRIMARY_CHECK_INTERVAL_SECONDS,
+            MAX_PRIMARY_CHECK_INTERVAL_SECONDS,
+        );
+        if set_primary_check_interval_seconds(&interval_database, seconds).is_ok() {
+            primary_interval.set(seconds);
+        }
+        primary_interval_revision.with_mut(|revision| *revision += 1);
+    };
 
     rsx! {
         section { class: "card settings-card",
@@ -93,6 +118,29 @@ pub(super) fn PreferencesSettings() -> Element {
                         },
                     }
                     span { class: "slider" }
+                }
+            }
+
+            div { class: "setting-item",
+                div { class: "setting-info",
+                    label { "{i18n.t(\"Primary check interval\")}" }
+                    span {
+                        "{i18n.t(\"How often the primary node of the active failover group is checked. A failed check is confirmed right away, and if the node is down the best node in the same group replaces it automatically.\")}"
+                    }
+                }
+                label {
+                    class: "setting-number",
+                    title: i18n.t("Primary check interval"),
+                    input {
+                        class: "form-input",
+                        r#type: "number",
+                        min: "{MIN_PRIMARY_CHECK_INTERVAL_SECONDS}",
+                        max: "{MAX_PRIMARY_CHECK_INTERVAL_SECONDS}",
+                        value: "{primary_interval()}",
+                        "aria-label": i18n.t("Primary check interval"),
+                        onchange: on_primary_interval,
+                    }
+                    span { "{i18n.t(\"sec\")}" }
                 }
             }
         }

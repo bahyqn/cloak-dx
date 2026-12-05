@@ -50,15 +50,15 @@ $XDG_DATA_HOME/cloak-dx/runtime/system-proxy-backup.json
 
 ### 0.3 Page structure
 
-| Page        | Purpose                                                                                                             |
-| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| Page        | Purpose                                                                                                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Dashboard   | Start/stop core, subscription and node information, TUN/system-proxy/LAN toggles, connectivity tests, real-time traffic |
-| Proxy Nodes | Node cards, latency/exit/download testing, sorting, failure hiding, node selection                                  |
-| Failover    | Ordered primary/backup chain for the selected subscription, with an on/off switch                                    |
-| Subscribes  | Subscription management, automatic and manual refresh, node count, traffic information                              |
-| Network     | Exit, IPPure, Service Access, and DNS Leak checks for the currently running node                                    |
-| Logs        | App logs + tail of the core log                                                                                     |
-| Settings    | Preferences; engine-specific General and tabs; core management                                                      |
+| Proxy Nodes | Node cards, latency/exit/download testing, sorting, failure hiding, node selection                                      |
+| Failover    | Ordered primary/backup chain for the selected subscription, with an on/off switch                                       |
+| Subscribes  | Subscription management, automatic and manual refresh, node count, traffic information                                  |
+| Network     | Exit, IPPure, Service Access, and DNS Leak checks for the currently running node                                        |
+| Logs        | App logs + tail of the core log                                                                                         |
+| Settings    | Preferences; engine-specific General and tabs; core management                                                          |
 
 The Dashboard's left column stacks the connection card, network activity, and Proxy Modes; both grid columns stretch to the same height, and Proxy Modes takes the leftover height so its bottom edge lines up with the Connectivity Test card on the right. Proxy Modes has three switches: TUN, system proxy, and **Allow LAN connections**. The LAN switch stores the selected engine's `lan_enabled` and, while it is on, reveals the address other devices can use — SOCKS5 and HTTP `ip:port` chips for Xray, one MIXED chip for sing-box, using the ports the running core actually bound and the configured port while it is stopped. The address row puts the **LAN address** label on the left and the port chips on the right, keeping its layout while LAN is off (only visibility changes), so toggling it never shifts the dashboard; when the row is too narrow for both chips beside the label, they stack right-aligned under it. The dashboard applies changes through the same per-engine path as Settings, so the two views never diverge.
 
@@ -432,13 +432,13 @@ sing-box does not have an Xray-style balancer; it uses a **selector** outbound g
 The Failover page (`src/components/failover.rs`, `src/services/failover.rs`) provides automatic failover at the application level. A subscription can have several named groups, each holding a primary and a pool of backups.
 
 - Groups live in `failover_groups(id, subscription_id, name, active)` and their node lists in `failover_group_nodes(group_id, position, node_key)`. At most one group per subscription has `active = 1`. Creating a group leaves it inactive; the **Activate group** button is what enables it, and switching the edited group (the tab bar) never changes which group is active. Deleting the active group leaves no group active.
-- **The primary is always the node selected on the Proxies page.** The background task keeps the group containing that node active and reorders its chain so the node is at position 0; backups are the other nodes of that group. Activating a group switches the connection to that group's stored primary (its first node) instead of moving the in-use node into the group; the node used before the switch stays in its own group.
+- **The primary is always the node selected on the Proxies page.** The background task keeps the group containing that node active and reorders its chain so the node is at position 0; backups are the other nodes of that group. Activating a group switches the connection to that group's stored primary (its first node) instead of moving the in-use node into the group; the node used before the switch stays in its own group. In the chain editor every node except the first can move up and every node except the last can move down: moving a backup above position 0, or moving the primary down, makes the node now at position 0 the primary; when the edited group contains the in-use node, that new primary is saved as the selection and the running core switches to it (editing another group only changes its stored order).
 - **Rule 1:** when the selected node does not belong to any group, the background task turns the Auto Failover switch off and logs it.
-- **Rule 2:** every group tab has its own **Test group** button; it runs the configured checks for that group immediately without activating it. All test buttons are disabled while one run is in progress.
-- `run_failover_probes` (started once by `App`) re-tests every node of the active group in the background — **only while the Auto Failover switch is on**; with the switch off no automatic checks or decisions run, although the per-group Test buttons still work — one node at a time, using the Network page's Test suite. Each node gets one temporary core whose SOCKS inbound is reused for the latency probe (which also reports the Google exit, `proxy_test::probe_latency`), the Google ping (`service_access::test_google_ping`), IPPure (`network_test::test_ippure`) and the DNS leak check (`network_test::test_dns_leak`). The checks are controlled by a multi-select menu left of the interval (Latency, Google exit, Google connectivity, IPPure, DNS leak), stored in `app_settings.failover_test_selection` as `all` or a comma-separated key list (empty means none). Every selected check runs concurrently through the node's temporary core. The interval is configured in the groups card (“Test every … min”), stored in `app_settings.failover_test_interval_minutes` (default 5, clamped 1–1440). A cycle also runs immediately when the active group, its chain, or the selection changes.
+- **Rule 2:** every group tab has its own **Test group** button; it runs the Dashboard's Test All / Network page's Test flow on every node of the group without activating it. Latency + Google exit go through the Proxies pipeline (`start_test_run`), and Google exit, IPPure, DNS leak and Service Access call the same `check_*` functions the Network page uses (`src/components/network.rs`). Results land in the shared per-node store. All test buttons are disabled while one run is in progress.
+- `run_failover_probes` (started once by `App`) re-tests every node of the active group in the background — **only while the Auto Failover switch is on**; with the switch off no automatic checks or decisions run, although the per-group Test buttons still work — one node at a time, using the Network page's Test suite. Each node gets one temporary core whose SOCKS inbound is reused for the latency probe (which also reports the Google exit, `proxy_test::probe_latency`), the Google ping (`service_access::test_google_ping`), IPPure (`network_test::test_ippure`) and the DNS leak check (`network_test::test_dns_leak`). The background checks are controlled by a multi-select menu left of the interval (Latency, Google exit, Google connectivity, IPPure, DNS leak), stored in `app_settings.failover_test_selection` as `all` or a comma-separated key list (empty means none); the manual **Test group** button always runs the full suite. Every selected background check runs concurrently through the node's temporary core. The interval is configured in the groups card (“Test every … min”), stored in `app_settings.failover_test_interval_minutes` (default 5, clamped 1–1440). A cycle also runs immediately when the active group, its chain, or the selection changes.
 - **Rules 4 and 5 — replacement:** a node is *healthy* when latency, Google exit, Google ping, IPPure location, human/bot ratio and the DNS verdict (`Protected`) are all present. A healthy primary is never replaced. When the primary is unhealthy, the best backup whose checks are all healthy replaces it (latency and Google exit problems make a backup ineligible); “best” means lowest latency, then lowest Google ping, then highest human ratio. The switch uses `switch_to_node`, which persists the new node, so the Proxies page and the next start follow it. Decisions run only when the check selection is `all`; a partial selection is diagnostic and never moves the connection.
-- A fast probe through the running core (`proxy_test::probe_switched_node`) still catches a dead primary between cycles: two failures force a fresh full check before the replacement decision.
-- Results live in the in-memory `FailoverProbeUi` map and appear as compact badges to the right of each node's name: latency in ms (or `Failed`), the Google exit country flag, the Google ping (`G … ms`), IPPure's location flag plus its human/bot ratio (`92% / 8%`), and the DNS verdict (`DNS OK` / `DNS ?` / `DNS LEAK`). Nothing is persisted.
+- A fast probe through the running core (`proxy_test::probe_switched_node`) still catches a dead primary between cycles: two failures force a fresh full check before the replacement decision. The probe cadence is the **Primary check interval** in Settings → General (`app_settings.failover_primary_check_interval_seconds`, default 5 s, clamped 5–600 s); the loop wakes at that cadence (capped at 30 s so group/chain edits are noticed quickly). A failed probe is **retried after a 2 s confirmation delay** instead of waiting for the next interval, so a sudden outage is detected within seconds while one transient error still cannot trigger a switch. When the probe confirms the running connection is dead, the decision overrides Rule 4 and, if no backup passes every check, falls back to the best backup that at least answered the latency probe, so the connection moves off the dead node.
+- Results live in the shared in-memory per-node store (`SharedTestResults`) and appear as compact badges to the right of each node's name: latency in ms (or `Failed`), the Google exit country flag, the Google ping (`G … ms`), IPPure's location flag plus its human/bot ratio (`92% / 8%`), and the DNS verdict (`DNS OK` / `DNS ?` / `DNS LEAK`). Nothing is persisted except the latency/exit rows the Proxies pipeline already writes.
 - When the primary is the node in use, its check results are written into the same app-wide per-node result store the Network page and the Dashboard use (Google exit, Google ping, IPPure, DNS leak, and latency/packet loss for the Proxies grid), so the automatic measurements appear everywhere without clicking Test. Service Access checks are not part of the failover probe.
 - The **Auto Failover** switch has a help button that opens a dialog listing the rules above.
 - The sidebar's Failover nav item is tinted green (icon/text, border and background) while Auto Failover is on and amber while it is off; the normal nav colour is not used for this item, so the switch state is visible from any page.
@@ -867,14 +867,14 @@ This prevents a failed TUN attempt from leaving the user in a state where the se
 
 In the TUN config:
 
-- If FakeDNS is enabled and `/run/systemd/resolve/stub-resolv.conf` exists, it sets:
+- If FakeDNS is enabled and the active `/etc/resolv.conf` lists `127.0.0.53` as a nameserver, it sets:
 
   ```json
   "autoSystemDnsToGateway": true
   ```
 
-- This prevents the system resolver from staying on the loopback address and bypassing TUN to query directly.
-- If the system is not running systemd-resolved, this option is not requested to avoid breaking the entire TUN startup.
+- This limits takeover to systems actually using systemd-resolved's stub; a stale stub file alone is not sufficient.
+- If the active resolver points elsewhere (for example, a router at `10.0.0.2`), this option is not requested to avoid a DNS takeover loop.
 - This option is not requested on non-Linux platforms.
 
 The `autoSystemDnsToGateway` field is Xray-only. In the sing-box config, DNS takeover is expressed differently: the TUN stack receives DNS queries because of the TUN route itself, and a `{"port": [53], "action": "hijack-dns"}` route rule sends them to the sing-box DNS servers configured in the DNS tab.
@@ -885,7 +885,7 @@ The `autoSystemDnsToGateway` field is Xray-only. In the sing-box config, DNS tak
 
 Settings are scoped to the selected core. With no core selected, only **General** (preferences) and **Core Management** are shown; choosing a core adds that engine's tabs. Xray-specific sections live in `settings/xray_settings.rs` and sing-box sections in `settings/sing_box_settings.rs`, so adding options to one engine cannot change the other engine's tabs or rendering. Switching the selected core resets the active tab to General when the current tab belongs to the other engine, and the hint under the page title names the engine whose settings are being edited (or asks the user to select a core). Sections 6.1–6.8 describe Xray; 6.9 describes the sing-box settings surface.
 
-The top of the General tab is the **Preferences** card (`settings/preferences.rs`): Theme and Language are single-choice values rendered as compact selects, followed by the subscription update route toggle. This replaced the earlier full-width theme and language option lists, so the page opens with three compact rows instead of several screens of pickers. The card is followed by the selected engine's General panel; the other tabs keep their own engine-specific cards. The page title and tab bar stay fixed while the active tab's content scrolls, so switching tabs never moves the navigation.
+The top of the General tab is the **Preferences** card (`settings/preferences.rs`): Theme and Language are single-choice values rendered as compact selects, followed by the subscription update route toggle and the **Primary check interval** numeric field (seconds) that controls how often the active failover group's primary is probed. This replaced the earlier full-width theme and language option lists, so the page opens with four compact rows instead of several screens of pickers. The card is followed by the selected engine's General panel; the other tabs keep their own engine-specific cards. The page title and tab bar stay fixed while the active tab's content scrolls, so switching tabs never moves the navigation.
 
 ### 6.1 Save and apply flow
 
@@ -1281,21 +1281,21 @@ sing-box options live in `src/services/sing_box_settings.rs` and are stored unde
 
 How the tabs map to the generated config:
 
-| Tab      | Generated config                                                                                                              |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| General  | `log`, the loopback `mixed` inbound, the LAN `mixed` inbound with optional auth; IPv6 affects DNS strategy and AAAA handling   |
+| Tab      | Generated config                                                                                                                                                                                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| General  | `log`, the loopback `mixed` inbound, the LAN `mixed` inbound with optional auth; IPv6 affects DNS strategy and AAAA handling                                                                                                                                                                                 |
 | Routing  | `route.rules` + the final outbound: `rules` / `global` / `direct`, CN and ad rule-sets, reject actions for ads and QUIC, custom rules, and the `selector` node group. `route.default_domain_resolver` always points at the local resolver so outbound server names resolve without looping through the proxy |
-| DNS      | `dns.servers`, `dns.final`, `dns.strategy`, the `fakeip` server and its ranges, plus a `local` bootstrap server when the local resolver is a hostname |
-| TUN      | a `tun` inbound with `address`, `mtu`, `stack`, `auto_route`, `strict_route`, `auto_redirect`                                  |
-| Advanced | inbound sniffing and the `sniff` / `override` route actions, outbound `multiplex` and `tcp_fast_open`, `experimental.cache_file` |
+| DNS      | `dns.servers`, `dns.final`, `dns.strategy`, the `fakeip` server and its ranges, plus a `local` bootstrap server when the local resolver is a hostname                                                                                                                                                        |
+| TUN      | a `tun` inbound with `address`, `mtu`, `stack`, `auto_route`, `strict_route`, `auto_redirect`                                                                                                                                                                                                                |
+| Advanced | inbound sniffing and the `sniff` / `override` route actions, outbound `multiplex` and `tcp_fast_open`, `experimental.cache_file`                                                                                                                                                                             |
 
-| Tab       | Options                                                                                                                                         |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| General   | Log level, log timestamps, IPv6, mixed (SOCKS+HTTP) port, LAN access, LAN port, LAN address readout, LAN username/password                       |
-| Routing   | Routing mode (`rules` / `global` / `direct`), bypass mainland China, bypass LAN/private, block ads, block QUIC, custom rules                |
-| DNS       | DNS strategy, local resolver, remote resolver, FakeDNS with IPv4/IPv6 pools                                                                     |
-| TUN       | Enable TUN, interface name, MTU, IPv4 address, stack, auto route, strict route, auto redirect                                                    |
-| Advanced  | Sniffing and destination override, multiplex protocol / max connections / padding, TCP Fast Open, cache file                                    |
+| Tab      | Options                                                                                                                      |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| General  | Log level, log timestamps, IPv6, mixed (SOCKS+HTTP) port, LAN access, LAN port, LAN address readout, LAN username/password   |
+| Routing  | Routing mode (`rules` / `global` / `direct`), bypass mainland China, bypass LAN/private, block ads, block QUIC, custom rules |
+| DNS      | DNS strategy, local resolver, remote resolver, FakeDNS with IPv4/IPv6 pools                                                  |
+| TUN      | Enable TUN, interface name, MTU, IPv4 address, stack, auto route, strict route, auto redirect                                |
+| Advanced | Sniffing and destination override, multiplex protocol / max connections / padding, TCP Fast Open, cache file                 |
 
 Defaults: `info` logs with timestamps; IPv6 on; mixed port `2080`; LAN off at `2090`; routing mode `rules`; bypass China and private networks on; ads and QUIC off; no custom rules; DNS strategy `prefer_ipv4` with empty resolvers; FakeDNS off (`198.18.0.0/15`, `fc00::/18`); TUN off (`cloak0`, MTU `1500`, `172.19.0.1/30`, stack `mixed`, auto route on, strict route and auto redirect off); sniffing on with override; mux off (`h2mux`, 4 connections, padding off); TCP Fast Open and cache file off.
 
@@ -1335,25 +1335,25 @@ Settings → General → **Preferences** holds one switch, **Update through the 
 
 ## 7. Save, restart, and effective matrix
 
-| Setting category                                 | Save to DB | Requires core restart to take effect | Notes                                                        |
-| ------------------------------------------------ | ---------- | ------------------------------------ | ------------------------------------------------------------ |
-| Log level                                        | Yes        | Yes                                  | Both engines read config only at startup                     |
-| Mux / XUDP / UDP443                              | Yes        | Yes                                  | Xray: mux / XUDP / UDP443; sing-box: multiplex / TFO         |
-| Test concurrency                                 | Yes        | **No**                               | Xray only; not part of the Xray config                       |
+| Setting category                                 | Save to DB | Requires core restart to take effect | Notes                                                                                                                   |
+| ------------------------------------------------ | ---------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| Log level                                        | Yes        | Yes                                  | Both engines read config only at startup                                                                                |
+| Mux / XUDP / UDP443                              | Yes        | Yes                                  | Xray: mux / XUDP / UDP443; sing-box: multiplex / TFO                                                                    |
+| Test concurrency                                 | Yes        | **No**                               | Xray only; not part of the Xray config                                                                                  |
 | Local SOCKS/HTTP ports                           | Yes        | Yes                                  | Xray uses a SOCKS+HTTP pair; sing-box uses one mixed port. Preferred on next startup; a free port is chosen if occupied |
-| LAN on/off / credentials                         | Yes        | Yes                                  |                                                              |
-| Routing / bypass / ads / QUIC                    | Yes        | Yes                                  |                                                              |
-| Domain strategy                                  | Yes        | Yes                                  |                                                              |
-| Local / remote DNS                               | Yes        | Yes                                  |                                                              |
-| FakeDNS                                          | Yes        | Yes                                  | Only effective when TUN is enabled                           |
-| IPv6                                             | Yes        | Yes                                  |                                                              |
-| TUN on/off and parameters                        | Yes        | Yes                                  | Auto-rollback on failure                                     |
-| Sniffing                                         | Yes        | Yes                                  |                                                              |
-| Fragment                                         | Yes        | Yes                                  |                                                              |
-| TUN permission                                   | No         | No                                   | Directly modifies binary capabilities                        |
-| System proxy toggle                              | No         | No                                   | Updates GNOME settings immediately                           |
-| Theme / language / Service Access / Hide Timeout | Yes        | No                                   | UI preferences                                               |
-| Subscription update via proxy                    | Yes        | No                                   | Only changes the download route; auto refresh never restarts the core |
+| LAN on/off / credentials                         | Yes        | Yes                                  |                                                                                                                         |
+| Routing / bypass / ads / QUIC                    | Yes        | Yes                                  |                                                                                                                         |
+| Domain strategy                                  | Yes        | Yes                                  |                                                                                                                         |
+| Local / remote DNS                               | Yes        | Yes                                  |                                                                                                                         |
+| FakeDNS                                          | Yes        | Yes                                  | Only effective when TUN is enabled                                                                                      |
+| IPv6                                             | Yes        | Yes                                  |                                                                                                                         |
+| TUN on/off and parameters                        | Yes        | Yes                                  | Auto-rollback on failure                                                                                                |
+| Sniffing                                         | Yes        | Yes                                  |                                                                                                                         |
+| Fragment                                         | Yes        | Yes                                  |                                                                                                                         |
+| TUN permission                                   | No         | No                                   | Directly modifies binary capabilities                                                                                   |
+| System proxy toggle                              | No         | No                                   | Updates GNOME settings immediately                                                                                      |
+| Theme / language / Service Access / Hide Timeout | Yes        | No                                   | UI preferences                                                                                                          |
+| Subscription update via proxy                    | Yes        | No                                   | Only changes the download route; auto refresh never restarts the core                                                   |
 
 When the core is not running: all settings are saved only; no core startup occurs.
 
@@ -1381,24 +1381,24 @@ sing-box follows the same rule with one difference: there is no test-concurrency
 
 ## 9. Key code index
 
-| Feature                                                               | File                                                         |
-| --------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Core lifecycle, engine selection, startup/stop/switching, TUN permission, traffic stats | `src/services/proxy_core.rs`                                 |
-| Xray config generation, routing, DNS, FakeDNS, TUN, balancer          | `src/services/xray_config.rs`                                |
-| Settings structure, validation, persistence, restart detection        | `src/services/xray_settings.rs`                              |
-| sing-box config generation, selector group, routing, DNS, TUN, `.srs` rules | `src/services/sing_box_config.rs`                     |
-| sing-box settings structure, validation, persistence                  | `src/services/sing_box_settings.rs`                          |
-| Subscription parsing, node key, base64, country flags                 | `src/services/subscription_manager.rs`                       |
-| Automatic subscription refresh, due check, failure backoff            | `src/services/subscription_updater.rs`                       |
-| Core download, version list, geo data                                 | `src/services/core_manager.rs`, `src/services/geo_assets.rs` |
-| GNOME system proxy                                                    | `src/services/system_proxy.rs`                               |
-| Latency / speed / Google exit                                         | `src/services/proxy_test.rs`                                 |
-| DNS Leak, IPPure                                                      | `src/services/network_test.rs`                               |
-| Service Access                                                        | `src/services/service_access.rs`                             |
-| Database schema, node test results, per-engine node selection       | `src/services/database.rs`                                   |
-| Network page                                                          | `src/components/network.rs`                                  |
-| Proxy Nodes page, test scheduling                                     | `src/components/proxies.rs`                                  |
-| Settings UI, preferences card                                         | `src/components/settings/xray_settings.rs`, `src/components/settings/preferences.rs` |
-| sing-box settings UI                                                  | `src/components/settings/sing_box_settings.rs`               |
-| Dashboard connection cards / mode toggles / connectivity tests        | `src/components/dashboard/`                                  |
-| App-level state and result ownership                                  | `src/app.rs`                                                 |
+| Feature                                                                                 | File                                                                                 |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Core lifecycle, engine selection, startup/stop/switching, TUN permission, traffic stats | `src/services/proxy_core.rs`                                                         |
+| Xray config generation, routing, DNS, FakeDNS, TUN, balancer                            | `src/services/xray_config.rs`                                                        |
+| Settings structure, validation, persistence, restart detection                          | `src/services/xray_settings.rs`                                                      |
+| sing-box config generation, selector group, routing, DNS, TUN, `.srs` rules             | `src/services/sing_box_config.rs`                                                    |
+| sing-box settings structure, validation, persistence                                    | `src/services/sing_box_settings.rs`                                                  |
+| Subscription parsing, node key, base64, country flags                                   | `src/services/subscription_manager.rs`                                               |
+| Automatic subscription refresh, due check, failure backoff                              | `src/services/subscription_updater.rs`                                               |
+| Core download, version list, geo data                                                   | `src/services/core_manager.rs`, `src/services/geo_assets.rs`                         |
+| GNOME system proxy                                                                      | `src/services/system_proxy.rs`                                                       |
+| Latency / speed / Google exit                                                           | `src/services/proxy_test.rs`                                                         |
+| DNS Leak, IPPure                                                                        | `src/services/network_test.rs`                                                       |
+| Service Access                                                                          | `src/services/service_access.rs`                                                     |
+| Database schema, node test results, per-engine node selection                           | `src/services/database.rs`                                                           |
+| Network page                                                                            | `src/components/network.rs`                                                          |
+| Proxy Nodes page, test scheduling                                                       | `src/components/proxies.rs`                                                          |
+| Settings UI, preferences card                                                           | `src/components/settings/xray_settings.rs`, `src/components/settings/preferences.rs` |
+| sing-box settings UI                                                                    | `src/components/settings/sing_box_settings.rs`                                       |
+| Dashboard connection cards / mode toggles / connectivity tests                          | `src/components/dashboard/`                                                          |
+| App-level state and result ownership                                                    | `src/app.rs`                                                                         |

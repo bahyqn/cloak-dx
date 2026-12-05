@@ -27,6 +27,7 @@ pub(super) fn ConnectionCard(
     let app_log = use_context::<AppLog>();
     let mut core_status = use_signal(|| proxy_core.status());
     let mut core_error = use_signal(String::new);
+    let mut core_busy = use_signal(|| false);
     // While the core is stopped, its status does not carry an engine. The
     // selected install still names the core a failed start was attempted with.
     let selected_engine = database
@@ -50,6 +51,10 @@ pub(super) fn ConnectionCard(
     let database_for_toggle = Arc::clone(&database);
     let proxy_core_for_toggle = Arc::clone(&proxy_core);
     let on_toggle = move |_| {
+        if core_busy() {
+            return;
+        }
+        core_busy.set(true);
         core_error.set(String::new());
         let current = core_status();
         if current.running {
@@ -99,6 +104,7 @@ pub(super) fn ConnectionCard(
                 }
             }
         }
+        core_busy.set(false);
     };
     let running = core_status().running;
     let uptime = format_uptime(core_status().uptime_seconds);
@@ -178,7 +184,11 @@ pub(super) fn ConnectionCard(
                             class: "meta-item node-protocol",
                             title: "{protocol_label}",
                             i { class: "fa-solid fa-code" }
-                            span { class: "protocol-chip", id: "dashboard-node-protocol", "{protocol_label}" }
+                            span {
+                                class: "protocol-chip",
+                                id: "dashboard-node-protocol",
+                                "{protocol_label}"
+                            }
                         }
                         span { class: "meta-item",
                             i { class: "fa-regular fa-clock" }
@@ -195,11 +205,15 @@ pub(super) fn ConnectionCard(
                         //     i { class: "fa-solid fa-rotate" }
                         //     span { id: "sub-reset", "{format_dashboard_date(reset_at)}" }
                         // }
-                        span { class: "sub-item", title: i18n.t("Subscription Expiry"),
+                        span {
+                            class: "sub-item",
+                            title: i18n.t("Subscription Expiry"),
                             i { class: "fa-regular fa-calendar-check" }
                             span { id: "sub-expiry", "{format_dashboard_date(expire_at)}" }
                         }
-                        span { class: "sub-item", title: i18n.t("Used / Total Traffic"),
+                        span {
+                            class: "sub-item",
+                            title: i18n.t("Used / Total Traffic"),
                             i { class: "fa-solid fa-chart-pie" }
                             span { id: "sub-data", "{used_traffic}" }
                         }
@@ -211,8 +225,13 @@ pub(super) fn ConnectionCard(
                 button {
                     id: "toggle-btn",
                     class: if running { "btn-toggle stop" } else { "btn-toggle start" },
+                    disabled: core_busy(),
                     onclick: on_toggle,
-                    if running { "{i18n.t(\"Stop\")}" } else { "{i18n.t(\"Start\")}" }
+                    if running {
+                        "{i18n.t(\"Stop\")}"
+                    } else {
+                        "{i18n.t(\"Start\")}"
+                    }
                 }
             }
         }

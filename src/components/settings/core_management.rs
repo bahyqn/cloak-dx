@@ -35,6 +35,7 @@ pub(super) fn CoreManagement() -> Element {
     let mut release_busy = use_signal(|| false);
     let mut status = use_signal(String::new);
     let mut busy = use_signal(|| false);
+    let mut download_progress = use_signal(|| None::<(u64, Option<u64>)>);
     let mut geo_busy = use_signal(|| Option::<Engine>::None);
     let mut geo_status = use_signal(String::new);
     let installed = database.core_installs().unwrap_or_default();
@@ -75,10 +76,20 @@ pub(super) fn CoreManagement() -> Element {
             Channel::Main
         };
         busy.set(true);
+        download_progress.set(Some((0, None)));
         status.set(format!("{} {}...", i18n.t("Downloading"), release.version));
         let database = Arc::clone(&download_database);
+        let mut download_progress = download_progress;
         spawn(async move {
-            match install_release(&database, selected_engine, selected_channel, &release).await {
+            match install_release(
+                &database,
+                selected_engine,
+                selected_channel,
+                &release,
+                move |received, total| download_progress.set(Some((received, total))),
+            )
+            .await
+            {
                 Ok(install) => {
                     status.set(format!(
                         "{} {} {} ({})",
@@ -91,6 +102,7 @@ pub(super) fn CoreManagement() -> Element {
                 }
                 Err(error) => status.set(format!("Download failed: {error}")),
             }
+            download_progress.set(None);
             busy.set(false);
         });
     };
@@ -167,6 +179,13 @@ pub(super) fn CoreManagement() -> Element {
     let use_core_hint = i18n.t(
         "\"Use this core\" switches the active engine; the next started subscription runs on it. Deleting an installation removes its binary from disk but keeps your subscriptions and settings.",
     );
+    let current_download_progress = download_progress();
+    let download_progress_display = current_download_progress.and_then(|(received, total)| {
+        total.filter(|total| *total > 0).map(|total| {
+            let percent = received.saturating_mul(100).saturating_div(total).min(100);
+            (received, total, percent)
+        })
+    });
 
     rsx! {
         section { class: "card settings-card core-management-card",
@@ -295,6 +314,28 @@ pub(super) fn CoreManagement() -> Element {
                     "{i18n.t(\"Download and Install\")}"
                 }
             }
+            if busy() {
+                if let Some((received, _total)) = current_download_progress {
+                    div { class: "core-download-progress",
+                        if let Some((received, total, percent)) = download_progress_display {
+                            progress {
+                                class: "core-download-progress-bar",
+                                max: "100",
+                                value: "{percent}",
+                                "aria-label": i18n.t("Download progress"),
+                            }
+                            span { "{percent}% · {format_bytes(received)} / {format_bytes(total)}" }
+                        } else {
+                            progress {
+                                class: "core-download-progress-bar",
+                                max: "100",
+                                "aria-label": i18n.t("Download progress"),
+                            }
+                            span { "{format_bytes(received)}" }
+                        }
+                    }
+                }
+            }
             if !status().is_empty() {
                 p { class: "core-status-message", role: "status", "{status}" }
             }
@@ -379,10 +420,18 @@ fn GeoAssetRow(
                     onclick: move |_| on_update.call(engine),
                     if busy {
                         i { class: "fa-solid fa-spinner fa-spin" }
-                        if installed { "{i18n.t(\"Updating...\")}" } else { "{i18n.t(\"Downloading...\")}" }
+                        if installed {
+                            "{i18n.t(\"Updating...\")}"
+                        } else {
+                            "{i18n.t(\"Downloading...\")}"
+                        }
                     } else {
                         i { class: "fa-solid fa-rotate" }
-                        if installed { "{i18n.t(\"Update\")}" } else { "{i18n.t(\"Download\")}" }
+                        if installed {
+                            "{i18n.t(\"Update\")}"
+                        } else {
+                            "{i18n.t(\"Download\")}"
+                        }
                     }
                 }
             }
@@ -446,12 +495,9 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                     button {
                         class: "btn-secondary small",
                         onclick: move |_| {
-                            match proxy_core_for_click.select_core(
-                                &database_for_click,
-                                &engine,
-                                &channel,
-                                &version,
-                            ) {
+                            match proxy_core_for_click
+                                .select_core(&database_for_click, &engine, &channel, &version)
+                            {
                                 Ok(()) => {
                                     delete_error.set(String::new());
                                     data_revision.with_mut(|revision| *revision += 1);
@@ -471,35 +517,36 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                                             .selected_subscription()
                                             .ok()
                                             .flatten()
-                                        else {
+                                            else {
                                             return;
                                         };
-                                        if engine_understands(
-                                            &refresh_engine,
-                                            &subscription.raw_config,
-                                        ) {
+                                        if engine_understands(&refresh_engine, &subscription.raw_config) {
                                             return;
                                         }
                                         let socks_port =
                                             refresh_core.status().socks_port;
                                         match refresh_subscription(
-                                            &refresh_database,
-                                            &subscription,
-                                            socks_port,
-                                            &refresh_engine,
-                                        )
-                                        .await
+                                                &refresh_database,
+                                                &subscription,
+                                                socks_port,
+                                                &refresh_engine,
+                                            )
+                                            .await
                                         {
                                             Ok(()) => refresh_revision
                                                 .with_mut(|revision| *revision += 1),
-                                            Err(message) => app_log.record(
-                                                LogLevel::Error,
-                                                "Subscriptions",
-                                                format!(
-                                                    "Could not fetch a {} payload for {}: {message}",
-                                                    refresh_engine, subscription.name
-                                                ),
-                                            ),
+                                            Err(message) => {
+                                                app_log
+                                                    .record(
+                                                        LogLevel::Error,
+                                                        "Subscriptions",
+                                                        format!(
+                                                            "Could not fetch a {} payload for {}: {message}",
+                                                            refresh_engine,
+                                                            subscription.name,
+                                                        ),
+                                                    )
+                                            }
                                         }
                                     });
                                 }

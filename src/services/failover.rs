@@ -44,13 +44,20 @@ use super::{
     test_results::{NetworkCheck, SharedTestResults},
 };
 
-/// How often the loop looks for a reason to run (new active group, edited
-/// chain, elapsed interval). The running primary is also probed this often.
+/// Base tick for the loop (new active group, edited chain, elapsed test
+/// interval). The primary itself is probed on the configurable
+/// [`PRIMARY_CHECK_INTERVAL_SETTING`] cadence, which also caps this tick.
 const NODE_TEST_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Consecutive failed connectivity probes before a fresh check and failover
 /// decision are forced.
 pub const FAILURE_THRESHOLD: u32 = 2;
+
+/// After a failed primary probe, confirm once more after this short delay
+/// instead of waiting a whole monitoring interval. A dead node is then
+/// replaced within seconds of the first failure, while the second probe still
+/// filters out a single transient error.
+const PRIMARY_CONFIRM_DELAY: Duration = Duration::from_secs(2);
 
 /// Delay before the first node test so startup is not competing with it.
 const NODE_TEST_START_DELAY: Duration = Duration::from_secs(20);
@@ -104,6 +111,40 @@ pub fn set_test_interval_minutes(database: &Database, minutes: u64) -> Result<()
     let minutes = minutes.clamp(1, MAX_TEST_INTERVAL_MINUTES);
     database
         .set_setting(TEST_INTERVAL_SETTING, &minutes.to_string())
+        .map_err(|error| error.to_string())
+}
+
+/// `app_settings` key storing how often the active group's primary is probed
+/// for availability, in seconds.
+pub const PRIMARY_CHECK_INTERVAL_SETTING: &str = "failover_primary_check_interval_seconds";
+
+pub const DEFAULT_PRIMARY_CHECK_INTERVAL_SECONDS: u64 = 5;
+pub const MIN_PRIMARY_CHECK_INTERVAL_SECONDS: u64 = 5;
+pub const MAX_PRIMARY_CHECK_INTERVAL_SECONDS: u64 = 600;
+
+/// Reads the primary availability-check interval, falling back to the default
+/// when the stored value is missing or out of range.
+pub fn primary_check_interval_seconds(database: &Database) -> u64 {
+    database
+        .get_setting(PRIMARY_CHECK_INTERVAL_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| {
+            (MIN_PRIMARY_CHECK_INTERVAL_SECONDS..=MAX_PRIMARY_CHECK_INTERVAL_SECONDS)
+                .contains(seconds)
+        })
+        .unwrap_or(DEFAULT_PRIMARY_CHECK_INTERVAL_SECONDS)
+}
+
+/// Saves the primary availability-check interval, clamped to a usable range.
+pub fn set_primary_check_interval_seconds(database: &Database, seconds: u64) -> Result<(), String> {
+    let seconds = seconds.clamp(
+        MIN_PRIMARY_CHECK_INTERVAL_SECONDS,
+        MAX_PRIMARY_CHECK_INTERVAL_SECONDS,
+    );
+    database
+        .set_setting(PRIMARY_CHECK_INTERVAL_SETTING, &seconds.to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -280,6 +321,7 @@ pub async fn run_failover_probes(
     tokio::time::sleep(NODE_TEST_START_DELAY).await;
     let mut signature: Option<(i64, i64, Vec<String>, TestSelection)> = None;
     let mut last_run: Option<Instant> = None;
+    let mut last_primary_check: Option<Instant> = None;
     let mut failures = 0_u32;
 
     loop {
@@ -290,6 +332,7 @@ pub async fn run_failover_probes(
             // turning the switch back on starts a fresh cycle immediately.
             signature = None;
             last_run = None;
+            last_primary_check = None;
             failures = 0;
             tokio::time::sleep(NODE_TEST_CHECK_INTERVAL).await;
             continue;
@@ -309,27 +352,56 @@ pub async fn run_failover_probes(
                     // Failover needs every measurement; a partial selection is
                     // diagnostic only and never moves the connection.
                     if selection == TestSelection::ALL {
-                        evaluate_failover(&database, &proxy_core, logs, data_revision, &results)
-                            .await;
+                        evaluate_failover(
+                            &database,
+                            &proxy_core,
+                            logs,
+                            data_revision,
+                            &results,
+                            false,
+                        )
+                        .await;
                     }
                 }
-                failures = connectivity_check(
-                    &database,
-                    &proxy_core,
-                    logs,
-                    &mut data_revision,
-                    shared,
-                    failures,
-                )
-                .await;
+                // The primary's availability is monitored on its own interval;
+                // when it stops answering, the checker runs a fresh full test
+                // and moves to the best node of the same active group. A
+                // failure is confirmed after a short delay instead of waiting
+                // for the next interval, so a sudden outage is handled fast.
+                let primary_interval =
+                    Duration::from_secs(primary_check_interval_seconds(&database));
+                if failures > 0
+                    || last_primary_check.is_none_or(|last| last.elapsed() >= primary_interval)
+                {
+                    last_primary_check = Some(Instant::now());
+                    failures = connectivity_check(
+                        &database,
+                        &proxy_core,
+                        logs,
+                        &mut data_revision,
+                        shared,
+                        failures,
+                    )
+                    .await;
+                }
             }
             None => {
                 signature = None;
                 last_run = None;
+                last_primary_check = None;
                 failures = 0;
             }
         }
-        tokio::time::sleep(NODE_TEST_CHECK_INTERVAL).await;
+        // A failed probe is retried after the short confirmation delay; the
+        // normal cadence is the configured interval (capped at the base tick
+        // so a new group or an edited chain is still noticed soon).
+        let tick = if failures > 0 {
+            PRIMARY_CONFIRM_DELAY
+        } else {
+            Duration::from_secs(primary_check_interval_seconds(&database))
+                .min(NODE_TEST_CHECK_INTERVAL)
+        };
+        tokio::time::sleep(tick).await;
     }
 }
 
@@ -436,24 +508,32 @@ async fn connectivity_check(
             if let Some(target) = probe_target(database, proxy_core) {
                 let results =
                     test_nodes(proxy_core, database, target, TestSelection::ALL, shared).await;
-                evaluate_failover(database, proxy_core, logs, *data_revision, &results).await;
+                // The running connection is confirmed dead, so move off the
+                // primary even if the fresh measurements look healthy.
+                evaluate_failover(database, proxy_core, logs, *data_revision, &results, true).await;
             }
             0
         }
     }
 }
 
-/// Replaces an unhealthy primary when a strictly good backup exists.
+/// Replaces an unhealthy primary with the best node of the same active group.
 ///
 /// Rule 4: a primary whose checks are all normal is never replaced.
 /// Rule 5: only backups whose checks are all normal (which includes latency
 /// and Google exit) are eligible, and the best one is used.
+///
+/// `primary_unreachable` is set when the fast probe through the running core
+/// confirmed the connection is dead. It overrides Rule 4 and, when no backup
+/// passes every check, falls back to the best backup that at least answered
+/// the latency probe, so the connection still moves off the dead node.
 async fn evaluate_failover(
     database: &Arc<Database>,
     proxy_core: &Arc<ProxyCoreService>,
     logs: AppLog,
     mut data_revision: Signal<u64>,
     results: &HashMap<String, NodeProbe>,
+    primary_unreachable: bool,
 ) {
     let Some(subscription) = database.selected_subscription().ok().flatten() else {
         return;
@@ -478,28 +558,40 @@ async fn evaluate_failover(
         None => return,
     };
 
-    let Some(primary) = results.get(&primary_key) else {
-        return;
-    };
-    if metrics_normal(primary) {
-        return;
+    if !primary_unreachable {
+        let Some(primary) = results.get(&primary_key) else {
+            return;
+        };
+        if metrics_normal(primary) {
+            return;
+        }
     }
 
     let mut best: Option<(String, NodeProbe)> = None;
+    let mut fallback: Option<(String, NodeProbe)> = None;
     for key in group.nodes.iter().filter(|key| key != &&primary_key) {
-        if let Some(probe) = results.get(key) {
-            if !metrics_normal(probe) {
-                continue;
-            }
+        let Some(probe) = results.get(key) else {
+            continue;
+        };
+        if metrics_normal(probe) {
             if best
                 .as_ref()
                 .is_none_or(|(_, current)| is_better(probe, current))
             {
                 best = Some((key.clone(), probe.clone()));
             }
+        } else if primary_unreachable && probe.latency_ms.is_some() {
+            // The primary is confirmed dead; a node that at least answered its
+            // latency probe is better than staying on a dead connection.
+            if fallback
+                .as_ref()
+                .is_none_or(|(_, current)| is_better_available(probe, current))
+            {
+                fallback = Some((key.clone(), probe.clone()));
+            }
         }
     }
-    let Some((next_key, _)) = best else {
+    let Some((next_key, _)) = best.or(fallback) else {
         return;
     };
 
@@ -705,6 +797,37 @@ fn is_better(candidate: &NodeProbe, current: &NodeProbe) -> bool {
     }
 }
 
+/// Best-effort comparison used only when the primary is confirmed unreachable.
+///
+/// Unlike [`is_better`], missing values are tolerated: a lower latency wins,
+/// then a lower Google ping, then a higher human ratio, and a node that has a
+/// value beats one that does not at the same step.
+fn is_better_available(candidate: &NodeProbe, current: &NodeProbe) -> bool {
+    match (candidate.latency_ms, current.latency_ms) {
+        (Some(candidate_latency), Some(current_latency))
+            if candidate_latency != current_latency =>
+        {
+            return candidate_latency < current_latency;
+        }
+        (Some(_), None) => return true,
+        (None, _) => return false,
+        _ => {}
+    }
+    match (candidate.google_ping_ms, current.google_ping_ms) {
+        (Some(candidate_ping), Some(current_ping)) if candidate_ping != current_ping => {
+            return candidate_ping < current_ping;
+        }
+        (Some(_), None) => return true,
+        (None, _) => return false,
+        _ => {}
+    }
+    match (candidate.human_ratio, current.human_ratio) {
+        (Some(candidate_ratio), Some(current_ratio)) => candidate_ratio > current_ratio,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 fn node_names(engine: &str, subscription: &Subscription) -> HashMap<String, String> {
     filter_nodes_for_engine(
         Some(engine),
@@ -713,23 +836,6 @@ fn node_names(engine: &str, subscription: &Subscription) -> HashMap<String, Stri
     .into_iter()
     .map(|node| (subscription_node_key(&node), node.name))
     .collect()
-}
-
-/// Tests a group's nodes immediately, for the group's Test button.
-pub async fn test_group_now(
-    database: Arc<Database>,
-    proxy_core: Arc<ProxyCoreService>,
-    subscription: Subscription,
-    group: FailoverGroup,
-    shared: SharedTestResults,
-) {
-    let selection = selected_test(&database);
-    if selection.is_empty() {
-        return;
-    }
-    if let Some(target) = target_for_group(&database, &proxy_core, subscription, group) {
-        let _ = test_nodes(&proxy_core, &database, target, selection, shared).await;
-    }
 }
 
 /// Filters a group's chain down to the nodes the active engine can dial.
@@ -955,8 +1061,34 @@ async fn test_nodes(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_better, metrics_normal, NodeProbe, TestSelection};
-    use crate::services::network_test::DnsLeakVerdict;
+    use super::{
+        is_better, metrics_normal, primary_check_interval_seconds,
+        set_primary_check_interval_seconds, NodeProbe, TestSelection,
+        DEFAULT_PRIMARY_CHECK_INTERVAL_SECONDS, MAX_PRIMARY_CHECK_INTERVAL_SECONDS,
+        MIN_PRIMARY_CHECK_INTERVAL_SECONDS,
+    };
+    use crate::services::{database::Database, network_test::DnsLeakVerdict};
+
+    #[test]
+    fn primary_check_interval_defaults_to_a_fast_cadence_and_is_clamped() {
+        let database = Database::in_memory().unwrap();
+        assert_eq!(
+            primary_check_interval_seconds(&database),
+            DEFAULT_PRIMARY_CHECK_INTERVAL_SECONDS
+        );
+
+        set_primary_check_interval_seconds(&database, 1).unwrap();
+        assert_eq!(
+            primary_check_interval_seconds(&database),
+            MIN_PRIMARY_CHECK_INTERVAL_SECONDS
+        );
+
+        set_primary_check_interval_seconds(&database, 99_999).unwrap();
+        assert_eq!(
+            primary_check_interval_seconds(&database),
+            MAX_PRIMARY_CHECK_INTERVAL_SECONDS
+        );
+    }
 
     fn healthy(latency: u64, ping: u64, human: f64) -> NodeProbe {
         NodeProbe {
@@ -973,6 +1105,18 @@ mod tests {
             ippure: None,
             dns: None,
         }
+    }
+
+    #[test]
+    fn a_dead_primary_can_fall_back_to_the_best_reachable_backup() {
+        let reachable = healthy(120, 300, 50.0);
+        let mut no_latency = healthy(0, 10, 99.0);
+        no_latency.latency_ms = None;
+        assert!(super::is_better_available(&reachable, &no_latency));
+        assert!(!super::is_better_available(&no_latency, &reachable));
+
+        let better_ping = healthy(120, 40, 50.0);
+        assert!(super::is_better_available(&better_ping, &reachable));
     }
 
     #[test]

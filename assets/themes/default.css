@@ -187,6 +187,45 @@
     overflow-wrap: anywhere;
 }
 
+.core-download-progress {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px 12px;
+    width: min(100%, 420px);
+    margin-top: 10px;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.core-download-progress-bar {
+    display: block;
+    width: 100%;
+    height: 8px;
+    overflow: hidden;
+    border: 0;
+    border-radius: 999px;
+    appearance: none;
+    background: var(--glass-border);
+    accent-color: var(--accent-color);
+}
+
+.core-download-progress-bar::-webkit-progress-bar {
+    border-radius: inherit;
+    background: var(--glass-border);
+}
+
+.core-download-progress-bar::-webkit-progress-value {
+    border-radius: inherit;
+    background: var(--accent-color);
+}
+
+.core-download-progress-bar::-moz-progress-bar {
+    border-radius: inherit;
+    background: var(--accent-color);
+}
+
 .tun-privilege-row {
     margin: 0 0 0.75rem;
 }
@@ -269,6 +308,23 @@
 
 #settings-view .setting-item {
     padding: 0.45rem 0;
+}
+
+/* Compact numeric setting: a small input followed by its unit. */
+.setting-number {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.setting-number input {
+    width: 72px;
+    padding: 6px 8px;
+    font-size: 0.85rem;
+    text-align: center;
 }
 
 #settings-view .setting-divider {

@@ -8,8 +8,8 @@ depends=('gtk3' 'webkit2gtk-4.1' 'xdotool' 'openssl')
 makedepends=('binutils' 'libarchive')
 
 _deb_filename="${pkgname}_${pkgver}_amd64.deb"
-_deb_path="$(realpath "$PWD/../../target/dx/cdx/bundle/linux/deb/$_deb_filename")"
-source=("$pkgname-$pkgver.deb::file://$_deb_path")
+_deb_path="$(realpath "$startdir/../$_deb_filename")"
+source=("cdx-${pkgver}.deb::file://${startdir}/cdx_${pkgver}_amd64.deb")
 sha256sums=('SKIP')
 
 package() {

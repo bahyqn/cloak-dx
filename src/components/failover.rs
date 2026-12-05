@@ -13,15 +13,21 @@ use std::{
 
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
-use crate::components::proxies::ProxyTestUi;
+use crate::components::{
+    network::{
+        check_dns, check_google, check_ippure, check_services, NetworkTestUi, NodeProbe,
+        ProbeTarget,
+    },
+    proxies::{start_test_run_with_i18n, ProxyTestUi, TestKind},
+};
 use crate::i18n::I18n;
 use crate::services::{
     app_log::{AppLog, LogLevel},
     country::{country_flag, country_name},
-    database::{Database, FailoverGroup},
+    database::{Database, FailoverGroup, Subscription},
     failover::{
-        selected_test, set_selected_test, set_test_interval_minutes, test_group_now,
-        test_interval_minutes, NodeCheck, MAX_TEST_INTERVAL_MINUTES,
+        selected_test, set_selected_test, set_test_interval_minutes, test_interval_minutes,
+        NodeCheck, MAX_TEST_INTERVAL_MINUTES,
     },
     network_test::DnsLeakVerdict,
     proxy_core::ProxyCoreService,
@@ -53,7 +59,7 @@ struct ChainRowData {
 /// The rules shown in the Auto Failover help dialog.
 const FAILOVER_RULES: [&str; 5] = [
     "If the node selected on Proxy Nodes is not part of any failover group, Auto Failover turns off automatically.",
-    "Every group has a Test button that immediately checks the group's nodes with the selected checks.",
+    "Every group has a Test button that runs the same checks as the Network page's Test (latency, Google exit, IPPure, DNS leak and Service Access) on every node of the group.",
     "Activating a group switches the connection to that group's primary node (its first node); the previous node is not added to the group. The other nodes are backups used to find a replacement.",
     "A primary whose latency, Google exit, Google ping, IPPure location and human ratio, and DNS leak are all normal is never replaced.",
     "Only a backup whose checks are all normal can replace an unhealthy primary; a backup with latency or Google exit problems is excluded. The best eligible backup (lowest latency, then lowest Google ping, then highest human ratio) is used.",
@@ -96,6 +102,8 @@ pub fn FailoverPage() -> Element {
     let data_revision = use_context::<Signal<u64>>();
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let i18n = use_context::<I18n>();
+    let app_log = use_context::<AppLog>();
+    let network_ui = use_context::<NetworkTestUi>();
     let _revision = data_revision();
     let mut picked = use_signal(String::new);
     let mut selected_group = use_signal(|| 0_i64);
@@ -146,6 +154,10 @@ pub fn FailoverPage() -> Element {
             let test_subscription = selected.clone();
             let test_group = group.clone();
             let test_shared = shared;
+            let test_proxy_ui = test_ui;
+            let test_network_ui = network_ui;
+            let test_logs = app_log;
+            let test_i18n = i18n;
             let mut busy = testing_group;
             GroupTabData {
                 id: group.id,
@@ -162,12 +174,21 @@ pub fn FailoverPage() -> Element {
                     busy.set(Some(group.id));
                     let database = Arc::clone(&test_database);
                     let proxy_core = Arc::clone(&test_core);
-                    // The completion clears this page's spinner, so the run is
-                    // page-scoped; every finished node still publishes into the
-                    // app-scoped results before the task ends.
+                    // Run exactly what the Dashboard's Test All and the Network
+                    // page's Test run, for every node of the group.
                     spawn(async move {
-                        test_group_now(database, proxy_core, subscription, group, test_shared)
-                            .await;
+                        run_group_tests(
+                            database,
+                            proxy_core,
+                            subscription,
+                            group,
+                            test_shared,
+                            test_proxy_ui,
+                            test_network_ui,
+                            test_logs,
+                            test_i18n,
+                        )
+                        .await;
                         busy.set(None);
                     });
                 }),
@@ -238,9 +259,12 @@ pub fn FailoverPage() -> Element {
             };
             chain_rows(
                 &database,
+                &proxy_core,
+                app_log,
                 &i18n,
                 group,
                 selected_node_key.as_deref(),
+                subscription_id.unwrap_or_default(),
                 &nodes_by_key,
                 &results,
                 data_revision,
@@ -309,7 +333,6 @@ pub fn FailoverPage() -> Element {
 
     let activate_database = Arc::clone(&database);
     let activate_core = Arc::clone(&proxy_core);
-    let app_log = use_context::<AppLog>();
     let mut activate_revision = data_revision;
     let activate_chain = group.map(|group| (group.id, group.nodes.clone()));
     let on_activate = move |_: MouseEvent| {
@@ -833,11 +856,15 @@ pub fn FailoverPage() -> Element {
 /// Every row captures a copy of the chain it was rendered from, so a click
 /// saves the chain with exactly one edit applied; the revision bump re-renders
 /// the page from the database.
+#[allow(clippy::too_many_arguments)]
 fn chain_rows(
     database: &Arc<Database>,
+    proxy_core: &Arc<ProxyCoreService>,
+    logs: AppLog,
     i18n: &I18n,
     group: &FailoverGroup,
     selected_node_key: Option<&str>,
+    subscription_id: i64,
     nodes_by_key: &HashMap<String, SubscriptionNode>,
     probe_results: &ChainResults<'_>,
     data_revision: Signal<u64>,
@@ -857,7 +884,9 @@ fn chain_rows(
             ordered_nodes.push(key.clone());
         }
     }
-    let has_primary = primary_key.is_some();
+    // Only the group containing the node in use can move the live connection;
+    // editing another group's order just saves the chain.
+    let switching = primary_key.is_some();
     let mut rows = Vec::with_capacity(ordered_nodes.len());
     let mut backup_number = 0_usize;
     for (index, key) in ordered_nodes.iter().enumerate() {
@@ -879,12 +908,32 @@ fn chain_rows(
         let probes = probe_badges(i18n, key, probe_results);
 
         let edit_order = ordered_nodes.clone();
+        let previous_primary = edit_order.first().cloned();
         let edit = |mutate: fn(&mut Vec<String>, usize)| {
             let mut next = edit_order.clone();
+            let previous_primary = previous_primary.clone();
             let database_for_edit = Arc::clone(database);
+            let switch_core = Arc::clone(proxy_core);
             let mut revision = data_revision;
             EventHandler::new(move |_: ()| {
                 mutate(&mut next, index);
+                // Moving a node into position 0 — or moving the primary down —
+                // changes which node is the primary. The new primary is saved
+                // as the selection and the running core moves to it.
+                let next_primary = next.first().cloned();
+                let primary_changed =
+                    switching && next_primary.is_some() && next_primary != previous_primary;
+                if primary_changed
+                    && !select_primary(
+                        &database_for_edit,
+                        &switch_core,
+                        subscription_id,
+                        next_primary.as_deref().unwrap_or_default(),
+                        logs,
+                    )
+                {
+                    return;
+                }
                 if database_for_edit
                     .set_failover_group_nodes(group_id, &next)
                     .is_ok()
@@ -893,7 +942,7 @@ fn chain_rows(
                 }
             })
         };
-        let can_move_up = !primary && index > usize::from(has_primary);
+        let can_move_up = index > 0;
         rows.push(ChainRowData {
             key: key.clone(),
             number: index + 1,
@@ -904,7 +953,7 @@ fn chain_rows(
             missing: node.is_none(),
             locked: primary,
             can_move_up,
-            can_move_down: !primary && index + 1 < ordered_nodes.len(),
+            can_move_down: index + 1 < ordered_nodes.len(),
             on_move_up: edit(|chain, index| {
                 if index > 0 {
                     chain.swap(index, index - 1);
@@ -924,6 +973,60 @@ fn chain_rows(
         });
     }
     rows
+}
+
+/// Makes `node_key` the primary of `subscription_id`.
+///
+/// The selection is saved immediately so the background monitor agrees with
+/// the new chain order; a running core serving this subscription moves to the
+/// node in the background.
+fn select_primary(
+    database: &Arc<Database>,
+    proxy_core: &Arc<ProxyCoreService>,
+    subscription_id: i64,
+    node_key: &str,
+    logs: AppLog,
+) -> bool {
+    if database
+        .select_subscription_node(subscription_id, node_key)
+        .is_err()
+    {
+        return false;
+    }
+    let status = proxy_core.status();
+    if !status.running || status.subscription_id != Some(subscription_id) {
+        return true;
+    }
+    let switch_database = Arc::clone(database);
+    let switch_core = Arc::clone(proxy_core);
+    let switch_key = node_key.to_string();
+    spawn_forever(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            switch_core.switch_to_node(&switch_database, subscription_id, &switch_key)
+        })
+        .await;
+        match result {
+            Ok(Ok((_status, restarted))) => logs.record(
+                LogLevel::Success,
+                "Failover",
+                format!(
+                    "Switched to the new primary node{}.",
+                    if restarted { " (core restarted)" } else { "" }
+                ),
+            ),
+            Ok(Err(message)) => logs.record(
+                LogLevel::Error,
+                "Failover",
+                format!("Could not switch to the new primary node: {message}"),
+            ),
+            Err(error) => logs.record(
+                LogLevel::Error,
+                "Failover",
+                format!("Could not switch to the new primary node: {error}"),
+            ),
+        }
+    });
+    true
 }
 
 /// Turns the shared per-node results into the small badges next to a name.
@@ -1079,6 +1182,93 @@ fn dns_text(verdict: DnsLeakVerdict) -> &'static str {
         DnsLeakVerdict::Mixed => "DNS ?",
         DnsLeakVerdict::Leaking => "DNS LEAK",
     }
+}
+
+/// Runs the Dashboard's Test All / Network page's Test flow for every node of
+/// a group.
+///
+/// Latency and the Google exit use the same Proxies pipeline as the Dashboard
+/// (which also persists them for the Proxies grid), and Google exit, IPPure,
+/// DNS leak and Service Access use the same check functions as the Network
+/// page. Every result lands in the shared per-node store, so the group's
+/// badges and the other pages update exactly like a manual test.
+#[allow(clippy::too_many_arguments)]
+async fn run_group_tests(
+    database: Arc<Database>,
+    proxy_core: Arc<ProxyCoreService>,
+    subscription: Subscription,
+    group: FailoverGroup,
+    shared: SharedTestResults,
+    proxy_ui: ProxyTestUi,
+    network_ui: NetworkTestUi,
+    logs: AppLog,
+    i18n: I18n,
+) {
+    let engine = proxy_core.active_engine(&database);
+    let nodes = filter_nodes_for_engine(
+        Some(&engine),
+        parse_subscription_nodes(&subscription.raw_config),
+    );
+    let node_names = Arc::new(
+        nodes
+            .iter()
+            .map(|node| (subscription_node_key(node), node.name.clone()))
+            .collect::<HashMap<_, _>>(),
+    );
+    let status = proxy_core.status();
+    let running_here = status.running && status.subscription_id == Some(subscription.id);
+    let provider = (network_ui.provider)();
+    let services = (network_ui.services)();
+    for key in &group.nodes {
+        if !nodes.iter().any(|node| &subscription_node_key(node) == key) {
+            continue;
+        }
+        // Same as the Dashboard's Test All: latency and the exit through the
+        // Proxies pipeline.
+        start_test_run_with_i18n(
+            TestKind::Latency,
+            vec![key.clone()],
+            Arc::clone(&proxy_core),
+            Arc::clone(&database),
+            subscription.clone(),
+            false,
+            proxy_ui,
+            logs,
+            Arc::clone(&node_names),
+            i18n,
+        );
+        // Same target choice as the Network page: the running core serves the
+        // selected node, every other node gets a temporary core.
+        let target =
+            if running_here && subscription.selected_node_key.as_deref() == Some(key.as_str()) {
+                match status.socks_port {
+                    Some(port) => ProbeTarget::Running(port),
+                    None => temporary_target(&proxy_core, &database, &subscription, key),
+                }
+            } else {
+                temporary_target(&proxy_core, &database, &subscription, key)
+            };
+        tokio::join!(
+            check_google(target.clone(), shared, key.clone(), logs),
+            check_ippure(target.clone(), shared, key.clone(), logs),
+            check_dns(target.clone(), shared, key.clone(), provider, logs),
+            check_services(target, shared, key.clone(), services.clone(), logs),
+        );
+    }
+}
+
+fn temporary_target(
+    proxy_core: &Arc<ProxyCoreService>,
+    database: &Arc<Database>,
+    subscription: &Subscription,
+    node_key: &str,
+) -> ProbeTarget {
+    ProbeTarget::Node(Box::new(NodeProbe::new(
+        Arc::clone(proxy_core),
+        Arc::clone(database),
+        subscription.clone(),
+        node_key.to_string(),
+    )))
 }
 
 /// Appends the picked node to a group's chain.
