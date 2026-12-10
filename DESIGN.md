@@ -432,13 +432,14 @@ sing-box does not have an Xray-style balancer; it uses a **selector** outbound g
 The Failover page (`src/components/failover.rs`, `src/services/failover.rs`) provides automatic failover at the application level. A subscription can have several named groups, each holding a primary and a pool of backups.
 
 - Groups live in `failover_groups(id, subscription_id, name, active)` and their node lists in `failover_group_nodes(group_id, position, node_key)`. At most one group per subscription has `active = 1`. Creating a group leaves it inactive; the **Activate group** button is what enables it, and switching the edited group (the tab bar) never changes which group is active. Deleting the active group leaves no group active.
+- The **Add to chain** selector lists the nodes not already in the chain and defaults to the node currently in use when it is among them, otherwise to the first available node. An explicit pick survives chain edits.
 - **The primary is always the node selected on the Proxies page.** The background task keeps the group containing that node active and reorders its chain so the node is at position 0; backups are the other nodes of that group. Activating a group switches the connection to that group's stored primary (its first node) instead of moving the in-use node into the group; the node used before the switch stays in its own group. In the chain editor every node except the first can move up and every node except the last can move down: moving a backup above position 0, or moving the primary down, makes the node now at position 0 the primary; when the edited group contains the in-use node, that new primary is saved as the selection and the running core switches to it (editing another group only changes its stored order).
 - **Rule 1:** when the selected node does not belong to any group, the background task turns the Auto Failover switch off and logs it.
 - **Rule 2:** every group tab has its own **Test group** button; it runs the Dashboard's Test All / Network page's Test flow on every node of the group without activating it. Latency + Google exit go through the Proxies pipeline (`start_test_run`), and Google exit, IPPure, DNS leak and Service Access call the same `check_*` functions the Network page uses (`src/components/network.rs`). Results land in the shared per-node store. All test buttons are disabled while one run is in progress.
 - `run_failover_probes` (started once by `App`) re-tests every node of the active group in the background — **only while the Auto Failover switch is on**; with the switch off no automatic checks or decisions run, although the per-group Test buttons still work — one node at a time, using the Network page's Test suite. Each node gets one temporary core whose SOCKS inbound is reused for the latency probe (which also reports the Google exit, `proxy_test::probe_latency`), the Google ping (`service_access::test_google_ping`), IPPure (`network_test::test_ippure`) and the DNS leak check (`network_test::test_dns_leak`). The background checks are controlled by a multi-select menu left of the interval (Latency, Google exit, Google connectivity, IPPure, DNS leak), stored in `app_settings.failover_test_selection` as `all` or a comma-separated key list (empty means none); the manual **Test group** button always runs the full suite. Every selected background check runs concurrently through the node's temporary core. The interval is configured in the groups card (“Test every … min”), stored in `app_settings.failover_test_interval_minutes` (default 5, clamped 1–1440). A cycle also runs immediately when the active group, its chain, or the selection changes.
 - **Rules 4 and 5 — replacement:** a node is *healthy* when latency, Google exit, Google ping, IPPure location, human/bot ratio and the DNS verdict (`Protected`) are all present. A healthy primary is never replaced. When the primary is unhealthy, the best backup whose checks are all healthy replaces it (latency and Google exit problems make a backup ineligible); “best” means lowest latency, then lowest Google ping, then highest human ratio. The switch uses `switch_to_node`, which persists the new node, so the Proxies page and the next start follow it. Decisions run only when the check selection is `all`; a partial selection is diagnostic and never moves the connection.
 - A fast probe through the running core (`proxy_test::probe_switched_node`) still catches a dead primary between cycles: two failures force a fresh full check before the replacement decision. The probe cadence is the **Primary check interval** in Settings → General (`app_settings.failover_primary_check_interval_seconds`, default 5 s, clamped 5–600 s); the loop wakes at that cadence (capped at 30 s so group/chain edits are noticed quickly). A failed probe is **retried after a 2 s confirmation delay** instead of waiting for the next interval, so a sudden outage is detected within seconds while one transient error still cannot trigger a switch. When the probe confirms the running connection is dead, the decision overrides Rule 4 and, if no backup passes every check, falls back to the best backup that at least answered the latency probe, so the connection moves off the dead node.
-- Results live in the shared in-memory per-node store (`SharedTestResults`) and appear as compact badges to the right of each node's name: latency in ms (or `Failed`), the Google exit country flag, the Google ping (`G … ms`), IPPure's location flag plus its human/bot ratio (`92% / 8%`), and the DNS verdict (`DNS OK` / `DNS ?` / `DNS LEAK`). Nothing is persisted except the latency/exit rows the Proxies pipeline already writes.
+- Results live in the shared in-memory per-node store (`SharedTestResults`) and appear as compact badges to the right of each node's name: latency in ms (or `Failed`), the Google exit country flag, the Google ping (`G … ms`), IPPure's location flag plus its human/bot ratio (`92% / 8%`), and the DNS verdict (`DNS OK` / `DNS ?` / `DNS LEAK`). The latency, Google exit and IPPure human/bot rows are persisted in `node_test_results`; the remaining Network-style checks are memory-only.
 - When the primary is the node in use, its check results are written into the same app-wide per-node result store the Network page and the Dashboard use (Google exit, Google ping, IPPure, DNS leak, and latency/packet loss for the Proxies grid), so the automatic measurements appear everywhere without clicking Test. Service Access checks are not part of the failover probe.
 - The **Auto Failover** switch has a help button that opens a dialog listing the rules above.
 - The sidebar's Failover nav item is tinted green (icon/text, border and background) while Auto Failover is on and amber while it is off; the normal nav colour is not used for this item, so the switch state is visible from any page.
@@ -517,6 +518,7 @@ Implementation: `network_test::test_ippure`.
   - `government`: government IP
 - Address nature: `is_broadcast = true` shows “broadcast IP,” otherwise “native IP.”
 - The card also shows WARP flag, ASN, location, and human/bot ratio.
+- The same result is published to the Proxies card's human/bot row and persisted in `node_test_results.human_ratio` / `bot_ratio`, so testing from the Network page (or the Dashboard's Test All, a failover group test, or the background failover cycle) updates the Proxies page immediately and survives a restart.
 
 ### 3.4 Service Access
 
@@ -636,6 +638,10 @@ Why:
 - TUN requires extra permissions, which tests should not depend on;
 - Keeping mux / fragment / sniffing avoids false positives such as “the test is fast, but the main core cannot actually connect.”
 
+On Linux the test config also binds the proxy outbound to the interface that carries the default route (`streamSettings.sockopt.interface`). While the main core runs with TUN, its default routes capture every process, including a temporary core's connection to its node; without the binding that dial enters the main TUN and every latency/speed test fails until the main core is stopped. The binding mirrors the main core's `autoOutboundsInterface` and is applied to both node-link and full JSON test configs; a subscription-provided `interface` is left untouched.
+
+The same branch resolves each proxy node hostname before writing the test config, using a small direct UDP A/AAAA query to the private system upstream. With FakeDNS active, the test core would otherwise ask the taken-over resolver for its own node and receive a synthetic address, then dial something that only exists inside the main TUN. TLS/Reality server names stay hostnames, so certificate verification is unchanged. Public upstreams are skipped because the app's own query would be captured by the TUN; those setups rely on the main core's scoped DNS for node hostnames.
+
 For full Xray JSON subscriptions, `prepare_test_config` only rebinds ports:
 
 - The first SOCKS inbound is changed to a temp SOCKS port;
@@ -702,7 +708,11 @@ Why `gstatic` 204: it is much faster than the Google home page, which may exceed
    - Reads the full response;
    - Calculates MiB/s.
    - If upload fails, `upload_mbps = None` and the whole speed test does not fail.
-7. The temporary core is cleaned up after `Drop`.
+7. IPPure classification (best effort), through the same temporary core:
+   - `network_test::test_ippure(socks_port)` resolves the exit IP, its ASN and the ASN's human/bot traffic split;
+   - it runs after the throughput samples so its traffic cannot skew them;
+   - a failure leaves `human_ratio` / `bot_ratio` empty and does not fail the speed test.
+8. The temporary core is cleaned up after `Drop`.
 
 Design intent:
 
@@ -733,19 +743,22 @@ This setting does **not** enter the generated core config, so saving it does not
   - If the same test succeeds for Google Exit, it separately updates `exit_ip` / `exit_country_code` / `exit_country` / `exit_region`.
 - Manual “Test Google exit” updates only the exit fields and leaves latency unchanged.
 - Rows are keyed by `(subscription_id, engine, node_key)`. `engine` is the running core, or the core selected in Settings when nothing is running; rows written by an older build predate the column and are attributed to `xray`. Switching engines therefore reads only that engine's history, drops the in-memory values measured with the previous core, and cancels running tests.
-- Speed-test results exist **only in memory** and are not written to the database; restarting the app clears them.
-- The Proxies page reads the database’s latency and exit results on startup, so after restarting the app the previous latency / packet loss / exit results are still visible.
-- The dashboard’s Connectivity Test card reads the same live signals and the same `node_test_results` rows as the Proxies page, so a latency / packet-loss result produced by a test run on either page appears on both. The Network-style rows (Google exit/ping, IPPure, DNS, Service Access) come from the shared per-node store, so the Dashboard’s Test All, the Network page’s Test and the Failover group test all fill the same values. Switching nodes keeps every node’s measurements; switching engines still drops the in-memory values because they were measured with the previous core.
+- Download/upload speeds exist **only in memory** and are not written to the database. The IPPure human/bot ratios measured by the same speed test are persisted in `node_test_results.human_ratio` / `bot_ratio`, so they survive a restart; a probe without a classification clears them instead of leaving stale values.
+- `latency_failed` is the only failure marker. A row can also exist for an exit-only or IPPure-only measurement, which leaves `latency_ms` NULL without saying the node is unreachable; such rows render `-- ms`, not `Failed`.
+- The Proxies page reads the database’s latency, exit and IPPure human/bot results on startup, so after restarting the app the previous latency / packet loss / exit / human / bot results are still visible.
+- The dashboard’s Connectivity Test card reads the same live signals and the same `node_test_results` rows as the Proxies page, so a latency / packet-loss result produced by a test run on either page appears on both. The Network-style rows (Google exit/ping, IPPure, DNS, Service Access) come from the shared per-node store, so the Dashboard’s Test All, the Network page’s Test and the Failover group test all fill the same values; IPPure also updates the Proxies card's human/bot row. Switching nodes keeps every node’s measurements; switching engines still drops the in-memory values because they were measured with the previous core.
 - The Proxies page and the dashboard only list nodes the active engine can dial. Xray hides protocols it has no outbound for (Hysteria/Hysteria2, TUIC, AnyTLS, ShadowsocksR, SSH); sing-box keeps Hysteria2/TUIC/AnyTLS/SSH and hides ShadowsocksR. A previously selected node that disappears falls back to the first visible node.
 - Node cards show:
   - Latency + packet loss;
   - Download / upload;
+  - IPPure human/bot share directly below the speeds (`--` until an IPPure test classifies the exit);
   - Google exit country, region, and IP;
-  - Each card can be tested individually: Google exit, latency + exit, speed.
+  - Each card can be tested individually: Google exit, latency + exit, speed. The speed test also refreshes the human/bot share.
+- The node grid keeps a fixed 330 px card width; widening the window adds columns instead of shrinking every card to fit one more. The 1200 px default window shows two per row; wider windows add columns.
 - Batch buttons:
   - **Test Latency**: runs latency + Google exit for all nodes;
-  - **Speed Test All**: runs download/upload for all nodes.
-- Starting a test run first clears the previous values of the nodes it is about to test: the matching signals are emptied and the corresponding `node_test_results` columns are removed in the same event (`clear_previous_results`). Without this the grid kept showing — and sorting by — the previous run's latency/exit until each replacement arrived. A latency run also re-reads the Google exit, so its whole row is deleted; an exit-only run clears just the exit columns and keeps the latency it does not retest. Speed results are memory-only and are simply emptied.
+  - **Speed Test All**: runs download/upload plus the IPPure human/bot classification for all nodes.
+- Starting a test run first clears the previous values of the nodes it is about to test: the matching signals are emptied and the corresponding `node_test_results` columns are removed in the same event (`clear_previous_results`). Without this the grid kept showing — and sorting by — the previous run's latency/exit until each replacement arrived. A latency run also re-reads the Google exit, so its whole row is deleted; an exit-only run clears just the exit columns and keeps the latency it does not retest. Speed runs empty the live download/upload values; persisted human/bot ratios stay visible until the new classification replaces or clears them.
 - Sorting:
   - **Latency**: ascending latency, failures / untested at the end;
   - **Download speed**: descending download, untested / failed at the end;
@@ -807,7 +820,7 @@ Settings → TUN → **Grant TUN permission**:
    ```
 
 4. `pkexec` triggers the desktop polkit agent’s administrator prompt; the app itself does not need root.
-   - The project does not install a custom polkit `.policy` file; it relies on `pkexec`’s default `org.freedesktop.policykit.exec` action.
+   - The project does not install a custom polkit `.policy` file; it relies on `pkexec`’s default `org.freedesktop.policykit.exec` action. FakeDNS may additionally install the scoped systemd-resolved rules file described in §5.7, which does not authorize arbitrary programs.
    - Therefore the system must have a usable polkit agent (GNOME, KDE, etc., typically provide one).
 5. On success, the UI shows:
    - `TUN permissions granted. Enable TUN mode if needed, then start the core.`
@@ -865,19 +878,27 @@ This prevents a failed TUN attempt from leaving the user in a state where the se
 
 ### 5.7 DNS takeover on Linux
 
-In the TUN config:
+FakeDNS only sees a query when the packet reaches the TUN inbound. The system resolver usually lives on loopback (systemd-resolved's stub) or on the LAN router, and both are reached through routes that are more specific than the TUN's default routes, so their queries bypass the tunnel.
 
-- If FakeDNS is enabled and the active `/etc/resolv.conf` lists `127.0.0.53` as a nameserver, it sets:
+The app points systemd-resolved at the TUN link itself:
 
-  ```json
-  "autoSystemDnsToGateway": true
-  ```
+- after the core has started and the TUN device exists, it runs one privileged command: `resolvectl dns <tun> <target> && resolvectl domain <tun> ~. && resolvectl default-route <tun> true`;
+- the target is the gateway's neighbour address (for a `10.0.0.1/16` gateway, `10.0.0.2`): the gateway itself is a local address, so a query to it never enters the tunnel. A `/32` gateway has no neighbour and is not used;
+- authorization is explicit: Settings → General has an **Authorize FakeDNS** button that installs `/etc/polkit-1/rules.d/49-cloak-dx-resolved.rules` behind one `pkexec` prompt. The rules directory is not traversable by a normal user, so the app records a successful install with a `fake-dns-authorized` marker in its own data directory. Core starts never prompt: when the marker exists they call `resolvectl` directly; otherwise the takeover is skipped and the status warning says where to enable it. The **Remove authorization** button to its left deletes the rule and the marker (one prompt); restarting the core then restores the normal DNS. The button stays available and re-installs the rule (and rewrites the marker) if it was removed. The rule authorizes the desktop user (or an active local session when the name cannot be read) for resolved's set-dns-servers, set-domains and set-default-route actions only;
+- Xray's own `autoSystemDnsToGateway` is deliberately not used: each `resolvectl` call from a non-root core goes through polkit and can block forever when no agent answers, and the revert Xray performs at shutdown can block the graceful stop;
+- nothing has to be reverted: deleting the TUN device also removes the link's per-link resolver configuration;
+- if authorization is missing or the takeover fails, the core keeps running and the UI shows a warning; FakeDNS then does not capture system DNS. The warning tells the user to authorize it in Settings → General.
+- systems that do not use systemd-resolved are not taken over at all; the core still runs and FakeDNS simply does not capture the system resolver's queries.
 
-- This limits takeover to systems actually using systemd-resolved's stub; a stale stub file alone is not sufficient.
-- If the active resolver points elsewhere (for example, a router at `10.0.0.2`), this option is not requested to avoid a DNS takeover loop.
-- This option is not requested on non-Linux platforms.
+Because the system resolver now queries the TUN, the Xray DNS section must not fall back to the system resolver (`localhost`): that would query itself. While FakeDNS is active, the generated DNS section therefore uses an explicit resolver:
 
-The `autoSystemDnsToGateway` field is Xray-only. In the sing-box config, DNS takeover is expressed differently: the TUN stack receives DNS queries because of the TUN route itself, and a `{"port": [53], "action": "hijack-dns"}` route rule sends them to the sing-box DNS servers configured in the DNS tab.
+- the scoped resolver for bypassed domains and the final fallback use the user's **Local DNS** when it is an IP-based address outside the TUN prefix;
+- otherwise they use the resolver the system would have used: systemd-resolved's uplink servers from `/run/systemd/resolve/resolv.conf` when the active `/etc/resolv.conf` points at `127.0.0.53`, or the `/etc/resolv.conf` nameservers themselves;
+- loopback, link-local, scoped and TUN-side addresses are skipped because Xray cannot use them without going back through the tunnel (a leftover takeover can leave the gateway address first in the uplink file).
+
+If no explicit resolver can be found (for example while offline), the takeover is skipped and the DNS section keeps `localhost`, so the core still starts; FakeDNS then simply does not capture system DNS. The takeover is only attempted on Linux with TUN and FakeDNS enabled, and only when the app installed its own DNS section (a subscription providing its own `dns` may use `localhost`).
+
+In the sing-box config, DNS takeover is expressed differently: the TUN stack receives DNS queries because of the TUN route itself, and a `{"port": [53], "action": "hijack-dns"}` route rule sends them to the sing-box DNS servers configured in the DNS tab.
 
 ---
 
@@ -886,6 +907,8 @@ The `autoSystemDnsToGateway` field is Xray-only. In the sing-box config, DNS tak
 Settings are scoped to the selected core. With no core selected, only **General** (preferences) and **Core Management** are shown; choosing a core adds that engine's tabs. Xray-specific sections live in `settings/xray_settings.rs` and sing-box sections in `settings/sing_box_settings.rs`, so adding options to one engine cannot change the other engine's tabs or rendering. Switching the selected core resets the active tab to General when the current tab belongs to the other engine, and the hint under the page title names the engine whose settings are being edited (or asks the user to select a core). Sections 6.1–6.8 describe Xray; 6.9 describes the sing-box settings surface.
 
 The top of the General tab is the **Preferences** card (`settings/preferences.rs`): Theme and Language are single-choice values rendered as compact selects, followed by the subscription update route toggle and the **Primary check interval** numeric field (seconds) that controls how often the active failover group's primary is probed. This replaced the earlier full-width theme and language option lists, so the page opens with four compact rows instead of several screens of pickers. The card is followed by the selected engine's General panel; the other tabs keep their own engine-specific cards. The page title and tab bar stay fixed while the active tab's content scrolls, so switching tabs never moves the navigation.
+
+On Linux the Xray General panel additionally starts with a **FakeDNS** row: it shows whether the scoped systemd-resolved polkit rule is installed and offers the one-time **Authorize FakeDNS** button (§5.7). Core starts never ask for a password; without the rule they skip the takeover and show a warning instead.
 
 ### 6.1 Save and apply flow
 
@@ -1061,7 +1084,7 @@ The `bypass_cn` / `bypass_private` / `block_ads` rules are generated only when c
 
 | Setting      | Default         | Write location                                              | Notes                                            |
 | ------------ | --------------- | ----------------------------------------------------------- | ------------------------------------------------ |
-| Local DNS    | Empty           | scoped resolver in `dns.servers`                            | If empty, `localhost` (system resolver) is used  |
+| Local DNS    | Empty           | scoped resolver in `dns.servers`                            | If empty, `localhost` (system resolver); while FakeDNS is active the system's explicit upstream is used instead (§5.7) |
 | Remote DNS   | Empty           | `dns.servers`                                               | Supports IP, IP:port, `tcp://`, `https://`, etc. |
 | Fake DNS     | Off             | `fakedns` + `dns.servers`                                   | Only truly active when TUN is enabled            |
 | Fake IP pool | `198.18.0.0/15` | `fakedns[].ipPool`                                          | IPv4 CIDR                                        |
@@ -1085,8 +1108,9 @@ Rules for `dns_config`:
 #### 6.5.2 Order of `servers`
 
 1. **Compute scoped local resolver**:
-   - If `local_dns` is set, use it;
-   - Else if FakeDNS is enabled or `remote_dns` is set, use `"localhost"`;
+   - If `local_dns` is set and (FakeDNS is inactive or `local_dns` is IP-based), use it;
+   - Else if FakeDNS is enabled, use the explicit system resolver selected for the takeover (Local DNS when IP-based, otherwise resolved's uplink or the `/etc/resolv.conf` nameservers), falling back to `"localhost"` only when no explicit resolver exists and the takeover is therefore not requested;
+   - Else if `remote_dns` is set, use `"localhost"`;
    - Else `None`.
 2. **Add local resolver**:
    - If bypass domains exist (`bypass_domains` not empty), add the scoped resolver as a server with `domains` and `skipFallback: true`;
@@ -1095,8 +1119,8 @@ Rules for `dns_config`:
    - FakeDNS active → append `"fakedns"`;
    - Else if `remote_dns` is set → append it.
 4. **Final fallback**:
-   - If no remote DNS, or FakeDNS is active → append `"localhost"`;
-   - If remote DNS is set and FakeDNS is inactive → do not append `localhost`, to avoid leaking proxy-domain queries to the ISP.
+   - If no remote DNS, or FakeDNS is active → append the same explicit resolver used in step 1 (the system resolver's explicit address when FakeDNS is active);
+   - If remote DNS is set and FakeDNS is inactive → do not append a fallback, to avoid leaking proxy-domain queries to the ISP.
 
 Typical combinations:
 
@@ -1108,7 +1132,7 @@ Typical combinations:
 | yes       | yes        | yes                 | `[{address: local, domains: [...], skipFallback: true}, remote]`       |
 | no        | yes        | yes                 | `[{address: "localhost", domains: [...], skipFallback: true}, remote]` |
 | no        | no         | no, IPv6 off        | `["localhost"]`                                                        |
-| any       | no         | any, FakeDNS active | `[fakedns, "localhost"]` (plus local scoped if bypass domains exist)   |
+| any       | no         | any, FakeDNS active | `[explicit, "fakedns", explicit]` (plus local scoped if bypass domains exist) |
 
 Note: when remote DNS is set and there are no bypass domains, `local_dns` does not appear in `servers` because it is only meant to answer bypassed domains.
 
@@ -1138,7 +1162,7 @@ Generated config:
 - If IPv6 is off, only the IPv4 pool is generated;
 - If IPv6 is on, it adds `2001:2::/48`;
 - TUN inbound sniffing forcibly includes `fakedns` even if global sniffing is disabled, or else fake addresses cannot be mapped back to domain names;
-- `autoSystemDnsToGateway` is only enabled on Linux when `/run/systemd/resolve/stub-resolv.conf` exists.
+- With FakeDNS active on Linux, the app points systemd-resolved at the TUN link after the core starts (§5.7); the DNS section never falls back to `localhost` in that case, because it would query the taken-over resolver.
 
 ### 6.6 TUN
 
@@ -1152,7 +1176,7 @@ Generated config:
 | Auto route     | On            | `autoSystemRoutingTable`, `autoOutboundsInterface` |                                                                                                      |
 | Strict route   | On            | Splits the default route                           | Only effective when Auto route is enabled                                                            |
 | Stack          | `mixed`       | **Not written**                                    | Xray TUN currently has one built-in stack; the value is only reserved for future/other core versions |
-| Local DNS      | Empty         | TUN `dns`                                          | Only written when it is an IP literal; mainly relevant on Windows                                    |
+| Local DNS      | Empty         | TUN `dns`                                          | Written when it is an IP literal; mainly relevant on Windows. The Linux FakeDNS takeover sets the resolver per link, not through this field |
 
 TUN inbound structure:
 
@@ -1178,6 +1202,7 @@ TUN inbound structure:
 Routing:
 
 - Auto route off: do not write `autoSystemRoutingTable` or `autoOutboundsInterface`.
+- With FakeDNS active, the app points systemd-resolved at the TUN link (§5.7); the DNS section never contains `localhost` in that case, or the taken-over resolver would query itself.
 - Strict route on:
   - IPv4: `0.0.0.0/1` + `128.0.0.0/1`;
   - IPv6: `::/1` + `8000::/1`.

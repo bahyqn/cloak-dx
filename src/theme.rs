@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 pub const THEME_SETTING_KEY: &str = "ui_theme";
 
 const BASE_STYLES: &str = concat!(
-    include_str!("../ui-mockups/styles.css"),
+    include_str!("../assets/themes/base.css"),
     "\n",
     include_str!("../assets/themes/default.css")
 );

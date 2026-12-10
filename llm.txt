@@ -1,17 +1,17 @@
 # cloack-dx Engineering Specification & LLM Refactoring Guidelines
 
 > **Project Overview**: cloack-dx is a proxy client integrating xray-core and sing-box, explicitly optimized for Debian GNOME desktop environment.
-> **Core Mission**: AI coding assistants must strictly treat the HTML/CSS prototypes under the `ui-mockups/` directory as the Single Source of Truth for UI design and interaction, refactoring them into a high-performance native Rust desktop application using Dioxus.
+> **Core Mission**: AI coding assistants must treat the existing Dioxus components under `src/components/` and the theme styles under `assets/themes/` as the Single Source of Truth for UI design and interaction, extending them in a high-performance native Rust desktop application.
 
 ---
 
 ## 1. UI Transformation & Architecture Rules
 
 1. **Pure Rust DOM Mapping**:
-   - Directly map HTML markup into Dioxus `rsx!` macros.
-   - Retain all CSS class names (such as Tailwind CSS classes or inline styles) directly within `rsx!`.
+   - Keep the existing component structure and compose new UI from Dioxus `rsx!` components under `src/components/`.
+   - Keep shared CSS class names in `rsx!` and style them in `assets/themes/`.
 2. **State & Interaction Binding**:
-   - Convert all JS interactions in HTML prototypes (e.g., button clicks, tab switches, modal visibility) into Dioxus `use_signal` or application state management.
+   - Keep interactions in Dioxus signals/context (button clicks, tab switches, modal visibility); do not introduce script-driven state.
    - Do NOT hardcode any fake data. Node lists, latency metrics, and Google exit tags must be dynamically rendered from Rust structs.
 3. **Component Refactoring Principle (Important)**:
    - **Monolithic files are strictly forbidden** (e.g., cramming everything into `main.rs`). Any complex page, view, or functional block must be decomposed into independent sub-components and assembled modularly.

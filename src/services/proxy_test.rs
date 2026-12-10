@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::{
     country as country_names,
     database::{Database, Subscription},
+    network_test,
     proxy_core::ProxyCoreService,
 };
 
@@ -55,6 +56,10 @@ const LATENCY_SAMPLE_TIMEOUT: Duration = Duration::from_secs(4);
 pub struct SpeedTestResult {
     pub download_mbps: f64,
     pub upload_mbps: Option<f64>,
+    /// IPPure's share of the exit classified as human / bot, when the
+    /// classification probe succeeded.
+    pub human_ratio: Option<f64>,
+    pub bot_ratio: Option<f64>,
 }
 
 /// Where a node's traffic comes out when it talks to Google.
@@ -271,10 +276,17 @@ pub async fn test_speed(
         return Err("The speed test download returned no data.".to_string());
     }
     let download_mbps = downloaded as f64 / 1_048_576.0 / elapsed;
+    let upload_mbps = measure_upload(&client).await.ok();
+    // The same temporary core answers IPPure, so the card's human/bot shares
+    // cost no extra core start. Running it after the throughput samples keeps
+    // the classification traffic from skewing them.
+    let ippure = network_test::test_ippure(socks_port).await.ok();
 
     Ok(SpeedTestResult {
         download_mbps,
-        upload_mbps: measure_upload(&client).await.ok(),
+        upload_mbps,
+        human_ratio: ippure.as_ref().and_then(|result| result.human_ratio),
+        bot_ratio: ippure.as_ref().and_then(|result| result.bot_ratio),
     })
 }
 

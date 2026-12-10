@@ -29,7 +29,7 @@ cd packaging/arch
 makepkg -si
 
 
-dx bundle --desktop --package-types deb && pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD) && cp target/dx/cdx/bundle/linux/deb/cdx_${pkgver}_amd64.deb packaging/ && cd packaging/arch && makepkg -f -cC
+pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD) && rm -f "packaging/cdx_${pkgver}_amd64.deb" && dx bundle --desktop --package-types deb && cp target/dx/cdx/bundle/linux/deb/cdx_${pkgver}_amd64.deb packaging/arch/cdx_${pkgver}_amd64.deb && cd packaging/arch && makepkg -f -cC
 ```
 
 The generated package is written to `packaging/arch/` as a `.pkg.tar.zst` file. In VS Code, the `dx build arch` task runs the Debian bundle step and builds the Arch package without installing it.

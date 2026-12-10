@@ -1273,6 +1273,13 @@ body {
     color: var(--text-primary);
 }
 
+.setting-info .arch-only-note {
+    margin-left: 6px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
 .setting-info span {
     font-size: 0.75rem;
     color: var(--text-secondary);
@@ -1378,24 +1385,28 @@ body {
 
 .node-speed-area {
     display: flex;
+    flex-direction: row;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     background: rgba(0, 0, 0, 0.3);
-    padding: 8px 10px;
+    padding: 12px 12px;
     border-radius: 10px;
     margin-bottom: 1rem;
     border: 1px solid rgba(255, 255, 255, 0.05);
 }
 
 .speed-metrics {
-    display: flex;
-    flex-direction: row;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    width: 100%;
 }
 
 .speed-item {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 8px;
     font-size: 0.8rem;
     color: var(--text-primary);
@@ -1414,12 +1425,49 @@ body {
     color: var(--success-color);
 }
 
+/* Download/upload and human/bot each get their own row, with every value
+   centred in its half; the test button stays vertically centred on the right.
+   The box keeps a little extra vertical padding so the two rows breathe. */
+.speed-stack {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.ippure-metrics {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    width: 100%;
+    color: var(--text-secondary);
+    font-size: 0.65rem;
+    font-family: monospace;
+}
+
+.ippure-item {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+.ippure-item i {
+    font-size: 0.65rem;
+    width: 12px;
+    text-align: center;
+    opacity: 0.85;
+}
+
 .node-speed-test-btn {
     background: var(--accent-color);
     color: white;
     border: none;
-    width: 34px;
-    height: 34px;
+    width: 30px;
+    height: 28px;
     border-radius: 8px;
     cursor: pointer;
     display: flex;

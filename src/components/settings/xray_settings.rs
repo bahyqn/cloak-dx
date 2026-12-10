@@ -62,6 +62,9 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
     let mut settings = use_signal(|| XraySettings::load(&database));
     let mut status = use_signal(String::new);
     let mut busy = use_signal(|| false);
+    let mut fake_dns_authorized_state =
+        use_signal(crate::services::proxy_core::fake_dns_authorized);
+    let arch_linux = crate::services::proxy_core::is_arch_linux();
     let core_status = proxy_core.status();
     let core_running = core_status.running;
     // While the core is stopped the last active ports are unknown, so show the
@@ -148,6 +151,105 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
 
             match section {
                 XraySettingsSection::General => rsx! {
+                    if arch_linux {
+                        div { class: "setting-divider", "{i18n.t(\"FakeDNS\")}" }
+                        div { class: "setting-item",
+                            div { class: "setting-info",
+                                label {
+                                    "{i18n.t(\"Authorize System DNS Takeover\")}"
+                                    span { class: "arch-only-note", "(Arch only)" }
+                                }
+                                span {
+                                    if fake_dns_authorized_state() {
+                                        "{i18n.t(\"Authorized. FakeDNS can point systemd-resolved at the TUN without asking for a password.\")}"
+                                    } else {
+                                        "{i18n.t(\"Not authorized. FakeDNS cannot capture system DNS until you authorize it here.\")}"
+                                    }
+                                }
+                            }
+                            div { class: "authorize-actions",
+                                button {
+                                    class: "btn-secondary small",
+                                    r#type: "button",
+                                    disabled: busy(),
+                                    onclick: move |_| {
+                                        if busy() {
+                                            return;
+                                        }
+                                        busy.set(true);
+                                        status.set(
+                                            i18n.t("Waiting for administrator authorization...")
+                                                .to_string(),
+                                        );
+                                        spawn(async move {
+                                            let result = tokio::task::spawn_blocking(
+                                                crate::services::proxy_core::remove_fake_dns_authorization,
+                                            )
+                                            .await;
+                                            match result {
+                                                Ok(Ok(())) => {
+                                                    fake_dns_authorized_state.set(
+                                                        crate::services::proxy_core::fake_dns_authorized(),
+                                                    );
+                                                    status.set(
+                                                        i18n.t("FakeDNS authorization removed. Restart the core to restore the normal DNS.")
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Ok(Err(error)) => status.set(error),
+                                                Err(error) => status.set(error.to_string()),
+                                            }
+                                            busy.set(false);
+                                        });
+                                    },
+                                    i { class: "fa-solid fa-trash-can" }
+                                    "{i18n.t(\"Remove authorization\")}"
+                                }
+                                button {
+                                    class: "btn-secondary small",
+                                    r#type: "button",
+                                    disabled: busy(),
+                                    onclick: move |_| {
+                                        if busy() {
+                                            return;
+                                        }
+                                        busy.set(true);
+                                        status.set(
+                                            i18n.t("Waiting for administrator authorization...")
+                                                .to_string(),
+                                        );
+                                        spawn(async move {
+                                            let result = tokio::task::spawn_blocking(
+                                                crate::services::proxy_core::install_fake_dns_authorization,
+                                            )
+                                            .await;
+                                            match result {
+                                                Ok(Ok(())) => {
+                                                    fake_dns_authorized_state.set(
+                                                        crate::services::proxy_core::fake_dns_authorized(),
+                                                    );
+                                                    status.set(
+                                                        i18n.t("FakeDNS authorization installed. Restart the core to apply it.")
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Ok(Err(error)) => status.set(error),
+                                                Err(error) => status.set(error.to_string()),
+                                            }
+                                            busy.set(false);
+                                        });
+                                    },
+                                    i { class: "fa-solid fa-key" }
+                                    "{i18n.t(\"Authorize FakeDNS\")}"
+                                }
+                            }
+                        }
+                        p { class: "settings-hint",
+                            i { class: "fa-solid fa-circle-info" }
+                            "{i18n.t(\"One-time administrator prompt. It installs a scoped polkit rule for systemd-resolved; later core starts do not ask again.\")}"
+                        }
+                    }
+
                     div { class: "setting-divider", "{i18n.t(\"Logging\")}" }
                     div { class: "setting-item",
                         div { class: "setting-info",
@@ -747,6 +849,12 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                         p { class: "settings-hint",
                             i { class: "fa-solid fa-circle-info" }
                             {i18n.t("When IPv6 is enabled a 2001:2::/48 pool is added automatically.")}
+                        }
+                        if arch_linux {
+                            p { class: "settings-hint",
+                                i { class: "fa-solid fa-triangle-exclamation" }
+                                {i18n.t("On Arch Linux, authorize the system DNS takeover once in Settings → General. Until then FakeDNS cannot capture system DNS; core starts never ask for a password.")}
+                            }
                         }
                     }
                 },

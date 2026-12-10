@@ -690,6 +690,32 @@ fn publish_node_results(
         let mut exits = shared.exits;
         exits.write().insert(key.to_string(), exit.clone());
     }
+    if selection.contains(NodeCheck::Ippure) {
+        // The Proxies card reads the same human/bot signals as the Network
+        // page; a background check should refresh it too.
+        let mut human_ratios = shared.human_ratios;
+        let mut bot_ratios = shared.bot_ratios;
+        match probe.ippure.as_ref().and_then(|ippure| ippure.human_ratio) {
+            Some(ratio) => {
+                human_ratios
+                    .write()
+                    .insert(key.to_string(), format!("{ratio:.1}%"));
+            }
+            None => {
+                human_ratios.write().remove(key);
+            }
+        }
+        match probe.ippure.as_ref().and_then(|ippure| ippure.bot_ratio) {
+            Some(ratio) => {
+                bot_ratios
+                    .write()
+                    .insert(key.to_string(), format!("{ratio:.1}%"));
+            }
+            None => {
+                bot_ratios.write().remove(key);
+            }
+        }
+    }
 
     shared.update(key, |results| {
         if latency_selected || exit_selected {
@@ -733,6 +759,12 @@ fn publish_node_failure(
             .write()
             .insert(key.to_string(), "Failed".to_string());
         packet_losses.write().remove(key);
+    }
+    if selection.contains(NodeCheck::Ippure) {
+        let mut human_ratios = shared.human_ratios;
+        let mut bot_ratios = shared.bot_ratios;
+        human_ratios.write().remove(key);
+        bot_ratios.write().remove(key);
     }
     shared.update(key, |results| {
         if selection.contains(NodeCheck::Latency) || selection.contains(NodeCheck::GoogleExit) {
@@ -979,6 +1011,9 @@ async fn test_nodes(
     let NodeTestTarget {
         subscription, keys, ..
     } = target;
+    let subscription_id = subscription.id;
+    let engine = proxy_core.active_engine(database);
+    let persist_database = Arc::clone(database);
     let generation = shared.current_generation();
     for key in &keys {
         for check in NodeCheck::ALL {
@@ -1030,9 +1065,32 @@ async fn test_nodes(
         match outcome {
             Ok(probe) => {
                 publish_node_results(&key, &probe, selection, shared);
+                if selection.contains(NodeCheck::Ippure) {
+                    let (human, bot) = probe.ippure.as_ref().map_or((None, None), |ippure| {
+                        (ippure.human_ratio, ippure.bot_ratio)
+                    });
+                    let _ = persist_database.record_node_ippure(
+                        subscription_id,
+                        &engine,
+                        &key,
+                        human,
+                        bot,
+                    );
+                }
                 results.insert(key.clone(), probe);
             }
-            Err(error) => publish_node_failure(&key, &error, selection, shared),
+            Err(error) => {
+                publish_node_failure(&key, &error, selection, shared);
+                if selection.contains(NodeCheck::Ippure) {
+                    let _ = persist_database.record_node_ippure(
+                        subscription_id,
+                        &engine,
+                        &key,
+                        None,
+                        None,
+                    );
+                }
+            }
         }
         for check in NodeCheck::ALL {
             if selection.contains(check) {

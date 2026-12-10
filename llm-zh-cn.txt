@@ -1,17 +1,17 @@
 # cloack-dx 项目工程规范与 LLM 重构指引
 
 > **项目简介**：cloack-dx 是一款集成 xray-core 与 sing-box 的代理客户端，优先适配 Debian GNOME 桌面环境。
-> **核心任务**：AI 编程助手须严格将 `ui-mockups/` 目录下的 HTML/CSS 原型作为 UI 设计和交互的唯一权威参考（Single Source of Truth），使用 Rust 桌面 UI 框架 Dioxus 将其重构成高性能的纯 Rust 客户端应用。
+> **核心任务**：AI 编程助手须将 `src/components/` 下现有的 Dioxus 组件与 `assets/themes/` 下的主题样式作为 UI 设计和交互的唯一权威参考（Single Source of Truth），并在高性能的纯 Rust Dioxus 桌面应用中继续扩展它们。
 
 ---
 
 ## 1. UI 转换与架构规范 (UI Transformation & Architecture Rules)
 
 1. **纯 Rust DOM 映射**：
-   - 将 HTML 结构直接映射为 Dioxus 的 `rsx!` 宏定义。
-   - 保留 HTML 中的所有 CSS 类名（如 Tailwind CSS 类或内联样式），直接无缝映射至 `rsx!` 中。
+   - 保持现有组件结构，新 UI 通过 `src/components/` 下的 Dioxus `rsx!` 组件组合实现。
+   - 在 `rsx!` 中沿用共享的 CSS 类名，并在 `assets/themes/` 中维护对应样式。
 2. **状态与交互绑定**：
-   - 将 HTML 原型中的所有 JS 交互（如点击事件, Tab 切换, 弹窗显隐等）转换为 Dioxus 的 `use_signal` 或全局状态管理。
+   - 交互（点击事件、Tab 切换、弹窗显隐等）使用 Dioxus 的 signal/context，不引入脚本驱动的状态。
    - 禁止在 UI 中硬编码（Hardcode）任何假数据，所有节点列表、延迟数值、Google 出口地标记等必须替换为绑定 Rust Struct 的动态数据渲染。
 3. **组件化拆分原则 (重要)**：
    - **严禁将所有代码堆砌在同一个文件中**（如单文件的 `main.rs` 地狱）。

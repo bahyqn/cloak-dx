@@ -1,5 +1,6 @@
 use serde_json::{json, Map, Value};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{
     geo_assets::geo_asset_directory,
@@ -26,6 +27,10 @@ pub struct PreparedConfig {
     /// Present when the config carries every subscription node behind a
     /// balancer, so switching nodes only has to override that balancer.
     pub hot_switch: Option<HotSwitch>,
+    /// Interface and DNS address the app should install as the system resolver
+    /// for FakeDNS. Present only when the app also installed the managed DNS
+    /// configuration, which never falls back to the system resolver.
+    pub fake_dns_takeover: Option<(String, String)>,
 }
 
 /// Runtime information needed to move the running core to another node.
@@ -152,6 +157,7 @@ pub fn prepare_with_settings(
         node_name,
         api_port,
         hot_switch,
+        fake_dns_takeover: fake_dns_takeover(settings),
     })
 }
 
@@ -160,6 +166,7 @@ pub fn prepare_with_settings(
 /// Unlike [`prepare`], every inbound is rebound to a local ephemeral port. This
 /// lets a test instance run next to the main core (or another test) even when
 /// the subscription ships a full Xray config with fixed inbound ports.
+#[cfg(test)]
 pub fn prepare_for_test(
     raw_subscription: &str,
     selected_node_key: Option<&str>,
@@ -167,31 +174,75 @@ pub fn prepare_for_test(
     http_port: u16,
     settings: &XraySettings,
 ) -> Result<PreparedConfig, String> {
+    prepare_for_test_with_interface(
+        raw_subscription,
+        selected_node_key,
+        socks_port,
+        http_port,
+        settings,
+        false,
+    )
+}
+
+/// Like [`prepare_for_test`], optionally binding the test core's dial to the
+/// physical interface so a running TUN does not capture it.
+pub fn prepare_for_test_with_interface(
+    raw_subscription: &str,
+    selected_node_key: Option<&str>,
+    socks_port: u16,
+    http_port: u16,
+    settings: &XraySettings,
+    bind_interface: bool,
+) -> Result<PreparedConfig, String> {
     let payload = decode_subscription(raw_subscription);
-    if let Ok(value) = serde_json::from_str::<Value>(&payload) {
+    let mut prepared = if let Ok(value) = serde_json::from_str::<Value>(&payload) {
         if is_xray_config(&value) {
-            return prepare_test_config(value, socks_port, http_port);
+            prepare_test_config(value, socks_port, http_port)?
+        } else {
+            prepare_test_uri(&payload, selected_node_key, socks_port, http_port, settings)?
+        }
+    } else {
+        prepare_test_uri(&payload, selected_node_key, socks_port, http_port, settings)?
+    };
+    if bind_interface {
+        bind_test_outbounds(&mut prepared.config);
+        if fake_dns_active(settings) {
+            // A running FakeDNS takeover would otherwise hand this core a
+            // fake address for its own node; resolve the node through the real
+            // system upstream before the core starts.
+            resolve_test_outbound_addresses(&mut prepared.config, settings);
         }
     }
+    Ok(prepared)
+}
 
+/// Builds a test core from a node-link subscription list.
+fn prepare_test_uri(
+    payload: &str,
+    selected_node_key: Option<&str>,
+    socks_port: u16,
+    http_port: u16,
+    settings: &XraySettings,
+) -> Result<PreparedConfig, String> {
     // Test cores only probe latency/throughput, so they skip the geo routing
     // used by a real node. That avoids loading the geo databases in every
     // temporary core (up to 30 at once). The transport options stay, because
     // they decide whether the node carries traffic in the real core at all.
     let settings = test_settings(settings);
-    let uri = select_proxy_uri(&payload, selected_node_key)?;
+    let uri = select_proxy_uri(payload, selected_node_key)?;
     let (mut outbound, node_name) = outbound_from_uri(&uri)?;
     apply_mux(&mut outbound, &settings);
+    let config = base_config(
+        vec![outbound],
+        socks_port,
+        http_port,
+        None,
+        json!({"domainStrategy": "AsIs", "rules": []}),
+        &settings,
+        None,
+    );
     Ok(PreparedConfig {
-        config: base_config(
-            vec![outbound],
-            socks_port,
-            http_port,
-            None,
-            json!({"domainStrategy": "AsIs", "rules": []}),
-            &settings,
-            None,
-        ),
+        config,
         socks_port: Some(socks_port),
         http_port: Some(http_port),
         lan_socks_port: None,
@@ -199,6 +250,7 @@ pub fn prepare_for_test(
         node_name,
         api_port: None,
         hot_switch: None,
+        fake_dns_takeover: None,
     })
 }
 
@@ -222,6 +274,306 @@ fn test_settings(settings: &XraySettings) -> XraySettings {
         tun_enabled: false,
         ..settings.clone()
     }
+}
+
+/// Binds a temporary core's proxy outbounds to the physical interface.
+///
+/// While the main core runs with TUN, its default routes capture every process
+/// on the machine, including a temporary test core's connection to its node.
+/// That dial would enter the main TUN instead of reaching the node directly,
+/// which makes every latency/speed test fail until the main core is stopped.
+/// `sockopt.interface` forces the test core's outbound sockets out the physical
+/// NIC, mirroring the main core's `autoOutboundsInterface`.
+fn bind_test_outbounds(config: &mut Value) {
+    let Some(interface) = default_outbound_interface() else {
+        return;
+    };
+    let Some(outbounds) = config.get_mut("outbounds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for outbound in outbounds {
+        let Some(object) = outbound.as_object_mut() else {
+            continue;
+        };
+        let protocol = object
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !PROXY_PROTOCOLS.contains(&protocol)
+            && object.get("tag").and_then(Value::as_str) != Some(FRAGMENT_TAG)
+        {
+            // The fragment outbound performs the real dial when dialerProxy is
+            // in use, so it needs the binding as well.
+            continue;
+        }
+        // A subscription-provided interface always wins.
+        let stream = object
+            .entry("streamSettings".to_string())
+            .or_insert_with(|| json!({}));
+        let Some(stream) = stream.as_object_mut() else {
+            continue;
+        };
+        let sockopt = stream
+            .entry("sockopt".to_string())
+            .or_insert_with(|| json!({}));
+        let Some(sockopt) = sockopt.as_object_mut() else {
+            continue;
+        };
+        if !sockopt.contains_key("interface") {
+            sockopt.insert("interface".to_string(), json!(interface));
+        }
+    }
+}
+
+/// Replaces test-outbound hostnames with addresses resolved through the real
+/// system upstream.
+///
+/// When FakeDNS is active the system resolver is taken over; a temporary core
+/// that resolves its own node through it can receive a synthetic address and
+/// then dial something that only exists inside the main TUN. Querying the
+/// upstream the system would have used, directly over UDP, bypasses resolved
+/// and FakeDNS. TLS/Reality server names are untouched, so certificate
+/// verification still uses the hostname.
+fn resolve_test_outbound_addresses(config: &mut Value, settings: &XraySettings) {
+    let Some(upstream) = system_resolver_address(settings) else {
+        return;
+    };
+    // A public upstream would itself be captured by the running TUN; leave the
+    // hostname to the main core's scoped DNS in that case.
+    if !upstream_is_direct(&upstream) {
+        return;
+    }
+    let Some(outbounds) = config.get_mut("outbounds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for outbound in outbounds {
+        let Some(object) = outbound.as_object_mut() else {
+            continue;
+        };
+        let protocol = object
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !PROXY_PROTOCOLS.contains(&protocol) {
+            continue;
+        }
+        let Some(outbound_settings) = object.get_mut("settings").and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        if let Some(address) = outbound_settings.get_mut("address") {
+            resolve_address(address, &upstream);
+        }
+        for key in ["vnext", "servers"] {
+            let Some(entries) = outbound_settings.get_mut(key).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for entry in entries {
+                if let Some(address) = entry.get_mut("address") {
+                    resolve_address(address, &upstream);
+                }
+            }
+        }
+    }
+}
+
+fn resolve_address(address: &mut Value, upstream: &str) {
+    let Some(host) = address.as_str() else {
+        return;
+    };
+    if host.parse::<IpAddr>().is_ok() {
+        return;
+    }
+    if let Some(ip) = resolve_host(host, upstream) {
+        *address = json!(ip.to_string());
+    }
+}
+
+fn upstream_is_direct(upstream: &str) -> bool {
+    match upstream.parse::<IpAddr>() {
+        Ok(IpAddr::V4(address)) => {
+            address.is_private() || address.is_loopback() || address.is_link_local()
+        }
+        Ok(IpAddr::V6(address)) => {
+            address.is_loopback()
+                || address.is_unicast_link_local()
+                || (address.octets()[0] & 0xfe) == 0xfc
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_host(host: &str, upstream: &str) -> Option<IpAddr> {
+    let upstream: IpAddr = upstream.parse().ok()?;
+    dns_query(host, 1, upstream).or_else(|| dns_query(host, 28, upstream))
+}
+
+/// Minimal DNS A/AAAA query, used only to resolve a test node before the test
+/// core starts.
+fn dns_query(host: &str, qtype: u16, upstream: IpAddr) -> Option<IpAddr> {
+    let id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos() as u16)
+        .unwrap_or(0x5a5a);
+    let mut packet = Vec::with_capacity(32 + host.len());
+    packet.extend_from_slice(&id.to_be_bytes());
+    packet.extend_from_slice(&[0x01, 0x00]); // recursion desired
+    packet.extend_from_slice(&1u16.to_be_bytes()); // questions
+    packet.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // answers / authority / additional
+    for label in host.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        packet.push(label.len() as u8);
+        packet.extend_from_slice(label.as_bytes());
+    }
+    packet.push(0);
+    packet.extend_from_slice(&qtype.to_be_bytes());
+    packet.extend_from_slice(&1u16.to_be_bytes()); // class IN
+
+    let bind: SocketAddr = if upstream.is_ipv4() {
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+    } else {
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+    };
+    let socket = UdpSocket::bind(bind).ok()?;
+    socket.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    socket.connect(SocketAddr::new(upstream, 53)).ok()?;
+    socket.send(&packet).ok()?;
+    let mut response = [0u8; 1500];
+    let length = socket.recv(&mut response).ok()?;
+    parse_dns_response(&response[..length], id, qtype)
+}
+
+fn parse_dns_response(response: &[u8], id: u16, qtype: u16) -> Option<IpAddr> {
+    if response.len() < 12 {
+        return None;
+    }
+    if u16::from_be_bytes([response[0], response[1]]) != id {
+        return None;
+    }
+    let flags = u16::from_be_bytes([response[2], response[3]]);
+    // Non-zero RCODE or a truncated reply is not usable.
+    if flags & 0x000f != 0 || flags & 0x0200 != 0 {
+        return None;
+    }
+    let questions = u16::from_be_bytes([response[4], response[5]]);
+    let answers = u16::from_be_bytes([response[6], response[7]]);
+    let mut offset = 12usize;
+    for _ in 0..questions {
+        offset = skip_dns_name(response, offset)?;
+        offset = offset.checked_add(4)?; // type + class
+        if offset > response.len() {
+            return None;
+        }
+    }
+    for _ in 0..answers {
+        offset = skip_dns_name(response, offset)?;
+        if offset + 10 > response.len() {
+            return None;
+        }
+        let record_type = u16::from_be_bytes([response[offset], response[offset + 1]]);
+        let class = u16::from_be_bytes([response[offset + 2], response[offset + 3]]);
+        let data_length = usize::from(u16::from_be_bytes([
+            response[offset + 8],
+            response[offset + 9],
+        ]));
+        offset += 10;
+        if offset + data_length > response.len() {
+            return None;
+        }
+        if class == 1 && record_type == qtype {
+            match qtype {
+                1 if data_length == 4 => {
+                    return Some(IpAddr::V4(Ipv4Addr::new(
+                        response[offset],
+                        response[offset + 1],
+                        response[offset + 2],
+                        response[offset + 3],
+                    )));
+                }
+                28 if data_length == 16 => {
+                    let mut octets = [0u8; 16];
+                    octets.copy_from_slice(&response[offset..offset + 16]);
+                    return Some(IpAddr::V6(Ipv6Addr::from(octets)));
+                }
+                _ => {}
+            }
+        }
+        offset += data_length;
+    }
+    None
+}
+
+fn skip_dns_name(message: &[u8], mut offset: usize) -> Option<usize> {
+    loop {
+        let length = *message.get(offset)?;
+        if length == 0 {
+            return Some(offset + 1);
+        }
+        if length & 0xc0 == 0xc0 {
+            return Some(offset + 2);
+        }
+        if length & 0xc0 != 0 {
+            return None;
+        }
+        offset = offset.checked_add(1 + usize::from(length))?;
+        if offset > message.len() {
+            return None;
+        }
+    }
+}
+
+/// Interface that carries the default route, used to keep a test core's own
+/// dial out of the running core's TUN.
+#[cfg(target_os = "linux")]
+fn default_outbound_interface() -> Option<String> {
+    let routes = std::fs::read_to_string("/proc/net/route").ok()?;
+    default_outbound_interface_from(&routes)
+}
+
+#[cfg(target_os = "linux")]
+fn default_outbound_interface_from(routes: &str) -> Option<String> {
+    let mut best: Option<(u64, String)> = None;
+    for line in routes.lines().skip(1) {
+        let mut fields = line.split_whitespace();
+        let (Some(interface), Some(destination), Some(_gateway), Some(flags)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Ok(flags) = u64::from_str_radix(flags, 16) else {
+            continue;
+        };
+        // Skip RefCnt and Use to reach the metric; Mask follows it.
+        let (Some(_ref_count), Some(_use), Some(metric), Some(mask)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Ok(metric) = metric.parse::<u64>() else {
+            continue;
+        };
+        // RTF_UP = 0x1. A real default route has destination 0.0.0.0 and mask
+        // 0.0.0.0. The TUN's split routes also start with destination 0 but
+        // use /1 masks; treating them as defaults would bind the test core to
+        // the very TUN it must bypass.
+        if destination != "00000000" || mask != "00000000" || flags & 0x1 == 0 {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(best_metric, _)| metric < *best_metric)
+        {
+            best = Some((metric, interface.to_string()));
+        }
+    }
+    best.map(|(_, interface)| interface)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn default_outbound_interface() -> Option<String> {
+    None
 }
 
 fn is_xray_config(value: &Value) -> bool {
@@ -282,6 +634,15 @@ fn prepare_from_config(
     // fragmentation are app-wide switches the user expects to work for every
     // subscription. They are added without replacing anything the config
     // already defines.
+    //
+    // The app only takes over the system resolver when it also installs the
+    // managed DNS configuration. A subscription's own DNS section may use
+    // `localhost`, which would query itself once the takeover is active.
+    let dns_takeover = if settings.tun_enabled && object.get("dns").is_none() {
+        fake_dns_takeover(settings)
+    } else {
+        None
+    };
     if settings.tun_enabled {
         add_tun_to_config(object, settings);
     }
@@ -324,6 +685,7 @@ fn prepare_from_config(
         node_name,
         api_port,
         hot_switch: None,
+        fake_dns_takeover: dns_takeover,
     })
 }
 
@@ -344,7 +706,7 @@ fn add_tun_to_config(object: &mut Map<String, Value>, settings: &XraySettings) {
         match existing {
             Some(tag) => Some(tag),
             None => {
-                inbounds.push(tun_inbound(settings, system_dns_takeover_available()));
+                inbounds.push(tun_inbound(settings));
                 Some("cloak-tun-in".to_string())
             }
         }
@@ -396,7 +758,12 @@ fn add_tun_to_config(object: &mut Map<String, Value>, settings: &XraySettings) {
     // FakeDNS only works through the built-in DNS server, so the managed DNS
     // is only installed when the subscription did not bring its own.
     if object.get("dns").is_none() {
-        if let Some(dns) = managed_dns(settings) {
+        let proxy_domains = object
+            .get("outbounds")
+            .and_then(Value::as_array)
+            .map(|outbounds| outbound_server_domains(outbounds))
+            .unwrap_or_default();
+        if let Some(dns) = managed_dns(settings, &proxy_domains) {
             object.insert("dns".to_string(), dns);
         }
         if let Some(fake_dns) = fake_dns_config(settings) {
@@ -568,6 +935,7 @@ fn prepare_test_config(
         node_name,
         api_port: None,
         hot_switch: None,
+        fake_dns_takeover: None,
     })
 }
 
@@ -761,7 +1129,7 @@ fn base_config(
     let mut inbounds = local_inbounds(socks_port, http_port, lan_ports, settings);
     if settings.tun_enabled {
         if let Some(inbounds) = inbounds.as_array_mut() {
-            inbounds.push(tun_inbound(settings, system_dns_takeover_available()));
+            inbounds.push(tun_inbound(settings));
         }
     }
     // The API inbound lets the app override the balancer without a restart.
@@ -785,6 +1153,7 @@ fn base_config(
     }
     apply_fragment(&mut outbounds, settings);
 
+    let proxy_domains = outbound_server_domains(&outbounds);
     let mut config = json!({
         "log": {"loglevel": settings.log_level},
         "inbounds": inbounds,
@@ -801,7 +1170,7 @@ fn base_config(
         config["policy"] = json!({"system": stats_policy()});
     }
 
-    if let Some(dns) = managed_dns(settings) {
+    if let Some(dns) = managed_dns(settings, &proxy_domains) {
         config["dns"] = dns;
     }
     if let Some(fake_dns) = fake_dns_config(settings) {
@@ -816,24 +1185,168 @@ fn fake_dns_active(settings: &XraySettings) -> bool {
     settings.tun_enabled && settings.fake_dns_enabled
 }
 
-/// Xray can take over systemd-resolved's stub resolver on Linux. A leftover
-/// stub file is not enough: only request takeover when the active resolver
-/// config actually points at the stub listener.
-fn system_dns_takeover_available() -> bool {
-    cfg!(target_os = "linux")
-        && std::fs::read_to_string("/etc/resolv.conf")
-            .map(|contents| uses_systemd_resolved_stub(&contents))
-            .unwrap_or(false)
+/// The TUN interface and DNS address the app should install as the system
+/// resolver for FakeDNS.
+///
+/// FakeDNS only sees a query when the packet enters the TUN, and the system
+/// resolver usually sits on loopback (systemd-resolved's stub) or the LAN
+/// router, so its queries follow a more specific route and never reach the
+/// tunnel. The takeover target must route through the tunnel: the gateway
+/// itself is a local address, so its neighbour is used instead. A `/32`
+/// gateway has no neighbour. The takeover also needs a DNS configuration that
+/// does not fall back to the system resolver, or the nameserver would query
+/// itself.
+pub(crate) fn fake_dns_takeover(settings: &XraySettings) -> Option<(String, String)> {
+    if !cfg!(target_os = "linux") || !fake_dns_active(settings) {
+        return None;
+    }
+    fake_dns_dns_server(settings)?;
+    let interface = settings.tun_name.trim();
+    if interface.is_empty() {
+        return None;
+    }
+
+    let (address, prefix) = settings.tun_gateway.trim().split_once('/')?;
+    let address: Ipv4Addr = address.parse().ok()?;
+    let prefix: u32 = prefix.parse().ok()?;
+    if prefix >= 32 {
+        return None;
+    }
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
+    let next = u32::from(address).checked_add(1)?;
+    if next & mask != u32::from(address) & mask {
+        return None;
+    }
+    Some((interface.to_string(), Ipv4Addr::from(next).to_string()))
 }
 
-fn uses_systemd_resolved_stub(resolv_conf: &str) -> bool {
-    resolv_conf.lines().any(|line| {
-        let mut fields = line.split_whitespace();
-        matches!(fields.next(), Some("nameserver")) && matches!(fields.next(), Some("127.0.0.53"))
-    })
+/// A resolver for the DNS slots that must not use the system resolver.
+///
+/// Once the takeover points the system resolver at the tunnel, a `localhost`
+/// server means "ask the taken-over resolver", which loops back into Xray's
+/// own DNS. Use the user's local resolver when it is an IP-based address
+/// outside the TUN, otherwise the resolver the system would have used.
+fn fake_dns_dns_server(settings: &XraySettings) -> Option<String> {
+    let local = settings.local_dns.trim();
+    if !local.is_empty()
+        && dns_server_needs_no_system_lookup(local)
+        && !dns_server_inside_tun(settings, local)
+    {
+        return Some(local.to_string());
+    }
+    system_resolver_address(settings)
 }
 
-fn tun_inbound(settings: &XraySettings, dns_takeover_available: bool) -> Value {
+/// The host part of an Xray DNS server string (`1.1.1.1:53`,
+/// `https://1.1.1.1/dns-query`, `[2001:db8::1]:53`, ...).
+fn dns_server_host(value: &str) -> &str {
+    let address = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let authority = address.split(['/', '?']).next().unwrap_or("");
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map_or("", |(host, _)| host)
+    } else if let Some((host, _)) = authority.rsplit_once(':') {
+        host
+    } else {
+        authority
+    }
+}
+
+/// Whether Xray can dial this DNS server without resolving a hostname through
+/// the system resolver first.
+fn dns_server_needs_no_system_lookup(value: &str) -> bool {
+    dns_server_host(value).parse::<IpAddr>().is_ok()
+}
+
+/// A resolver inside the TUN prefix would route back into the tunnel and
+/// loop; the takeover target lives there.
+fn dns_server_inside_tun(settings: &XraySettings, value: &str) -> bool {
+    let Ok(address) = dns_server_host(value).parse::<Ipv4Addr>() else {
+        return false;
+    };
+    inside_tun(address, tun_ipv4_network(settings))
+}
+
+/// The resolver the active system configuration forwards to.
+///
+/// systemd-resolved is reached over loopback, so its uplink servers come from
+/// `/run/systemd/resolve/resolv.conf`. Other setups list the real servers in
+/// `/etc/resolv.conf`. Loopback, link-local and TUN-side entries are skipped
+/// because Xray cannot use them without going back through the tunnel (a
+/// previous takeover can leave the TUN address first in the uplink file).
+fn system_resolver_address(settings: &XraySettings) -> Option<String> {
+    let active = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    let uplink =
+        if nameserver_addresses(&active).contains(&IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53))) {
+            std::fs::read_to_string("/run/systemd/resolve/resolv.conf").ok()
+        } else {
+            None
+        };
+    let contents = match uplink.as_deref() {
+        Some(uplink) if !nameserver_addresses(uplink).is_empty() => uplink,
+        _ => active.as_str(),
+    };
+    let addresses = nameserver_addresses(contents);
+    let tun_network = tun_ipv4_network(settings);
+    addresses
+        .iter()
+        .find(|address| {
+            matches!(address, IpAddr::V4(address)
+                if usable_resolver_v4(*address) && !inside_tun(*address, tun_network))
+        })
+        .or_else(|| {
+            addresses.iter().find(
+                |address| matches!(address, IpAddr::V6(address) if usable_resolver_v6(*address)),
+            )
+        })
+        .map(ToString::to_string)
+}
+
+/// The TUN's IPv4 network as `(network, mask)`.
+fn tun_ipv4_network(settings: &XraySettings) -> Option<(u32, u32)> {
+    let (address, prefix) = settings.tun_gateway.trim().split_once('/')?;
+    let address: Ipv4Addr = address.parse().ok()?;
+    let prefix: u32 = prefix.parse().ok()?;
+    if prefix > 32 {
+        return None;
+    }
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
+    Some((u32::from(address) & mask, mask))
+}
+
+fn inside_tun(address: Ipv4Addr, network: Option<(u32, u32)>) -> bool {
+    network.is_some_and(|(network, mask)| u32::from(address) & mask == network)
+}
+
+fn nameserver_addresses(contents: &str) -> Vec<IpAddr> {
+    contents
+        .lines()
+        .filter_map(|line| -> Option<IpAddr> {
+            let mut fields = line.split_whitespace();
+            if fields.next() != Some("nameserver") {
+                return None;
+            }
+            // systemd-resolved can list scoped addresses such as `fe80::1%3`;
+            // those do not parse as an IpAddr and are skipped.
+            fields.next()?.parse().ok()
+        })
+        .collect()
+}
+
+fn usable_resolver_v4(address: Ipv4Addr) -> bool {
+    !address.is_loopback()
+        && !address.is_link_local()
+        && !address.is_unspecified()
+        && !address.is_multicast()
+}
+
+fn usable_resolver_v6(address: Ipv6Addr) -> bool {
+    !address.is_loopback()
+        && !address.is_unicast_link_local()
+        && !address.is_unspecified()
+        && !address.is_multicast()
+}
+
+fn tun_inbound(settings: &XraySettings) -> Value {
     let mut tun = Map::new();
     let name = settings.tun_name.trim();
     if !name.is_empty() {
@@ -848,7 +1361,8 @@ fn tun_inbound(settings: &XraySettings, dns_takeover_available: bool) -> Value {
     tun.insert("gateway".to_string(), Value::Array(gateways));
 
     // This field only takes effect on Windows, where Xray owns the interface
-    // DNS. On Linux the DNS hijack rule below handles TUN DNS traffic.
+    // DNS. On Linux the app configures systemd-resolved itself (see
+    // `fake_dns_takeover`).
     if settings
         .local_dns
         .trim()
@@ -878,12 +1392,6 @@ fn tun_inbound(settings: &XraySettings, dns_takeover_available: bool) -> Value {
         // Without this Xray's own outbound traffic can be routed back into the
         // TUN device and loop forever.
         tun.insert("autoOutboundsInterface".to_string(), json!("auto"));
-    }
-
-    if fake_dns_active(settings) && dns_takeover_available {
-        // The OS resolver usually lives on loopback and would bypass the TUN;
-        // pointing it at the gateway lets FakeDNS see every query.
-        tun.insert("autoSystemDnsToGateway".to_string(), json!(true));
     }
 
     let mut inbound = json!({
@@ -955,12 +1463,63 @@ fn apply_fragment(outbounds: &mut Vec<Value>, settings: &XraySettings) {
     }
 }
 
-fn managed_dns(settings: &XraySettings) -> Option<Value> {
-    let has_geosite = geo_asset_directory().join("geosite.dat").is_file();
-    dns_config(settings, has_geosite)
+/// Hostnames the proxy outbounds dial.
+///
+/// FakeDNS must resolve its own server through the real resolver: once the
+/// taken-over system resolver sends every query into the tunnel, a fake answer
+/// for the node's hostname makes the core dial an address that only exists
+/// inside the tunnel.
+fn outbound_server_domains(outbounds: &[Value]) -> Vec<String> {
+    let mut domains = Vec::new();
+    for outbound in outbounds {
+        let Some(object) = outbound.as_object() else {
+            continue;
+        };
+        let protocol = object
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !PROXY_PROTOCOLS.contains(&protocol) {
+            continue;
+        }
+        let Some(settings) = object.get("settings").and_then(Value::as_object) else {
+            continue;
+        };
+        // Simplified outbounds keep the server at `settings.address`; classic
+        // shapes use `vnext` or `servers`.
+        if let Some(address) = settings.get("address").and_then(Value::as_str) {
+            push_server_domain(&mut domains, address);
+        }
+        for key in ["vnext", "servers"] {
+            let Some(entries) = settings.get(key).and_then(Value::as_array) else {
+                continue;
+            };
+            for entry in entries {
+                if let Some(address) = entry.get("address").and_then(Value::as_str) {
+                    push_server_domain(&mut domains, address);
+                }
+            }
+        }
+    }
+    domains
 }
 
-fn dns_config(settings: &XraySettings, has_geosite: bool) -> Option<Value> {
+fn push_server_domain(domains: &mut Vec<String>, address: &str) {
+    if address.parse::<IpAddr>().is_err() && !domains.iter().any(|domain| domain == address) {
+        domains.push(address.to_string());
+    }
+}
+
+fn managed_dns(settings: &XraySettings, proxy_domains: &[String]) -> Option<Value> {
+    let has_geosite = geo_asset_directory().join("geosite.dat").is_file();
+    dns_config(settings, has_geosite, proxy_domains)
+}
+
+fn dns_config(
+    settings: &XraySettings,
+    has_geosite: bool,
+    proxy_domains: &[String],
+) -> Option<Value> {
     let local_dns = settings.local_dns.trim();
     let remote_dns = settings.remote_dns.trim();
     let fake_dns = fake_dns_active(settings);
@@ -981,18 +1540,39 @@ fn dns_config(settings: &XraySettings, has_geosite: bool) -> Option<Value> {
         }
     }
     bypass_domains.extend(bypass_entries(&settings.bypass_list).domains);
+    if fake_dns {
+        // The proxy's own server hostnames have to resolve through the real
+        // resolver; otherwise the taken-over system resolver answers them with
+        // a fake address and the core cannot connect to its node.
+        bypass_domains.extend(proxy_domains.iter().map(|domain| format!("full:{domain}")));
+    }
     dedupe(&mut bypass_domains);
 
     let mut servers = Vec::new();
 
+    // The takeover points the system resolver at the tunnel, so a `localhost`
+    // server would resolve back into the tunnel and loop. FakeDNS uses the
+    // resolver the system would have used instead.
+    let fake_dns_server = if fake_dns {
+        fake_dns_dns_server(settings)
+    } else {
+        None
+    };
+    let local_fallback = fake_dns_server.as_deref().unwrap_or("localhost");
+
     // Bypassed domains must resolve through the local resolver: the proxy's
     // DNS would answer with an address from the exit's region, which is wrong
     // for traffic that is about to connect directly.
-    let scoped_local = if !local_dns.is_empty() {
+    let scoped_local = if fake_dns {
+        // FakeDNS must use the same explicit resolver as the fallback; the
+        // user's Local DNS is only used when it is loop-free and routable
+        // outside the tunnel (see `fake_dns_dns_server`).
+        Some(local_fallback)
+    } else if !local_dns.is_empty() {
         Some(local_dns)
-    } else if fake_dns || !remote_dns.is_empty() {
+    } else if !remote_dns.is_empty() {
         // With no local server configured, the system resolver still has to
-        // answer bypassed domains instead of the fake/remote one.
+        // answer bypassed domains instead of the remote one.
         Some("localhost")
     } else {
         None
@@ -1018,11 +1598,11 @@ fn dns_config(settings: &XraySettings, has_geosite: bool) -> Option<Value> {
         servers.push(json!(remote_dns));
     }
 
-    // Without a remote resolver the system resolver is the final fallback for
+    // Without a remote resolver the local resolver is the final fallback for
     // everything that was not bypassed. With one, using the system resolver as
     // a fallback would leak those queries.
     if remote_dns.is_empty() || fake_dns {
-        servers.push(json!("localhost"));
+        servers.push(json!(local_fallback));
     }
 
     Some(json!({
@@ -2816,7 +3396,7 @@ mod tests {
             fake_dns_enabled: true,
             ..XraySettings::default()
         };
-        let tun = tun_inbound(&fake_dns, false);
+        let tun = tun_inbound(&fake_dns);
         assert_eq!(tun["sniffing"]["enabled"], true);
         assert_eq!(tun["sniffing"]["destOverride"], json!(["fakedns"]));
     }
@@ -2906,7 +3486,7 @@ mod tests {
             bypass_list: "example.com".to_string(),
             ..XraySettings::default()
         };
-        let dns = dns_config(&settings, false).unwrap();
+        let dns = dns_config(&settings, false, &[]).unwrap();
         let servers = dns["servers"].as_array().unwrap();
 
         assert_eq!(servers[0]["address"], "223.5.5.5");
@@ -2926,7 +3506,7 @@ mod tests {
             bypass_private: false,
             ..XraySettings::default()
         };
-        let dns = dns_config(&settings, true).unwrap();
+        let dns = dns_config(&settings, true, &[]).unwrap();
 
         assert_eq!(dns["servers"], json!(["1.1.1.1"]));
     }
@@ -2936,14 +3516,133 @@ mod tests {
         let settings = XraySettings {
             tun_enabled: true,
             fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
             remote_dns: "1.1.1.1".to_string(),
             ..XraySettings::default()
         };
-        let dns = dns_config(&settings, true).unwrap();
+        let dns = dns_config(&settings, true, &[]).unwrap();
         let servers = dns["servers"].as_array().unwrap();
 
         assert!(servers.iter().any(|server| server == "fakedns"));
         assert!(!servers.iter().any(|server| server == "1.1.1.1"));
+    }
+
+    #[test]
+    fn fake_dns_avoids_the_system_resolver_in_its_dns_config() {
+        let settings = XraySettings {
+            tun_enabled: true,
+            fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
+            ..XraySettings::default()
+        };
+        let dns = dns_config(&settings, true, &[]).unwrap();
+        let servers = dns["servers"].as_array().unwrap();
+
+        // Xray's takeover points system DNS at the TUN gateway. A localhost
+        // server would resolve back into the tunnel, so Xray refuses to start;
+        // both the scoped resolver and the fallback must be explicit.
+        assert_eq!(servers[0]["address"], "223.5.5.5");
+        assert!(servers.iter().all(|server| server != "localhost"));
+        assert_eq!(servers.last().unwrap(), "223.5.5.5");
+    }
+
+    #[test]
+    fn fake_dns_takeover_uses_the_gateway_neighbour() {
+        let settings = XraySettings {
+            tun_enabled: true,
+            fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
+            tun_gateway: "10.0.0.1/16".to_string(),
+            ..XraySettings::default()
+        };
+
+        assert_eq!(
+            fake_dns_takeover(&settings),
+            if cfg!(target_os = "linux") {
+                Some(("cloak0".to_string(), "10.0.0.2".to_string()))
+            } else {
+                None
+            }
+        );
+    }
+
+    #[test]
+    fn a_local_dns_inside_the_tun_is_not_used_as_the_bypass_resolver() {
+        let settings = XraySettings {
+            tun_enabled: true,
+            fake_dns_enabled: true,
+            local_dns: "10.0.0.2".to_string(),
+            ..XraySettings::default()
+        };
+
+        // 10.0.0.2 is the takeover target for a 10.0.0.1/16 gateway; using it
+        // as the scoped resolver would route back into the tunnel.
+        assert!(fake_dns_dns_server(&settings).is_none_or(|server| server != "10.0.0.2"));
+
+        let dns = dns_config(&settings, true, &[]).unwrap();
+        let servers = dns["servers"].as_array().unwrap();
+        assert!(servers
+            .iter()
+            .all(|server| server["address"] != "10.0.0.2" && server != "10.0.0.2"));
+    }
+
+    #[test]
+    fn dns_servers_that_need_a_system_lookup_are_rejected_for_takeover() {
+        assert!(dns_server_needs_no_system_lookup("223.5.5.5"));
+        assert!(dns_server_needs_no_system_lookup("223.5.5.5:5353"));
+        assert!(dns_server_needs_no_system_lookup("tcp://8.8.8.8"));
+        assert!(dns_server_needs_no_system_lookup(
+            "https://1.1.1.1/dns-query"
+        ));
+        assert!(dns_server_needs_no_system_lookup("[2001:db8::1]:53"));
+        assert!(!dns_server_needs_no_system_lookup("localhost"));
+        assert!(!dns_server_needs_no_system_lookup("dns.google:853"));
+        assert!(!dns_server_needs_no_system_lookup(
+            "https://dns.google/dns-query"
+        ));
+    }
+
+    #[test]
+    fn fake_dns_resolves_proxy_server_hostnames_locally() {
+        let settings = XraySettings {
+            tun_enabled: true,
+            fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
+            ..XraySettings::default()
+        };
+        let domains = vec!["node.example".to_string()];
+        let dns = dns_config(&settings, true, &domains).unwrap();
+        let servers = dns["servers"].as_array().unwrap();
+
+        assert!(servers[0]["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|domain| domain == "full:node.example"));
+    }
+
+    #[test]
+    fn proxy_outbounds_report_their_server_hostnames() {
+        let outbounds = vec![
+            json!({"protocol": "vless", "settings": {"vnext": [{"address": "node.example"}]}}),
+            json!({"protocol": "trojan", "settings": {"servers": [{"address": "198.51.100.7"}]}}),
+            json!({"protocol": "socks", "settings": {"servers": [{"address": "proxy.example"}]}}),
+            json!({"protocol": "freedom", "settings": {}}),
+        ];
+
+        assert_eq!(
+            outbound_server_domains(&outbounds),
+            vec!["node.example".to_string(), "proxy.example".to_string()]
+        );
+    }
+
+    #[test]
+    fn nameserver_lines_are_parsed_and_scoped_addresses_are_ignored() {
+        assert_eq!(
+            nameserver_addresses("# managed\nnameserver 127.0.0.53\nnameserver fe80::1%2\n"),
+            vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 53))]
+        );
+        assert!(nameserver_addresses("search example.com\n").is_empty());
     }
 
     #[test]
@@ -3067,12 +3766,12 @@ mod tests {
             ipv6_enabled: false,
             ..XraySettings::default()
         };
-        let dns = dns_config(&settings, true).unwrap();
+        let dns = dns_config(&settings, true, &[]).unwrap();
         assert_eq!(dns["queryStrategy"], "UseIPv4");
         assert_eq!(dns["servers"], json!(["localhost"]));
 
         // Nothing to configure with IPv6 on, no local DNS, and no FakeDNS.
-        assert!(dns_config(&XraySettings::default(), true).is_none());
+        assert!(dns_config(&XraySettings::default(), true, &[]).is_none());
     }
 
     #[test]
@@ -3081,7 +3780,7 @@ mod tests {
             local_dns: "223.5.5.5".to_string(),
             ..XraySettings::default()
         };
-        let dns = dns_config(&settings, true).unwrap();
+        let dns = dns_config(&settings, true, &[]).unwrap();
         let servers = dns["servers"].as_array().unwrap();
 
         assert_eq!(servers[0]["address"], "223.5.5.5");
@@ -3101,7 +3800,7 @@ mod tests {
         };
         assert!(fake_dns_config(&without_tun).is_none());
         // FakeDNS alone changes nothing, so no DNS section is emitted.
-        assert!(dns_config(&without_tun, true).is_none());
+        assert!(dns_config(&without_tun, true, &[]).is_none());
 
         let settings = XraySettings {
             tun_enabled: true,
@@ -3112,7 +3811,7 @@ mod tests {
         assert_eq!(fake_dns[0]["ipPool"], "198.18.0.0/15");
         assert_eq!(fake_dns[1]["ipPool"], "2001:2::/48");
 
-        let dns = dns_config(&settings, true).unwrap();
+        let dns = dns_config(&settings, true, &[]).unwrap();
         assert!(dns["servers"]
             .as_array()
             .unwrap()
@@ -3136,7 +3835,7 @@ mod tests {
         let fake_dns = fake_dns_config(&settings).unwrap();
         assert_eq!(fake_dns["ipPool"], "198.18.0.0/15");
         assert_eq!(
-            dns_config(&settings, true).unwrap()["queryStrategy"],
+            dns_config(&settings, true, &[]).unwrap()["queryStrategy"],
             "UseIPv4"
         );
     }
@@ -3148,7 +3847,7 @@ mod tests {
             fake_dns_enabled: true,
             ..XraySettings::default()
         };
-        let inbound = tun_inbound(&settings, true);
+        let inbound = tun_inbound(&settings);
 
         assert_eq!(inbound["protocol"], "tun");
         assert_eq!(inbound["settings"]["name"], "cloak0");
@@ -3160,7 +3859,7 @@ mod tests {
             inbound["settings"]["autoSystemRoutingTable"],
             json!(["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"])
         );
-        assert_eq!(inbound["settings"]["autoSystemDnsToGateway"], true);
+        assert_eq!(inbound["settings"]["autoOutboundsInterface"], "auto");
         assert_eq!(inbound["sniffing"]["enabled"], true);
         assert!(inbound["sniffing"]["destOverride"]
             .as_array()
@@ -3170,29 +3869,48 @@ mod tests {
     }
 
     #[test]
-    fn fake_dns_only_takes_over_the_system_resolver_when_available() {
+    fn the_tun_dns_field_keeps_the_windows_local_dns() {
         let settings = XraySettings {
             tun_enabled: true,
             fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
             ..XraySettings::default()
         };
+        let inbound = tun_inbound(&settings);
 
-        let without_takeover = tun_inbound(&settings, false);
-        assert!(without_takeover["settings"]
-            .get("autoSystemDnsToGateway")
-            .is_none());
-
-        let with_takeover = tun_inbound(&settings, true);
-        assert_eq!(with_takeover["settings"]["autoSystemDnsToGateway"], true);
+        assert_eq!(inbound["settings"]["dns"], json!(["223.5.5.5"]));
+        // The system resolver is configured by the app, not by Xray; asking
+        // Xray for a takeover would block on systemd-resolved authorization
+        // (and on the revert at shutdown).
+        assert!(inbound["settings"].get("autoSystemDnsToGateway").is_none());
     }
 
     #[test]
-    fn system_dns_takeover_requires_the_active_resolver_to_use_resolved_stub() {
-        assert!(uses_systemd_resolved_stub(
-            "# Generated by systemd-resolved\nnameserver 127.0.0.53\n"
-        ));
-        assert!(!uses_systemd_resolved_stub("nameserver 10.0.0.2\n"));
-        assert!(!uses_systemd_resolved_stub("nameserver 192.168.1.1\n"));
+    fn fake_dns_takeover_is_only_returned_for_active_fake_dns() {
+        let fake = XraySettings {
+            tun_enabled: true,
+            fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
+            ..XraySettings::default()
+        };
+        assert_eq!(
+            fake_dns_takeover(&fake).is_some(),
+            cfg!(target_os = "linux")
+        );
+
+        let no_fake_dns = XraySettings {
+            tun_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
+            ..XraySettings::default()
+        };
+        assert!(fake_dns_takeover(&no_fake_dns).is_none());
+
+        let no_tun = XraySettings {
+            fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
+            ..XraySettings::default()
+        };
+        assert!(fake_dns_takeover(&no_tun).is_none());
     }
 
     #[test]
@@ -3202,14 +3920,13 @@ mod tests {
             ipv6_enabled: false,
             ..XraySettings::default()
         };
-        let inbound = tun_inbound(&settings, false);
+        let inbound = tun_inbound(&settings);
 
         assert_eq!(inbound["settings"]["gateway"], json!(["10.0.0.1/16"]));
         assert_eq!(
             inbound["settings"]["autoSystemRoutingTable"],
             json!(["0.0.0.0/1", "128.0.0.0/1"])
         );
-        assert!(inbound["settings"].get("autoSystemDnsToGateway").is_none());
     }
 
     #[test]
@@ -3219,7 +3936,7 @@ mod tests {
             tun_strict_route: false,
             ..XraySettings::default()
         };
-        let inbound = tun_inbound(&settings, false);
+        let inbound = tun_inbound(&settings);
 
         assert_eq!(
             inbound["settings"]["autoSystemRoutingTable"],
@@ -3235,7 +3952,7 @@ mod tests {
             tun_strict_route: true,
             ..XraySettings::default()
         };
-        let inbound = tun_inbound(&settings, false);
+        let inbound = tun_inbound(&settings);
 
         assert!(inbound["settings"].get("autoSystemRoutingTable").is_none());
         assert!(inbound["settings"].get("autoOutboundsInterface").is_none());
@@ -3349,9 +4066,146 @@ mod tests {
             .unwrap();
 
         assert!(proxy.get("mux").is_none());
-        assert!(proxy["streamSettings"].get("sockopt").is_none());
+        // The test core still binds its dial to the physical interface so a
+        // running TUN cannot capture it, but no fragment dialer is added.
+        assert!(proxy["streamSettings"]
+            .get("sockopt")
+            .and_then(|sockopt| sockopt.get("dialerProxy"))
+            .is_none());
         assert!(!outbounds
             .iter()
             .any(|outbound| outbound["tag"] == FRAGMENT_TAG));
+    }
+
+    #[test]
+    fn fake_dns_scopes_a_generated_node_hostname_to_the_real_resolver() {
+        let settings = XraySettings {
+            tun_enabled: true,
+            fake_dns_enabled: true,
+            local_dns: "223.5.5.5".to_string(),
+            ..XraySettings::default()
+        };
+        let prepared = prepare_with_settings(
+            "vless://id@node.example:443?security=tls#A",
+            None,
+            2080,
+            2081,
+            None,
+            None,
+            &settings,
+        )
+        .unwrap();
+        let servers = prepared.config["dns"]["servers"].as_array().unwrap();
+
+        assert!(servers[0]["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|domain| domain == "full:node.example"));
+        // The node host must not reach the fakedns server.
+        assert_eq!(servers[0]["skipFallback"], true);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tun_split_routes_are_not_mistaken_for_the_default_route() {
+        let routes =
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+cloak0\t00000000\t00000000\t0001\t0\t0\t1\t00000080\t0\t0\t0\n\
+wlo1\t00000000\t010AA8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+cloak0\t00000080\t00000000\t0001\t0\t0\t1\t00000080\t0\t0\t0\n";
+        assert_eq!(
+            default_outbound_interface_from(routes).as_deref(),
+            Some("wlo1")
+        );
+    }
+
+    #[test]
+    fn test_cores_bind_their_dial_to_the_default_interface() {
+        let Some(interface) = default_outbound_interface() else {
+            // No default route in this environment; nothing to bind.
+            return;
+        };
+        let mut prepared = prepare_for_test(
+            "vless://id@a.example:443#A",
+            None,
+            2080,
+            2081,
+            &XraySettings::default(),
+        )
+        .unwrap();
+        bind_test_outbounds(&mut prepared.config);
+        let proxy = prepared.config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|outbound| outbound["protocol"] == "vless")
+            .unwrap();
+
+        assert_eq!(
+            proxy["streamSettings"]["sockopt"]["interface"],
+            json!(interface)
+        );
+    }
+
+    #[test]
+    fn test_cores_bind_the_fragment_dialer_too() {
+        let Some(interface) = default_outbound_interface() else {
+            return;
+        };
+        let settings = XraySettings {
+            fragment_enabled: true,
+            ..XraySettings::default()
+        };
+        let mut prepared =
+            prepare_for_test("vless://id@a.example:443#A", None, 2080, 2081, &settings).unwrap();
+        bind_test_outbounds(&mut prepared.config);
+        let fragment = prepared.config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|outbound| outbound["tag"] == FRAGMENT_TAG)
+            .unwrap();
+
+        assert_eq!(
+            fragment["streamSettings"]["sockopt"]["interface"],
+            json!(interface)
+        );
+    }
+
+    #[test]
+    fn dns_responses_are_parsed_for_test_node_resolution() {
+        let mut response = vec![
+            0x12, 0x34, // id
+            0x81, 0x80, // response, recursion available
+            0x00, 0x01, // questions
+            0x00, 0x01, // answers
+            0x00, 0x00, 0x00, 0x00, // authority, additional
+        ];
+        // Question: node.example A IN
+        response.extend_from_slice(&[
+            4, b'n', b'o', b'd', b'e', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+        ]);
+        response.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+        // Answer: pointer to the question name, A IN, TTL 60, 203.0.113.7
+        response.extend_from_slice(&[
+            0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 203, 0, 113, 7,
+        ]);
+
+        assert_eq!(
+            parse_dns_response(&response, 0x1234, 1),
+            Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)))
+        );
+        // A mismatched transaction id is ignored.
+        assert_eq!(parse_dns_response(&response, 0x9999, 1), None);
+    }
+
+    #[test]
+    fn only_direct_dns_upstreams_are_queried_for_test_nodes() {
+        assert!(upstream_is_direct("192.168.10.1"));
+        assert!(upstream_is_direct("127.0.0.1"));
+        assert!(upstream_is_direct("fd00::1"));
+        assert!(!upstream_is_direct("8.8.8.8"));
+        assert!(!upstream_is_direct("2001:4860:4860::8888"));
     }
 }

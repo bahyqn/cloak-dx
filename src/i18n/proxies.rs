@@ -56,6 +56,8 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Exit region", "出口区域"),
     ("Speed Test", "速度测试"),
     ("Speed test for", "速度测试："),
+    ("IPPure human share of the exit", "IPPure 真人流量占比"),
+    ("IPPure bot share of the exit", "IPPure 机器人流量占比"),
     ("Failed", "失败"),
     ("Latency test failed", "延迟测试失败"),
     ("Speed test failed", "速度测试失败"),

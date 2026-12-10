@@ -216,6 +216,33 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "When IPv6 is enabled a 2001:2::/48 pool is added automatically.",
         "启用 IPv6 时会自动添加 2001:2::/48 地址池。",
     ),
+    (
+        "On Arch Linux, authorize the system DNS takeover once in Settings → General. Until then FakeDNS cannot capture system DNS; core starts never ask for a password.",
+        "在 Arch Linux 上，请先在“设置 → 通用”中授权一次系统 DNS 接管。未授权前 FakeDNS 无法接管系统 DNS；启动核心不会弹出密码框。",
+    ),
+    ("Authorize System DNS Takeover", "授权接管系统 DNS"),
+    (
+        "Authorized. FakeDNS can point systemd-resolved at the TUN without asking for a password.",
+        "已授权。FakeDNS 可以直接让 systemd-resolved 指向 TUN，不再询问密码。",
+    ),
+    (
+        "Not authorized. FakeDNS cannot capture system DNS until you authorize it here.",
+        "未授权。在你于此处授权之前，FakeDNS 无法接管系统 DNS。",
+    ),
+    ("Authorize FakeDNS", "授权 FakeDNS"),
+    ("Remove authorization", "移除授权"),
+    (
+        "FakeDNS authorization removed. Restart the core to restore the normal DNS.",
+        "已移除 FakeDNS 授权。重启核心后恢复系统默认 DNS。",
+    ),
+    (
+        "FakeDNS authorization installed. Restart the core to apply it.",
+        "FakeDNS 授权已安装。重启核心后生效。",
+    ),
+    (
+        "One-time administrator prompt. It installs a scoped polkit rule for systemd-resolved; later core starts do not ask again.",
+        "仅需一次管理员授权。它会为 systemd-resolved 安装一条限定范围的 polkit 规则；之后启动核心不再询问。",
+    ),
     // TUN · TUN Interface
     ("TUN Interface", "TUN 接口"),
     ("Enable TUN mode", "启用 TUN 模式"),

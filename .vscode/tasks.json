@@ -3,37 +3,54 @@
     "tasks": [
         {
             "label": "dx serve",
-            "command": "dx serve --desktop",
-            "type": "shell",
-            "args": [],
+            "command": "dx",
+            "type": "process",
+            "args": ["serve", "--desktop"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "PATH": "${env:HOME}/.cargo/bin:${env:PATH}"
+                }
+            },
             "icon": {
                 "id": "rocket"
             },
-            "problemMatcher": [
-                "$tsc"
-            ],
+            "problemMatcher": [],
             "presentation": {
-                "reveal": "always"
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
             },
             "group": "test"
         },
         {
             "label": "dx build linux64-deb",
-            "command": "dx bundle --desktop --package-types deb",
-            "type": "shell",
+            "command": "dx",
+            "type": "process",
+            "args": ["bundle", "--desktop", "--package-types", "deb"],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "PATH": "${env:HOME}/.cargo/bin:${env:PATH}"
+                }
+            },
             "icon": {
                 "id": "build"
             },
-            "problemMatcher": [
-                "$tsc"
-            ],
+            "problemMatcher": [],
             "group": "build"
         },
         {
             "label": "dx build arch",
-            "command": "dx bundle --desktop --package-types deb && pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD) && cp \"target/dx/cdx/bundle/linux/deb/cdx_${pkgver}_amd64.deb\" packaging/ && cd packaging/arch && makepkg -f -cC",
+            "command": "pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD) && rm -f \"packaging/cdx_${pkgver}_amd64.deb\" && dx bundle --desktop --package-types deb && cp \"target/dx/cdx/bundle/linux/deb/cdx_${pkgver}_amd64.deb\" \"packaging/arch/cdx_${pkgver}_amd64.deb\" && cd packaging/arch && makepkg -f -cC",
             "type": "shell",
             "args": [],
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "PATH": "${env:HOME}/.cargo/bin:${env:PATH}"
+                }
+            },
             "icon": {
                 "id": "build"
             },

@@ -85,6 +85,8 @@ pub fn App() -> Element {
     let packet_losses = use_root_signal(HashMap::<String, String>::new);
     let downloads = use_root_signal(HashMap::<String, String>::new);
     let uploads = use_root_signal(HashMap::<String, String>::new);
+    let human_ratios = use_root_signal(HashMap::<String, String>::new);
+    let bot_ratios = use_root_signal(HashMap::<String, String>::new);
     let exits = use_root_signal(HashMap::<String, GoogleExitResult>::new);
     let testing = use_root_signal(HashMap::<String, TestKind>::new);
     let batch_running = use_root_signal(|| None::<TestKind>);
@@ -148,6 +150,8 @@ pub fn App() -> Element {
         latencies,
         packet_losses,
         exits,
+        human_ratios,
+        bot_ratios,
         network: network_results,
         running: network_running,
         generation: network_generation,
@@ -166,6 +170,8 @@ pub fn App() -> Element {
         packet_losses,
         downloads,
         uploads,
+        human_ratios,
+        bot_ratios,
         exits,
         testing,
         batch_running,
@@ -177,6 +183,8 @@ pub fn App() -> Element {
         latencies,
         packet_losses,
         exits,
+        human_ratios,
+        bot_ratios,
         network: network_results,
         running: network_running,
         generation: network_generation,
@@ -236,6 +244,8 @@ pub fn App() -> Element {
                     packet_losses,
                     downloads,
                     uploads,
+                    human_ratios,
+                    bot_ratios,
                     exits,
                     testing,
                     batch_running,

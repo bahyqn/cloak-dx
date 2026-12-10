@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo build *)",
+      "Bash(target/dx/cdx/debug/linux/app/cdx)",
+      "Bash(pkill -f '^target/dx/cdx/debug/linux/app/cdx$')",
+      "Bash(timeout 40 bash -c 'f=/tmp/claude-1000/-media-lucas-VolumeD-projects-rust-cloak-dx/daf33883-b2b0-4f79-9e1c-8eaff54f0fe5/tasks/bvu7k8uw8.output; before=$\\(stat -c %s \"$f\"\\); while :; do now=$\\(stat -c %s \"$f\"\\); if [ \"$now\" -gt \"$before\" ] && tail -c 800 \"$f\" | grep -q \"Build completed successfully\"; then break; fi; done')",
+      "Bash(timeout 40 bash -c 'f=/tmp/claude-1000/-media-lucas-VolumeD-projects-rust-cloak-dx/daf33883-b2b0-4f79-9e1c-8eaff54f0fe5/tasks/bvu7k8uw8.output; before=$\\(stat -c %s \"$f\"\\); while :; do now=$\\(stat -c %s \"$f\"\\); if [ \"$now\" -gt \"$before\" ] && tail -c 1200 \"$f\" | grep -qE \"Build completed|Build failed\"; then break; fi; done')",
+      "Bash(kill 108281)",
+      "Bash(dx serve *)",
+      "Bash(timeout 60 bash -c 'f=/tmp/claude-1000/-media-lucas-VolumeD-projects-rust-cloak-dx/daf33883-b2b0-4f79-9e1c-8eaff54f0fe5/tasks/b6df6e62q.output; while :; do if [ -f \"$f\" ] && grep -qE \"launching app|Failed to open app|Build failed\" \"$f\"; then break; fi; done')",
+      "Bash(pgrep -a -f '^target/dx/cdx/debug/linux/app/cdx$')",
+      "Read(//home/lucas/.cargo/registry/cache/**)",
+      "Bash(dx --version)",
+      "Bash(cargo clippy *)",
+      "Bash(dx build *)"
+    ]
+  }
+}

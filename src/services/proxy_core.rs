@@ -26,7 +26,8 @@ use super::{
     },
     system_proxy,
     xray_config::{
-        prepare_for_test, prepare_with_settings, HotSwitch, PreparedConfig as XrayPreparedConfig,
+        prepare_for_test_with_interface, prepare_with_settings, HotSwitch,
+        PreparedConfig as XrayPreparedConfig,
     },
     xray_settings::{XraySettings, DEFAULT_LAN_HTTP_PORT, DEFAULT_LAN_SOCKS_PORT},
 };
@@ -125,6 +126,10 @@ struct PreparedRuntime {
     node_name: Option<String>,
     api_port: Option<u16>,
     hot_switch: Option<LiveSwitch>,
+    /// Interface and DNS address to install as the system resolver for
+    /// FakeDNS. Present only for an Xray TUN config with FakeDNS and a
+    /// loop-free DNS section.
+    fake_dns_takeover: Option<(String, String)>,
 }
 
 /// Cumulative Xray counters and the moment they were read, used to turn the
@@ -519,6 +524,21 @@ impl ProxyCoreService {
         }
 
         let mut warning = substitution;
+        // FakeDNS needs the system resolver to send its queries through the
+        // TUN. Xray's own takeover blocks on systemd-resolved authorization
+        // (and on the revert at shutdown), so the app sets the TUN link's
+        // resolver itself. Removing the TUN device removes the setting again.
+        if let Some((interface, dns)) = prepared.fake_dns_takeover.as_ref() {
+            if let Err(error) = take_over_system_dns(interface, dns) {
+                let dns_warning = format!(
+                    "The proxy started, but FakeDNS could not take over system DNS: {error}"
+                );
+                warning = Some(match warning.take() {
+                    Some(existing) => format!("{existing} {dns_warning}"),
+                    None => dns_warning,
+                });
+            }
+        }
         // TUN already captures every connection, so pointing the system proxy
         // at the loopback inbounds on top of it only adds a redundant hop.
         if self.system_proxy_enabled() && !tun_enabled {
@@ -822,6 +842,9 @@ impl ProxyCoreService {
         }
 
         let mixed_port = available_port(0, &[])?;
+        // Only bind when the main TUN is actually running. Binding always would
+        // also require CAP_NET_RAW on machines that never granted it.
+        let bind_interface = self.status().running && XraySettings::load(database).tun_enabled;
         let config = match engine.as_str() {
             "xray" => {
                 let http_port = available_port(0, &[mixed_port])?;
@@ -830,12 +853,13 @@ impl ProxyCoreService {
                 // cannot use it (for example when mux is enabled on a server
                 // that rejects it).
                 let settings = XraySettings::load(database);
-                prepare_for_test(
+                prepare_for_test_with_interface(
                     &subscription.raw_config,
                     Some(node_key),
                     mixed_port,
                     http_port,
                     &settings,
+                    bind_interface,
                 )?
                 .config
             }
@@ -1112,6 +1136,7 @@ fn runtime_from_xray(prepared: XrayPreparedConfig) -> PreparedRuntime {
         node_name: prepared.node_name,
         api_port: prepared.api_port,
         hot_switch: prepared.hot_switch.map(live_switch_from_xray),
+        fake_dns_takeover: prepared.fake_dns_takeover,
     }
 }
 
@@ -1125,6 +1150,7 @@ fn runtime_from_sing_box(prepared: SingBoxPreparedConfig) -> PreparedRuntime {
         node_name: prepared.node_name,
         api_port: prepared.api_port,
         hot_switch: prepared.hot_switch.map(live_switch_from_sing_box),
+        fake_dns_takeover: None,
     }
 }
 
@@ -1301,6 +1327,252 @@ fn ensure_tun_capabilities(executable: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "linux"))]
 fn ensure_tun_capabilities(_executable: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// Polkit rule installed once so later starts do not ask for a password.
+#[cfg(target_os = "linux")]
+const RESOLVECTL_POLKIT_RULE: &str = "/etc/polkit-1/rules.d/49-cloak-dx-resolved.rules";
+
+/// Marker written after a successful authorization.
+///
+/// `/etc/polkit-1/rules.d` is not traversable by a normal user, so the app
+/// cannot stat the rule file it installed. The marker in the user's own data
+/// directory records that the authorization succeeded.
+#[cfg(target_os = "linux")]
+const FAKE_DNS_AUTH_MARKER: &str = "fake-dns-authorized";
+
+/// Whether this Linux distribution is Arch or Arch-based.
+///
+/// The FakeDNS authorization row and its automatic takeover are exposed only
+/// there; other distributions may still use Xray's TUN and FakeDNS, but the
+/// app does not install the scoped resolve1 polkit rule for them.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_arch_linux() -> bool {
+    std::fs::read_to_string("/etc/os-release")
+        .map(|contents| {
+            contents.lines().any(|line| {
+                let Some((key, value)) = line.split_once('=') else {
+                    return false;
+                };
+                let value = value.trim().trim_matches('"');
+                match key.trim() {
+                    "ID" => value.eq_ignore_ascii_case("arch"),
+                    "ID_LIKE" => value
+                        .split_whitespace()
+                        .any(|id| id.eq_ignore_ascii_case("arch")),
+                    _ => false,
+                }
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_arch_linux() -> bool {
+    false
+}
+
+/// Points systemd-resolved at the TUN link so FakeDNS sees every query.
+///
+/// Authorization is explicit: the user installs the scoped polkit rule from
+/// Settings → General. Starts never prompt for a password; without the rule
+/// FakeDNS simply does not capture system DNS, and a warning tells the user
+/// where to enable it.
+///
+/// Nothing has to be reverted: deleting the TUN device also removes the link's
+/// per-link resolver configuration.
+#[cfg(target_os = "linux")]
+fn take_over_system_dns(interface: &str, dns: &str) -> Result<(), String> {
+    if !is_arch_linux() {
+        // The authorization UI is Arch-only; other distributions keep their
+        // normal resolver instead of showing a warning they cannot act on.
+        return Ok(());
+    }
+    if !fake_dns_authorized() {
+        return Err(
+            "FakeDNS system DNS takeover is not authorized. Open Settings → General and click \
+             \"Authorize FakeDNS\", then restart the core."
+                .to_string(),
+        );
+    }
+    let resolvectl = find_capability_tool("resolvectl")
+        .ok_or_else(|| "resolvectl was not found. FakeDNS needs systemd-resolved.".to_string())?;
+    run_resolvectl_takeover(&resolvectl, interface, dns)
+}
+
+/// Whether the scoped systemd-resolved polkit rule was installed by the app.
+///
+/// The marker lives in the app data directory because the root-only rules
+/// directory cannot be inspected by the desktop user.
+#[cfg(target_os = "linux")]
+pub(crate) fn fake_dns_authorized() -> bool {
+    data_directory().join(FAKE_DNS_AUTH_MARKER).is_file()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn fake_dns_authorized() -> bool {
+    false
+}
+
+/// Installs the polkit rule that authorizes this user for resolved's per-link
+/// DNS actions. Called from Settings → General; asks for the password once.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_fake_dns_authorization() -> Result<(), String> {
+    let rule = resolvectl_polkit_rule();
+    // The here-doc delimiter is quoted, so the rule text is written verbatim.
+    let script = format!(
+        "mkdir -p /etc/polkit-1/rules.d && \
+         cat > {RESOLVECTL_POLKIT_RULE} <<'CLOAK_DX_RULE'\n{rule}\nCLOAK_DX_RULE\n"
+    );
+    run_pkexec_command(&script)?;
+    let data_directory = data_directory();
+    let _ = fs::create_dir_all(&data_directory);
+    fs::write(data_directory.join(FAKE_DNS_AUTH_MARKER), b"1").map_err(|error| {
+        format!("Authorization installed, but its local marker could not be written: {error}")
+    })?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn install_fake_dns_authorization() -> Result<(), String> {
+    Err("FakeDNS system DNS takeover is only available on Linux.".to_string())
+}
+
+/// Removes the polkit rule and the local authorization marker.
+///
+/// `rm -f` keeps this idempotent, so a marker left behind by an older install
+/// can still be cleaned up when the rule file is already gone.
+#[cfg(target_os = "linux")]
+pub(crate) fn remove_fake_dns_authorization() -> Result<(), String> {
+    run_pkexec_command(&format!("rm -f {RESOLVECTL_POLKIT_RULE}"))?;
+    match fs::remove_file(data_directory().join(FAKE_DNS_AUTH_MARKER)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "Authorization removed, but its local marker could not be deleted: {error}"
+        )),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn remove_fake_dns_authorization() -> Result<(), String> {
+    Err("FakeDNS system DNS takeover is only available on Linux.".to_string())
+}
+
+/// Subsequent starts: `resolvectl` is authorized by the installed polkit rule.
+#[cfg(target_os = "linux")]
+fn run_resolvectl_takeover(resolvectl: &Path, interface: &str, dns: &str) -> Result<(), String> {
+    for args in [
+        ["dns", interface, dns],
+        ["domain", interface, "~."],
+        ["default-route", interface, "true"],
+    ] {
+        let mut command = match find_capability_tool("timeout") {
+            Some(timeout) => {
+                let mut command = Command::new(timeout);
+                command.arg("5").arg(resolvectl);
+                command
+            }
+            None => Command::new(resolvectl),
+        };
+        let output = command
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("Could not run resolvectl: {error}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim();
+            return Err(if stderr.is_empty() {
+                format!("resolvectl {} exited with {}.", args[0], output.status)
+            } else {
+                format!("resolvectl {}: {stderr}", args[0])
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_pkexec_command(script: &str) -> Result<(), String> {
+    let pkexec = find_capability_tool("pkexec").unwrap_or_else(|| PathBuf::from("pkexec"));
+    let output = Command::new(pkexec)
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "pkexec was not found. Install polkit to authorize FakeDNS.".to_string()
+            } else {
+                format!("Could not run pkexec: {error}")
+            }
+        })?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    Err(if stderr.is_empty() {
+        format!("pkexec exited with {}.", output.status)
+    } else {
+        stderr.to_string()
+    })
+}
+
+/// Rule that authorizes the desktop user for resolved's three DNS actions.
+///
+/// Scoped to this user (or, if the name cannot be read, to an active local
+/// session) and to the resolve1 actions, not to running arbitrary programs.
+#[cfg(target_os = "linux")]
+fn resolvectl_polkit_rule() -> String {
+    let subject = match current_user_name() {
+        Some(user)
+            if user
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) =>
+        {
+            format!("subject.user == \"{user}\"")
+        }
+        _ => "subject.local && subject.active".to_string(),
+    };
+    let mut rule = String::from(
+        "// Installed by cloak-dx: allow the desktop user to point systemd-resolved\n\
+         // at the TUN for FakeDNS without a password on every core start.\n",
+    );
+    rule.push_str("polkit.addRule(function(action, subject) {\n");
+    rule.push_str("    if (");
+    rule.push_str(&subject);
+    rule.push_str(" &&\n");
+    rule.push_str("        (action.id == \"org.freedesktop.resolve1.set-dns-servers\" ||\n");
+    rule.push_str("         action.id == \"org.freedesktop.resolve1.set-domains\" ||\n");
+    rule.push_str("         action.id == \"org.freedesktop.resolve1.set-default-route\" ||\n");
+    rule.push_str("         action.id == \"org.freedesktop.resolve1.revert\")) {\n");
+    rule.push_str("        return polkit.Result.YES;\n");
+    rule.push_str("    }\n");
+    rule.push_str("});\n");
+    rule
+}
+
+#[cfg(target_os = "linux")]
+fn current_user_name() -> Option<String> {
+    // Safety: getuid is a side-effect-free libc lookup.
+    let uid = unsafe { libc::getuid() };
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        fields.next()?; // password placeholder
+        let id = fields.next()?.parse::<u32>().ok()?;
+        (id == uid).then(|| name.to_string())
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn take_over_system_dns(_interface: &str, _dns: &str) -> Result<(), String> {
     Ok(())
 }
 
@@ -1903,6 +2175,7 @@ mod tests {
                     },
                 ],
             }),
+            fake_dns_takeover: None,
         };
 
         assert_eq!(runtime_node_key(&runtime).as_deref(), Some("second"));
@@ -2085,6 +2358,19 @@ mod tests {
             ),
             "operation not permitted"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_resolvectl_polkit_rule_is_scoped_and_safe_to_embed() {
+        let rule = resolvectl_polkit_rule();
+        assert!(rule.contains("org.freedesktop.resolve1.set-dns-servers"));
+        assert!(rule.contains("org.freedesktop.resolve1.set-domains"));
+        assert!(rule.contains("org.freedesktop.resolve1.set-default-route"));
+        assert!(rule.contains("polkit.Result.YES"));
+        assert!(rule.contains("subject."));
+        // Embedded in a quoted here-doc, so no shell interpolation may survive.
+        assert!(!rule.contains('$'));
     }
 
     #[test]

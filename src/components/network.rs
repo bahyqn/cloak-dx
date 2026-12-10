@@ -87,6 +87,17 @@ impl ProbeTarget {
     }
 }
 
+/// Where an IPPure probe should also persist its human/bot shares.
+///
+/// The Proxies cards read the same signals and the same database rows, so a
+/// Test on the Network page updates them without starting a speed test.
+#[derive(Clone)]
+pub(crate) struct IppurePersistence {
+    pub database: Arc<Database>,
+    pub subscription_id: i64,
+    pub engine: String,
+}
+
 /// App-scoped inputs for the Network page and the dashboard's test card.
 ///
 /// The measured results themselves live in [`SharedTestResults`], keyed by
@@ -195,6 +206,13 @@ pub fn NetworkPage() -> Element {
             }))
         })
     };
+    // A Network-page IPPure test also writes the Proxies card's human/bot
+    // values and the persisted row for the subscription/engine under test.
+    let ippure_persist = subscription.as_ref().map(|subscription| IppurePersistence {
+        database: Arc::clone(&database),
+        subscription_id: subscription.id,
+        engine: engine.clone(),
+    });
     // Each button owns a clone so it can start its own probe (and, for a
     // temporary node, its own throwaway core) without sharing a moved value.
     let header_target = probe_target.clone();
@@ -203,6 +221,8 @@ pub fn NetworkPage() -> Element {
     let google_key = selected_key.clone();
     let ippure_target = probe_target.clone();
     let ippure_key = selected_key.clone();
+    let header_ippure_persist = ippure_persist.clone();
+    let card_ippure_persist = ippure_persist;
     let dns_target = probe_target.clone();
     let dns_key = selected_key.clone();
     let service_target = probe_target.clone();
@@ -315,7 +335,13 @@ pub fn NetworkPage() -> Element {
                                 return;
                             };
                             run_google_test(target.clone(), shared, header_key.clone(), app_log);
-                            run_ippure_test(target.clone(), shared, header_key.clone(), app_log);
+                            run_ippure_test(
+                                target.clone(),
+                                shared,
+                                header_key.clone(),
+                                app_log,
+                                header_ippure_persist.clone(),
+                            );
                             run_dns_test(target.clone(), shared, header_key.clone(), provider(), app_log);
                             run_service_tests(target, shared, header_key.clone(), services, app_log);
                         },
@@ -481,7 +507,13 @@ pub fn NetworkPage() -> Element {
                                 let Some(target) = ippure_target.clone() else {
                                     return;
                                 };
-                                run_ippure_test(target, shared, ippure_key.clone(), app_log);
+                                run_ippure_test(
+                                    target,
+                                    shared,
+                                    ippure_key.clone(),
+                                    app_log,
+                                    card_ippure_persist.clone(),
+                                );
                             },
                             if ippure_running {
                                 i { class: "fa-solid fa-rotate fa-spin" }
@@ -695,6 +727,7 @@ pub(crate) async fn check_ippure(
     shared: SharedTestResults,
     node_key: String,
     logs: AppLog,
+    persist: Option<IppurePersistence>,
 ) {
     shared.start(&node_key, NetworkCheck::Ippure);
     let generation = shared.current_generation();
@@ -708,8 +741,54 @@ pub(crate) async fn check_ippure(
         Err(error) => logs.record(LogLevel::Error, "IPPure", error.clone()),
     }
     if shared.is_current(generation) {
+        publish_ippure(&node_key, &result, shared, persist.as_ref());
         shared.update(&node_key, |results| results.ippure = Some(result));
         shared.finish(&node_key, NetworkCheck::Ippure);
+    }
+}
+
+/// Writes one IPPure result into the Proxies card signals and the persisted
+/// row, so a Network/Dashboard/Failover test updates both views.
+pub(crate) fn publish_ippure(
+    node_key: &str,
+    result: &Result<IppureResult, String>,
+    shared: SharedTestResults,
+    persist: Option<&IppurePersistence>,
+) {
+    let (human, bot) = match result {
+        Ok(ippure) => (ippure.human_ratio, ippure.bot_ratio),
+        Err(_) => (None, None),
+    };
+    let mut human_ratios = shared.human_ratios;
+    let mut bot_ratios = shared.bot_ratios;
+    match human {
+        Some(ratio) => {
+            human_ratios
+                .write()
+                .insert(node_key.to_string(), format!("{ratio:.1}%"));
+        }
+        None => {
+            human_ratios.write().remove(node_key);
+        }
+    }
+    match bot {
+        Some(ratio) => {
+            bot_ratios
+                .write()
+                .insert(node_key.to_string(), format!("{ratio:.1}%"));
+        }
+        None => {
+            bot_ratios.write().remove(node_key);
+        }
+    }
+    if let Some(persist) = persist {
+        let _ = persist.database.record_node_ippure(
+            persist.subscription_id,
+            &persist.engine,
+            node_key,
+            human,
+            bot,
+        );
     }
 }
 
@@ -718,8 +797,9 @@ pub(crate) fn run_ippure_test(
     shared: SharedTestResults,
     node_key: String,
     logs: AppLog,
+    persist: Option<IppurePersistence>,
 ) {
-    spawn_forever(check_ippure(target, shared, node_key, logs));
+    spawn_forever(check_ippure(target, shared, node_key, logs, persist));
 }
 
 pub(crate) async fn check_dns(

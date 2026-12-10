@@ -636,6 +636,11 @@
     overflow-x: hidden;
     align-content: start;
     grid-auto-rows: max-content;
+    /* Fixed card width: growing the window adds columns instead of shrinking
+       every card to fit one more. 330px keeps the cards readable; the 1200px
+       default window shows two per row, wider windows add columns. */
+    grid-template-columns: repeat(auto-fill, 330px);
+    justify-content: start;
     overscroll-behavior-y: contain;
     scrollbar-gutter: stable;
     scroll-behavior: smooth;
@@ -2379,4 +2384,12 @@ button.status-indicator:hover .status-power {
     border-color: rgba(245, 158, 11, 0.5);
     background: rgba(245, 158, 11, 0.14);
     box-shadow: 0 0 15px rgba(245, 158, 11, 0.1);
+}
+
+/* FakeDNS authorization actions: remove on the left, authorize on the right. */
+.authorize-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
 }

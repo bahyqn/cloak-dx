@@ -15,8 +15,8 @@ use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::components::{
     network::{
-        check_dns, check_google, check_ippure, check_services, NetworkTestUi, NodeProbe,
-        ProbeTarget,
+        check_dns, check_google, check_ippure, check_services, IppurePersistence, NetworkTestUi,
+        NodeProbe, ProbeTarget,
     },
     proxies::{start_test_run_with_i18n, ProxyTestUi, TestKind},
 };
@@ -237,17 +237,7 @@ pub fn FailoverPage() -> Element {
 
     // Keep the add selector on an existing node even after the chain changes.
     let picked_key = picked();
-    let add_key = if available
-        .iter()
-        .any(|node| subscription_node_key(node) == picked_key)
-    {
-        picked_key
-    } else {
-        available
-            .first()
-            .map(subscription_node_key)
-            .unwrap_or_default()
-    };
+    let add_key = default_add_key(&available, &picked_key, selected_node_key.as_deref());
 
     let chain_rows = group
         .map(|group| {
@@ -1205,6 +1195,11 @@ async fn run_group_tests(
     i18n: I18n,
 ) {
     let engine = proxy_core.active_engine(&database);
+    let ippure_persist = IppurePersistence {
+        database: Arc::clone(&database),
+        subscription_id: subscription.id,
+        engine: engine.clone(),
+    };
     let nodes = filter_nodes_for_engine(
         Some(&engine),
         parse_subscription_nodes(&subscription.raw_config),
@@ -1250,7 +1245,13 @@ async fn run_group_tests(
             };
         tokio::join!(
             check_google(target.clone(), shared, key.clone(), logs),
-            check_ippure(target.clone(), shared, key.clone(), logs),
+            check_ippure(
+                target.clone(),
+                shared,
+                key.clone(),
+                logs,
+                Some(ippure_persist.clone()),
+            ),
             check_dns(target.clone(), shared, key.clone(), provider, logs),
             check_services(target, shared, key.clone(), services.clone(), logs),
         );
@@ -1269,6 +1270,30 @@ fn temporary_target(
         subscription.clone(),
         node_key.to_string(),
     )))
+}
+
+/// Chooses which node the add selector shows.
+///
+/// An explicit pick survives chain edits. Otherwise the node currently in use
+/// is preselected when it is not already part of the chain, and the first
+/// available node is the last resort.
+fn default_add_key(available: &[SubscriptionNode], picked: &str, active: Option<&str>) -> String {
+    if !picked.is_empty()
+        && available
+            .iter()
+            .any(|node| subscription_node_key(node) == picked)
+    {
+        return picked.to_string();
+    }
+    active
+        .filter(|key| {
+            available
+                .iter()
+                .any(|node| subscription_node_key(node) == *key)
+        })
+        .map(str::to_string)
+        .or_else(|| available.first().map(subscription_node_key))
+        .unwrap_or_default()
 }
 
 /// Appends the picked node to a group's chain.
@@ -1291,4 +1316,43 @@ fn add_handler(
             revision.with_mut(|revision| *revision += 1);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str) -> SubscriptionNode {
+        SubscriptionNode {
+            name: name.to_string(),
+            protocol: "vless".to_string(),
+            transport: "ws".to_string(),
+            tls: "tls".to_string(),
+            address: format!("{name}.example"),
+        }
+    }
+
+    #[test]
+    fn the_add_selector_prefers_the_node_in_use() {
+        let first = node("A");
+        let second = node("B");
+        let available = vec![first.clone(), second.clone()];
+        let active = subscription_node_key(&second);
+
+        assert_eq!(default_add_key(&available, "", Some(&active)), active);
+
+        // An explicit pick wins over the active node.
+        let picked = subscription_node_key(&first);
+        assert_eq!(default_add_key(&available, &picked, Some(&active)), picked);
+
+        // The active node is already in the chain, so only the other node is
+        // available and becomes the default.
+        let only_first = vec![first.clone()];
+        assert_eq!(
+            default_add_key(&only_first, "", Some(&active)),
+            subscription_node_key(&first)
+        );
+
+        assert_eq!(default_add_key(&[], "missing", Some("active")), "");
+    }
 }

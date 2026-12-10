@@ -80,6 +80,10 @@ pub struct SharedTestResults {
     pub packet_losses: Signal<HashMap<String, String>>,
     /// Google exit found by the latency/exit probes, shown on node cards.
     pub exits: Signal<HashMap<String, GoogleExitResult>>,
+    /// IPPure human/bot share shown on the node cards. Any IPPure probe
+    /// (Network page, dashboard, failover, speed test) publishes here.
+    pub human_ratios: Signal<HashMap<String, String>>,
+    pub bot_ratios: Signal<HashMap<String, String>>,
     /// Every Network-style result, keyed by node.
     pub network: Signal<HashMap<String, NodeNetworkResults>>,
     /// Checks currently running, keyed by node.

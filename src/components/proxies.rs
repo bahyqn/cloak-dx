@@ -67,6 +67,8 @@ pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi, shared: SharedTestResult
     let mut packet_losses = ui.packet_losses;
     let mut downloads = ui.downloads;
     let mut uploads = ui.uploads;
+    let mut human_ratios = ui.human_ratios;
+    let mut bot_ratios = ui.bot_ratios;
     let mut exits = ui.exits;
     let mut testing = ui.testing;
     let mut batch_running = ui.batch_running;
@@ -74,6 +76,8 @@ pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi, shared: SharedTestResult
     packet_losses.set(HashMap::new());
     downloads.set(HashMap::new());
     uploads.set(HashMap::new());
+    human_ratios.set(HashMap::new());
+    bot_ratios.set(HashMap::new());
     exits.set(HashMap::new());
     testing.set(HashMap::new());
     batch_running.set(None);
@@ -148,6 +152,9 @@ pub struct ProxyTestUi {
     pub packet_losses: Signal<HashMap<String, String>>,
     pub downloads: Signal<HashMap<String, String>>,
     pub uploads: Signal<HashMap<String, String>>,
+    /// IPPure human/bot share, formatted for the card.
+    pub human_ratios: Signal<HashMap<String, String>>,
+    pub bot_ratios: Signal<HashMap<String, String>>,
     pub exits: Signal<HashMap<String, GoogleExitResult>>,
     pub testing: Signal<HashMap<String, TestKind>>,
     pub batch_running: Signal<Option<TestKind>>,
@@ -163,6 +170,8 @@ struct NodeCardData {
     latency: String,
     download_speed: String,
     upload_speed: String,
+    human_ratio: String,
+    bot_ratio: String,
     country_code: Option<String>,
     google_exit: Option<GoogleExitResult>,
     failed: bool,
@@ -275,9 +284,10 @@ pub fn ProxiesPage() -> Element {
         .collect::<HashMap<_, _>>();
     let persisted_failures = persisted_results
         .iter()
-        // Rows written before failures were flagged still carry a NULL
-        // latency; a row only ever exists after a test, so that is a failure.
-        .filter(|result| result.latency_failed || result.latency_ms.is_none())
+        // Only the flag means the latency probe ran and failed. A row can also
+        // exist for an exit or IPPure result alone, which leaves latency NULL
+        // without saying anything about reachability.
+        .filter(|result| result.latency_failed)
         .map(|result| result.node_key.clone())
         .collect::<HashSet<_>>();
     let persisted_exits = persisted_results
@@ -286,10 +296,28 @@ pub fn ProxiesPage() -> Element {
             exit_from_test_result(result).map(|exit| (result.node_key.clone(), exit))
         })
         .collect::<HashMap<_, _>>();
+    let persisted_human = persisted_results
+        .iter()
+        .filter_map(|result| {
+            result
+                .human_ratio
+                .map(|ratio| (result.node_key.clone(), format!("{ratio:.1}%")))
+        })
+        .collect::<HashMap<_, _>>();
+    let persisted_bot = persisted_results
+        .iter()
+        .filter_map(|result| {
+            result
+                .bot_ratio
+                .map(|ratio| (result.node_key.clone(), format!("{ratio:.1}%")))
+        })
+        .collect::<HashMap<_, _>>();
 
     let latency_snapshot = (test_ui.latencies)();
     let download_snapshot = (test_ui.downloads)();
     let upload_snapshot = (test_ui.uploads)();
+    let human_snapshot = (test_ui.human_ratios)();
+    let bot_snapshot = (test_ui.bot_ratios)();
     let exit_snapshot = (test_ui.exits)();
     let testing_snapshot = (test_ui.testing)();
     let mut node_cards = nodes
@@ -321,6 +349,16 @@ pub fn ProxiesPage() -> Element {
                     .get(&node_key)
                     .cloned()
                     .unwrap_or_else(|| "-- MB/s".to_string()),
+                human_ratio: human_snapshot
+                    .get(&node_key)
+                    .cloned()
+                    .or_else(|| persisted_human.get(&node_key).cloned())
+                    .unwrap_or_else(|| "--".to_string()),
+                bot_ratio: bot_snapshot
+                    .get(&node_key)
+                    .cloned()
+                    .or_else(|| persisted_bot.get(&node_key).cloned())
+                    .unwrap_or_else(|| "--".to_string()),
                 country_code,
                 google_exit,
                 testing_latency: testing_snapshot.get(&node_key) == Some(&TestKind::Latency),
@@ -776,6 +814,8 @@ pub fn ProxiesPage() -> Element {
                             latency: card.latency,
                             download_speed: card.download_speed,
                             upload_speed: card.upload_speed,
+                            human_ratio: card.human_ratio,
+                            bot_ratio: card.bot_ratio,
                             country_code: card.country_code,
                             google_exit: card.google_exit,
                             testing_latency: card.testing_latency,
@@ -1061,6 +1101,8 @@ fn start_test_run_inner(
     let mut packet_losses = ui.packet_losses;
     let mut downloads = ui.downloads;
     let mut uploads = ui.uploads;
+    let mut human_ratios = ui.human_ratios;
+    let mut bot_ratios = ui.bot_ratios;
     let mut exits = ui.exits;
     let mut testing = ui.testing;
     let mut batch_running = ui.batch_running;
@@ -1163,17 +1205,54 @@ fn start_test_run_inner(
                                         .write()
                                         .insert(key.clone(), format!("{upload_mbps:.2} MB/s"));
                                 }
+                                // The speed probe also classifies the exit with
+                                // IPPure; keep both the live card value and the
+                                // persisted row in sync, including clearing the
+                                // ratios when the classification did not run.
+                                let _ = result_database.record_node_ippure(
+                                    subscription_id,
+                                    &result_engine,
+                                    &key,
+                                    result.human_ratio,
+                                    result.bot_ratio,
+                                );
+                                match result.human_ratio {
+                                    Some(ratio) => {
+                                        human_ratios
+                                            .write()
+                                            .insert(key.clone(), format!("{ratio:.1}%"));
+                                    }
+                                    None => {
+                                        human_ratios.write().remove(&key);
+                                    }
+                                }
+                                match result.bot_ratio {
+                                    Some(ratio) => {
+                                        bot_ratios
+                                            .write()
+                                            .insert(key.clone(), format!("{ratio:.1}%"));
+                                    }
+                                    None => {
+                                        bot_ratios.write().remove(&key);
+                                    }
+                                }
                                 if !is_batch {
                                     let name = log_node_name(&node_names, &key);
                                     let upload = result
                                         .upload_mbps
                                         .map(|upload_mbps| format!(" · {upload_mbps:.2} MB/s up"))
                                         .unwrap_or_default();
+                                    let ippure = match (result.human_ratio, result.bot_ratio) {
+                                        (Some(human), Some(bot)) => {
+                                            format!(" · {human:.1}% human / {bot:.1}% bot")
+                                        }
+                                        _ => String::new(),
+                                    };
                                     logs.record(
                                         LogLevel::Success,
                                         "Speed",
                                         format!(
-                                            "{name}: {:.2} MB/s down{upload}",
+                                            "{name}: {:.2} MB/s down{upload}{ippure}",
                                             result.download_mbps
                                         ),
                                     );
@@ -1341,6 +1420,8 @@ fn SubscriptionNodeCard(
     latency: String,
     download_speed: String,
     upload_speed: String,
+    human_ratio: String,
+    bot_ratio: String,
     country_code: Option<String>,
     google_exit: Option<GoogleExitResult>,
     testing_latency: bool,
@@ -1401,6 +1482,8 @@ fn SubscriptionNodeCard(
     } else {
         upload_speed.as_str()
     };
+    let human_label = human_ratio.as_str();
+    let bot_label = bot_ratio.as_str();
     rsx! {
         article {
             class: if selected { "node-card active" } else { "node-card" },
@@ -1658,14 +1741,30 @@ fn SubscriptionNodeCard(
                 }
             }
             div { class: "node-speed-area",
-                div { class: "speed-metrics",
-                    div { class: "speed-item",
-                        i { class: "fa-solid fa-arrow-down" }
-                        span { "{download_label}" }
+                div { class: "speed-stack",
+                    div { class: "speed-metrics",
+                        div { class: "speed-item",
+                            i { class: "fa-solid fa-arrow-down" }
+                            span { "{download_label}" }
+                        }
+                        div { class: "speed-item",
+                            i { class: "fa-solid fa-arrow-up" }
+                            span { "{upload_label}" }
+                        }
                     }
-                    div { class: "speed-item",
-                        i { class: "fa-solid fa-arrow-up" }
-                        span { "{upload_label}" }
+                    div { class: "ippure-metrics",
+                        span {
+                            class: "ippure-item",
+                            title: i18n.t("IPPure human share of the exit"),
+                            i { class: "fa-solid fa-user" }
+                            "Human {human_label}"
+                        }
+                        span {
+                            class: "ippure-item",
+                            title: i18n.t("IPPure bot share of the exit"),
+                            i { class: "fa-solid fa-robot" }
+                            "Bot {bot_label}"
+                        }
                     }
                 }
                 button {
@@ -1917,6 +2016,8 @@ mod tests {
             latency: latency.to_string(),
             download_speed: "-- MB/s".to_string(),
             upload_speed: "-- MB/s".to_string(),
+            human_ratio: "--".to_string(),
+            bot_ratio: "--".to_string(),
             country_code: country_code.map(str::to_string),
             google_exit: exit_country.map(|country| GoogleExitResult {
                 ip: "203.0.113.7".to_string(),
