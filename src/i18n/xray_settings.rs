@@ -53,15 +53,13 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Reject", "拒绝"),
     ("Allow", "允许"),
     ("Skip mux", "跳过 Mux"),
-    // General · Node Testing
-    ("Node Testing", "节点测试"),
-    ("Test concurrency", "测试并发数"),
-    (
-        "How many nodes are tested at once (1-30). Each tested node runs its own temporary core.",
-        "同时测试的节点数量（1-30）。每个被测节点会启动独立的临时核心。",
-    ),
     // General · Local Ports
     ("Local Ports", "本地端口"),
+    ("Dynamic local ports", "动态本地端口"),
+    (
+        "Choose a new random free SOCKS/HTTP port on every core start. The system proxy and tests use the actual ports.",
+        "每次启动核心时随机选择新的空闲 SOCKS/HTTP 端口。系统代理和测试会使用实际端口。",
+    ),
     ("SOCKS port", "SOCKS 端口"),
     (
         "Loopback port used by apps and the system proxy",
@@ -360,5 +358,171 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     (
         "Some networks or nodes reject fragmented handshakes; turn fragment off if a node stops connecting. Fragment applies to node links; full Xray JSON subscriptions keep their own transport settings.",
         "某些网络或节点会拒绝分片握手；如果某个节点无法连接，请关闭分片。分片仅适用于节点链接；完整的 Xray JSON 订阅会保留其自身的传输设置。",
+    ),
+    // General · Logging (new)
+    ("DNS query log", "DNS 查询日志"),
+    (
+        "Include DNS queries in the core log",
+        "在核心日志中包含 DNS 查询",
+    ),
+    ("Mask addresses in logs", "日志中的地址脱敏"),
+    (
+        "Hide full IPv4/IPv6 addresses written by Xray",
+        "隐藏 Xray 写入的完整 IPv4/IPv6 地址",
+    ),
+    ("Off", "关闭"),
+    ("Quarter", "四分之一"),
+    ("Half", "一半"),
+    ("Full", "完全"),
+    // Routing · Expanded matchers
+    (
+        "One rule per line: <matcher> <direct|proxy|block>. Matchers include domains/IPs, process:<name|path>, port:, sourcePort:, localPort:, network:, sourceIP:, localIP:, inboundTag:, protocol:, user: and vlessRoute:. Rules run before the bypass rules above, so they can override them.",
+        "每行一条规则：<matcher> <direct|proxy|block>。匹配项包括域名/IP、process:<名称|路径>、port:、sourcePort:、localPort:、network:、sourceIP:、localIP:、inboundTag:、protocol:、user: 和 vlessRoute:。这些规则会在上述绕过规则之前执行，因此可以覆盖它们。",
+    ),
+    // DNS · New behavior
+    ("DNS behavior", "DNS 行为"),
+    ("Query strategy", "查询策略"),
+    ("Which address families Xray asks for", "Xray 请求的地址族"),
+    ("Automatic", "自动"),
+    ("Use IP (both families)", "使用 IP（双栈）"),
+    ("Use IPv4", "使用 IPv4"),
+    ("Use IPv6", "使用 IPv6"),
+    ("Follow system", "跟随系统"),
+    ("DNS hosts", "DNS Hosts"),
+    (
+        "Static answers, one domain=address per line. A line may map to several comma-separated addresses.",
+        "静态解析结果，每行一个 domain=address。一行可以映射到多个以逗号分隔的地址。",
+    ),
+    ("EDNS client IP", "EDNS 客户端 IP"),
+    (
+        "Optional IPv4/IPv6 address sent as EDNS Client Subnet. Empty disables it.",
+        "可选的 IPv4/IPv6 地址，作为 EDNS Client Subnet 发送。留空则禁用。",
+    ),
+    ("Disable DNS cache", "禁用 DNS 缓存"),
+    (
+        "Always ask the upstream resolver instead of reusing cached answers",
+        "始终询问上游解析器，不复用缓存结果",
+    ),
+    ("Serve stale answers", "提供过期缓存"),
+    (
+        "Return an expired cached answer while a refresh is in flight",
+        "在刷新进行时返回已过期的缓存结果",
+    ),
+    ("Stale answer lifetime", "过期缓存有效期"),
+    (
+        "Seconds a stale answer stays valid. 0 means no expiry.",
+        "过期缓存保持有效的秒数。0 表示永不过期。",
+    ),
+    ("Enable parallel query", "启用并行查询"),
+    (
+        "Race grouped upstream resolvers instead of querying them one by one",
+        "对分组的上游解析器并发查询，而不是逐个查询",
+    ),
+    ("Use system hosts", "使用系统 Hosts"),
+    (
+        "Append the operating system hosts file to the static answers",
+        "将操作系统 hosts 文件追加到静态解析结果",
+    ),
+    ("Disable DNS fallback", "禁用 DNS 回退"),
+    (
+        "Do not ask the remaining servers when a matched server returns no usable answer",
+        "匹配的服务器没有可用结果时，不再询问其余服务器",
+    ),
+    ("Disable fallback on match", "匹配时禁用回退"),
+    (
+        "Skip fallback servers when the server's domain list matched",
+        "当服务器的域名列表匹配时跳过回退服务器",
+    ),
+    ("Remote DNS options", "远程 DNS 选项"),
+    ("Domains for the remote server", "远程服务器域名"),
+    (
+        "Domains that should prefer this server. Comma or newline separated.",
+        "应优先使用此服务器的域名。使用逗号或换行分隔。",
+    ),
+    ("Expected IPs", "预期 IP"),
+    (
+        "Only accept these IP ranges from the remote server. Empty accepts all.",
+        "仅接受来自远程服务器的这些 IP 范围。留空则接受全部。",
+    ),
+    ("Remote DNS timeout", "远程 DNS 超时"),
+    (
+        "Milliseconds before the query moves on to the next server",
+        "查询转到下一个服务器前的毫秒数",
+    ),
+    ("Skip fallback for the remote server", "远程服务器跳过回退"),
+    (
+        "Exclude the remote server from the fallback list",
+        "将远程服务器从回退列表中排除",
+    ),
+    ("Remote server is final", "远程服务器为最终服务器"),
+    (
+        "Stop after this server instead of trying later servers",
+        "在此服务器之后停止，不再尝试后续服务器",
+    ),
+    // TUN · new DNS takeover
+    ("Let Xray take over system DNS", "让 Xray 接管系统 DNS"),
+    (
+        "Fallback for non-Arch systems: point systemd-resolved at the TUN gateway. Requires systemd-resolved 240+.",
+        "非 Arch 系统的后备方案：将 systemd-resolved 指向 TUN 网关。需要 systemd-resolved 240+。",
+    ),
+    (
+        "On Arch, the app's own resolvectl takeover is used instead. Leave this off unless the app reports that system DNS cannot be captured.",
+        "在 Arch 上会改用应用自身的 resolvectl 接管。除非应用提示无法捕获系统 DNS，否则请保持关闭。",
+    ),
+    // Advanced · Sniffing (new)
+    ("Metadata only", "仅元数据"),
+    (
+        "Use connection metadata instead of waiting for client data. Disabled automatically while FakeDNS is active.",
+        "使用连接元数据，而不等待客户端数据。FakeDNS 启用时会自动禁用。",
+    ),
+    ("Excluded domains", "排除域名"),
+    (
+        "Matching sniffed domains keep their original destination. Comma or newline separated.",
+        "匹配的嗅探域名保持原始目标。使用逗号或换行分隔。",
+    ),
+    ("Excluded IPs", "排除 IP"),
+    (
+        "Matching destination IPs keep their original destination. Comma or newline separated.",
+        "匹配的目标 IP 保持原始目标。使用逗号或换行分隔。",
+    ),
+    // Advanced · Dialer
+    ("Dialer", "拨号器"),
+    ("TCP Fast Open", "TCP Fast Open"),
+    (
+        "Reduce connection setup latency where the kernel and server support it",
+        "在内核和服务器支持时降低连接建立延迟",
+    ),
+    ("Happy Eyeballs", "Happy Eyeballs"),
+    (
+        "Race IPv4 and IPv6 connection attempts. Not used together with fragment's dialer proxy.",
+        "并行尝试 IPv4 和 IPv6 连接。不会与分片的 dialer proxy 同时使用。",
+    ),
+    ("Happy Eyeballs delay", "Happy Eyeballs 延迟"),
+    ("Milliseconds between connection attempts (1-5000)", "连接尝试之间的毫秒数（1-5000）"),
+    ("TCP congestion control", "TCP 拥塞控制"),
+    (
+        "Linux only. BBR is usually the best choice on modern kernels.",
+        "仅限 Linux。在现代内核上 BBR 通常是最佳选择。",
+    ),
+    ("System default", "系统默认"),
+    ("BBR", "BBR"),
+    ("CUBIC", "CUBIC"),
+    ("Reno", "Reno"),
+    // Advanced · Connection policy
+    ("Connection policy", "连接策略"),
+    ("Handshake timeout", "握手超时"),
+    (
+        "Seconds allowed for an inbound handshake (default 60)",
+        "入站握手允许的秒数（默认 60）",
+    ),
+    ("Idle timeout", "空闲超时"),
+    (
+        "Seconds before an idle connection is closed (default 300)",
+        "空闲连接关闭前的秒数（默认 300）",
+    ),
+    ("Policy buffer size", "策略缓冲区大小"),
+    (
+        "Per-request buffer in KB. 0 keeps Xray's default.",
+        "每个请求的缓冲区大小（KB）。0 表示使用 Xray 默认值。",
     ),
 ];

@@ -7,7 +7,7 @@ use crate::i18n::I18n;
 use crate::services::database::{Database, Subscription};
 use crate::services::proxy_core::ProxyCoreService;
 use crate::services::subscription_manager::{
-    default_user_agent, parse_last_updated, refresh_subscription,
+    parse_last_updated, refresh_subscription, DEFAULT_SING_BOX_USER_AGENT,
 };
 
 #[component]
@@ -413,10 +413,8 @@ pub fn SubscriptionDialog(
 ) -> Element {
     let database = use_context::<Arc<Database>>();
     let mut data_revision = use_context::<Signal<u64>>();
-    let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let i18n = use_context::<I18n>();
     let initial = subscription.clone();
-    let engine = proxy_core.active_engine(&database);
     let mut name = use_signal(|| {
         initial
             .as_ref()
@@ -430,7 +428,7 @@ pub fn SubscriptionDialog(
     let mut auto_update = use_signal(|| initial.as_ref().is_none_or(|item| item.auto_update));
     let mut interval = use_signal(|| {
         initial.as_ref().map_or_else(
-            || "12".to_string(),
+            || "6".to_string(),
             |item| {
                 item.update_interval
                     .trim_end_matches(" hr")
@@ -441,9 +439,11 @@ pub fn SubscriptionDialog(
     });
     let mut user_agent = use_signal(|| match initial.as_ref() {
         Some(item) => item.user_agent.clone(),
-        // Start with the client identity that matches the selected core;
-        // clearing the field falls back to the same choice at request time.
-        None => default_user_agent(&engine).to_string(),
+        // Providers return their richest config to the sing-box identity.
+        // Clearing the field falls back to the engine's own default at request
+        // time, and Xray retries with its link format when it cannot read the
+        // answer.
+        None => DEFAULT_SING_BOX_USER_AGENT.to_string(),
     });
     let mut error = use_signal(String::new);
 

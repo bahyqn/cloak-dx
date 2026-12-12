@@ -6,7 +6,7 @@ use super::{
     geo_assets::geo_asset_directory,
     subscription_manager::{decode_subscription, parse_proxy_uri, subscription_node_key},
     xray_settings::{
-        bypass_entries, outbound_rules, OutboundTarget, RuleMatcher, XraySettings,
+        bypass_entries, outbound_rules, split_list, OutboundTarget, RuleMatcher, XraySettings,
         DEFAULT_FAKE_DNS_IPV6_POOL, TUN_IPV6_GATEWAY,
     },
 };
@@ -268,6 +268,7 @@ fn test_settings(settings: &XraySettings) -> XraySettings {
         local_dns: String::new(),
         remote_dns: String::new(),
         fake_dns_enabled: false,
+        dns_use_system_hosts: false,
         bypass_list: String::new(),
         bypass_cn: false,
         bypass_private: false,
@@ -664,6 +665,9 @@ fn prepare_from_config(
     }
     if let Some(outbounds) = object.get_mut("outbounds").and_then(Value::as_array_mut) {
         apply_fragment(outbounds, settings);
+        for outbound in outbounds.iter_mut() {
+            apply_sockopt(outbound, settings);
+        }
     }
 
     let api_port = api_port.filter(|port| add_stats_api(object, *port));
@@ -1152,6 +1156,9 @@ fn base_config(
         add_hot_switch_routing(&mut routing);
     }
     apply_fragment(&mut outbounds, settings);
+    for outbound in outbounds.iter_mut() {
+        apply_sockopt(outbound, settings);
+    }
 
     let proxy_domains = outbound_server_domains(&outbounds);
     let mut config = json!({
@@ -1526,7 +1533,12 @@ fn dns_config(
 
     // Keep the previous behaviour (system DNS, both address families) when no
     // custom DNS option is in play.
-    if local_dns.is_empty() && remote_dns.is_empty() && !fake_dns && settings.ipv6_enabled {
+    if local_dns.is_empty()
+        && remote_dns.is_empty()
+        && !fake_dns
+        && !settings.dns_use_system_hosts
+        && settings.ipv6_enabled
+    {
         return None;
     }
 
@@ -1605,10 +1617,14 @@ fn dns_config(
         servers.push(json!(local_fallback));
     }
 
-    Some(json!({
+    let mut dns = json!({
         "servers": servers,
         "queryStrategy": if settings.ipv6_enabled { "UseIP" } else { "UseIPv4" }
-    }))
+    });
+    if settings.dns_use_system_hosts {
+        dns["useSystemHosts"] = json!(true);
+    }
+    Some(dns)
 }
 
 fn fake_dns_config(settings: &XraySettings) -> Option<Value> {
@@ -1642,6 +1658,46 @@ fn apply_mux(outbound: &mut Value, settings: &XraySettings) {
             mux["xudpProxyUDP443"] = json!(settings.mux_proxy_udp443);
         }
         object.insert("mux".to_string(), mux);
+    }
+}
+
+/// Adds the confirmed sockopt dialer options to a proxy outbound.
+fn apply_sockopt(outbound: &mut Value, settings: &XraySettings) {
+    if !settings.sockopt_tcp_fast_open && settings.sockopt_tcpcongestion.trim().is_empty() {
+        return;
+    }
+    let Some(object) = outbound.as_object_mut() else {
+        return;
+    };
+    let protocol = object
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !PROXY_PROTOCOLS.contains(&protocol) {
+        return;
+    }
+    let stream = object
+        .entry("streamSettings".to_string())
+        .or_insert_with(|| json!({}));
+    let Some(stream) = stream.as_object_mut() else {
+        return;
+    };
+    let sockopt = stream
+        .entry("sockopt".to_string())
+        .or_insert_with(|| json!({}));
+    let Some(sockopt) = sockopt.as_object_mut() else {
+        return;
+    };
+
+    if settings.sockopt_tcp_fast_open {
+        sockopt
+            .entry("tcpFastOpen".to_string())
+            .or_insert_with(|| json!(true));
+    }
+    if !settings.sockopt_tcpcongestion.trim().is_empty() {
+        sockopt
+            .entry("tcpcongestion".to_string())
+            .or_insert_with(|| json!(settings.sockopt_tcpcongestion.trim()));
     }
 }
 
@@ -1705,6 +1761,39 @@ fn geo_routing(
             }
             RuleMatcher::Ip(ip) => {
                 value.insert("ip".to_string(), json!([ip]));
+            }
+            RuleMatcher::Process(process) => {
+                value.insert("process".to_string(), json!([process]));
+            }
+            RuleMatcher::Port(port) => {
+                value.insert("port".to_string(), json!(port));
+            }
+            RuleMatcher::SourcePort(port) => {
+                value.insert("sourcePort".to_string(), json!(port));
+            }
+            RuleMatcher::LocalPort(port) => {
+                value.insert("localPort".to_string(), json!(port));
+            }
+            RuleMatcher::Network(network) => {
+                value.insert("network".to_string(), json!(network));
+            }
+            RuleMatcher::SourceIp(ip) => {
+                value.insert("sourceIP".to_string(), json!([ip]));
+            }
+            RuleMatcher::LocalIp(ip) => {
+                value.insert("localIP".to_string(), json!([ip]));
+            }
+            RuleMatcher::InboundTag(tag) => {
+                value.insert("inboundTag".to_string(), json!([tag]));
+            }
+            RuleMatcher::Protocol(protocol) => {
+                value.insert("protocol".to_string(), json!(split_list(&protocol)));
+            }
+            RuleMatcher::User(user) => {
+                value.insert("user".to_string(), json!([user]));
+            }
+            RuleMatcher::VlessRoute(route) => {
+                value.insert("vlessRoute".to_string(), json!(route));
             }
         }
         if rule.target == OutboundTarget::Proxy && hot_switch {
@@ -4207,5 +4296,99 @@ cloak0\t00000080\t00000000\t0001\t0\t0\t1\t00000080\t0\t0\t0\n";
         assert!(upstream_is_direct("fd00::1"));
         assert!(!upstream_is_direct("8.8.8.8"));
         assert!(!upstream_is_direct("2001:4860:4860::8888"));
+    }
+
+    #[test]
+    fn system_hosts_dns_option_is_written() {
+        let settings = XraySettings {
+            dns_use_system_hosts: true,
+            ..XraySettings::default()
+        };
+        let prepared = prepare_with_settings(
+            "vless://id@a.example:443?security=none#A",
+            None,
+            2080,
+            2081,
+            None,
+            None,
+            &settings,
+        )
+        .unwrap();
+
+        assert_eq!(prepared.config["dns"]["useSystemHosts"], true);
+    }
+
+    #[test]
+    fn dialer_sockopt_options_are_written() {
+        let settings = XraySettings {
+            sockopt_tcp_fast_open: true,
+            sockopt_tcpcongestion: "bbr".to_string(),
+            ..XraySettings::default()
+        };
+        let prepared = prepare_with_settings(
+            "vless://id@a.example:443?security=none#A",
+            None,
+            2080,
+            2081,
+            None,
+            None,
+            &settings,
+        )
+        .unwrap();
+
+        let outbound = &prepared.config["outbounds"][0];
+        assert_eq!(outbound["streamSettings"]["sockopt"]["tcpFastOpen"], true);
+        assert_eq!(
+            outbound["streamSettings"]["sockopt"]["tcpcongestion"],
+            "bbr"
+        );
+        assert!(outbound["streamSettings"]["sockopt"]
+            .get("happyEyeballs")
+            .is_none());
+    }
+
+    #[test]
+    fn expanded_routing_matchers_are_written() {
+        let settings = XraySettings {
+            outbound_rules: "process:firefox direct\n\
+                             port:443 proxy\n\
+                             network:udp block\n\
+                             sourceIP:10.0.0.0/8 direct\n\
+                             localPort:1080 proxy\n\
+                             protocol:tls,http proxy\n\
+                             inboundTag:cloak-socks-in direct\n\
+                             user:alice@example.com block\n\
+                             vlessRoute:1-3 direct"
+                .to_string(),
+            ..XraySettings::default()
+        };
+        let prepared = prepare_with_settings(
+            "vless://id@a.example:443?security=none#A",
+            None,
+            2080,
+            2081,
+            None,
+            None,
+            &settings,
+        )
+        .unwrap();
+        let rules = prepared.config["routing"]["rules"].as_array().unwrap();
+
+        let find = |needle: &str| {
+            rules
+                .iter()
+                .find(|rule| rule.get(needle).is_some())
+                .unwrap_or_else(|| panic!("missing {needle} rule"))
+        };
+        assert_eq!(find("process")["process"][0], "firefox");
+        assert_eq!(find("port")["port"], "443");
+        assert_eq!(find("network")["network"], "udp");
+        assert_eq!(find("sourceIP")["sourceIP"][0], "10.0.0.0/8");
+        assert_eq!(find("localPort")["localPort"], "1080");
+        assert_eq!(find("protocol")["protocol"][0], "tls");
+        assert_eq!(find("protocol")["protocol"][1], "http");
+        assert_eq!(find("inboundTag")["inboundTag"][0], "cloak-socks-in");
+        assert_eq!(find("user")["user"][0], "alice@example.com");
+        assert_eq!(find("vlessRoute")["vlessRoute"], "1-3");
     }
 }

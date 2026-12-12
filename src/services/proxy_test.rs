@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -37,6 +38,11 @@ const EXIT_INFO_URL: &str = "https://ipwho.is/";
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const DOWNLOAD_URL: &str = "https://speed.cloudflare.com/__down?bytes=26214400";
 const UPLOAD_URL: &str = "https://speed.cloudflare.com/__up";
+/// Speedtest.net publishes its nearest HTTP test servers as JSON. Each entry
+/// carries the `/speedtest/upload.php` URL whose host also serves the
+/// `/download` and `/upload` endpoints the probe uses.
+const SPEEDTEST_SERVERS_URL: &str = "https://www.speedtest.net/api/js/servers?engine=js&limit=1";
+const SPEEDTEST_DOWNLOAD_BYTES: usize = 26_214_400;
 const UPLOAD_BYTES: usize = 1024 * 1024;
 /// Download throughput is sampled for a fixed window instead of waiting for a
 /// whole payload. Slow nodes would otherwise time out before reporting
@@ -51,6 +57,112 @@ const LATENCY_SAMPLES: usize = 4;
 /// Individual samples give up sooner than the whole test, so one dead probe
 /// cannot hold the other three for the full node timeout.
 const LATENCY_SAMPLE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// `app_settings` key controlling how many nodes a test run probes at once.
+/// It is shared by every engine because each tested node starts its own
+/// temporary core, so the limit bounds the memory and CPU a run uses.
+pub const TEST_CONCURRENCY_SETTING: &str = "node_test_concurrency";
+
+/// Per-engine key used before the preference moved to the shared key. It is
+/// read as a fallback so an existing customized value is not lost.
+const LEGACY_XRAY_TEST_CONCURRENCY_SETTING: &str = "xray_test_concurrency";
+
+/// The old per-engine default. A stored value equal to it was never a choice,
+/// so it must not override the new shared default.
+const LEGACY_DEFAULT_TEST_CONCURRENCY: u16 = 8;
+
+pub const DEFAULT_TEST_CONCURRENCY: u16 = 15;
+pub const MAX_TEST_CONCURRENCY: u16 = 30;
+
+fn parse_test_concurrency(database: &Database, key: &str) -> Option<u16> {
+    database
+        .get_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .filter(|value| (1..=MAX_TEST_CONCURRENCY).contains(value))
+}
+
+/// How many nodes a latency/speed/exit test run probes at once.
+pub fn test_concurrency(database: &Database) -> u16 {
+    parse_test_concurrency(database, TEST_CONCURRENCY_SETTING)
+        .or_else(|| {
+            parse_test_concurrency(database, LEGACY_XRAY_TEST_CONCURRENCY_SETTING)
+                .filter(|value| *value != LEGACY_DEFAULT_TEST_CONCURRENCY)
+        })
+        .unwrap_or(DEFAULT_TEST_CONCURRENCY)
+}
+
+/// Saves the shared test concurrency, clamped to a usable range.
+pub fn set_test_concurrency(database: &Database, concurrency: u16) -> Result<(), String> {
+    let concurrency = concurrency.clamp(1, MAX_TEST_CONCURRENCY);
+    database
+        .set_setting(TEST_CONCURRENCY_SETTING, &concurrency.to_string())
+        .map_err(|error| error.to_string())
+}
+
+/// Site used for the download/upload probes. The choice is shared by every
+/// speed test (Proxies cards, Network page, dashboard and failover), so the
+/// same node measurement is reproduced from the same source everywhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpeedTestProvider {
+    #[default]
+    Cloudflare,
+    Speedtest,
+}
+
+impl SpeedTestProvider {
+    pub const ALL: [Self; 2] = [Self::Cloudflare, Self::Speedtest];
+
+    /// Stable value used by the UI select.
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "cloudflare",
+            Self::Speedtest => "speedtest",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Self {
+        match value {
+            "speedtest" => Self::Speedtest,
+            _ => Self::Cloudflare,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "speed.cloudflare.com",
+            Self::Speedtest => "Speedtest.net",
+        }
+    }
+}
+
+pub const SPEED_TEST_PROVIDER_SETTING: &str = "speed_test_provider";
+
+/// Selected speed-test site, falling back to Cloudflare when unset.
+pub fn speed_test_provider(database: &Database) -> SpeedTestProvider {
+    database
+        .get_setting(SPEED_TEST_PROVIDER_SETTING)
+        .ok()
+        .flatten()
+        .map(|value| SpeedTestProvider::from_value(value.trim()))
+        .unwrap_or_default()
+}
+
+pub fn set_speed_test_provider(
+    database: &Database,
+    provider: SpeedTestProvider,
+) -> Result<(), String> {
+    database
+        .set_setting(SPEED_TEST_PROVIDER_SETTING, provider.value())
+        .map_err(|error| error.to_string())
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+const SPEED_TEST_CANCELED: &str = "The speed test was canceled.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpeedTestResult {
@@ -223,21 +335,73 @@ pub async fn probe_google_exit(socks_port: u16) -> Result<GoogleExitResult, Stri
     google_exit(&client).await
 }
 
-/// Measures download (and best-effort upload) throughput for a node.
+/// Measures download (and best-effort upload) throughput for a node through
+/// the site selected in [`speed_test_provider`].
 pub async fn test_speed(
     service: &ProxyCoreService,
     database: &Database,
     subscription: &Subscription,
     node_key: &str,
 ) -> Result<SpeedTestResult, String> {
+    test_speed_with_cancel(service, database, subscription, node_key, None).await
+}
+
+/// Same as [`test_speed`], but stops early when `cancel` is set.
+///
+/// The probe checks the flag between phases and while receiving download
+/// chunks, so an interactive cancel releases the temporary core promptly
+/// instead of waiting for the full sampling window.
+pub(crate) async fn test_speed_with_cancel(
+    service: &ProxyCoreService,
+    database: &Database,
+    subscription: &Subscription,
+    node_key: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<SpeedTestResult, String> {
+    if cancelled(cancel) {
+        return Err(SPEED_TEST_CANCELED.to_string());
+    }
     let core = service.start_temporary_core(database, subscription, node_key)?;
     let socks_port = core
         .socks_port()
         .ok_or_else(|| "The generated core config does not expose a SOCKS inbound.".to_string())?;
     let client = proxied_client(socks_port, SPEED_TIMEOUT)?;
+    let provider = speed_test_provider(database);
+    let (download_url, upload_url) = match provider {
+        SpeedTestProvider::Cloudflare => (DOWNLOAD_URL.to_string(), UPLOAD_URL.to_string()),
+        SpeedTestProvider::Speedtest => speedtest_endpoints(&client).await?,
+    };
+    if cancelled(cancel) {
+        return Err(SPEED_TEST_CANCELED.to_string());
+    }
 
+    let download_mbps = measure_download(&client, &download_url, cancel).await?;
+    let upload_mbps = measure_upload(&client, &upload_url, provider, cancel)
+        .await
+        .ok();
+    if cancelled(cancel) {
+        return Err(SPEED_TEST_CANCELED.to_string());
+    }
+    // The same temporary core answers IPPure, so the card's human/bot shares
+    // cost no extra core start. Running it after the throughput samples keeps
+    // the classification traffic from skewing them.
+    let ippure = network_test::test_ippure(socks_port).await.ok();
+
+    Ok(SpeedTestResult {
+        download_mbps,
+        upload_mbps,
+        human_ratio: ippure.as_ref().and_then(|result| result.human_ratio),
+        bot_ratio: ippure.as_ref().and_then(|result| result.bot_ratio),
+    })
+}
+
+async fn measure_download(
+    client: &Client,
+    url: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<f64, String> {
     let mut response = client
-        .get(DOWNLOAD_URL)
+        .get(url)
         .send()
         .await
         .map_err(|error| error.to_string())?
@@ -250,6 +414,9 @@ pub async fn test_speed(
     let deadline = started + DOWNLOAD_BUDGET;
     let mut downloaded = 0_usize;
     loop {
+        if cancelled(cancel) {
+            return Err(SPEED_TEST_CANCELED.to_string());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -275,27 +442,29 @@ pub async fn test_speed(
     if downloaded == 0 {
         return Err("The speed test download returned no data.".to_string());
     }
-    let download_mbps = downloaded as f64 / 1_048_576.0 / elapsed;
-    let upload_mbps = measure_upload(&client).await.ok();
-    // The same temporary core answers IPPure, so the card's human/bot shares
-    // cost no extra core start. Running it after the throughput samples keeps
-    // the classification traffic from skewing them.
-    let ippure = network_test::test_ippure(socks_port).await.ok();
-
-    Ok(SpeedTestResult {
-        download_mbps,
-        upload_mbps,
-        human_ratio: ippure.as_ref().and_then(|result| result.human_ratio),
-        bot_ratio: ippure.as_ref().and_then(|result| result.bot_ratio),
-    })
+    Ok(downloaded as f64 / 1_048_576.0 / elapsed)
 }
 
-async fn measure_upload(client: &Client) -> Result<f64, String> {
+async fn measure_upload(
+    client: &Client,
+    url: &str,
+    provider: SpeedTestProvider,
+    cancel: Option<&AtomicBool>,
+) -> Result<f64, String> {
+    if cancelled(cancel) {
+        return Err(SPEED_TEST_CANCELED.to_string());
+    }
     let payload = vec![0_u8; UPLOAD_BYTES];
+    let mut request = client.post(url).body(payload);
+    if provider == SpeedTestProvider::Speedtest {
+        // Speedtest's HTTP upload endpoint expects a form-encoded body.
+        request = request.header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        );
+    }
     let started = Instant::now();
-    let response = client
-        .post(UPLOAD_URL)
-        .body(payload)
+    let response = request
         .send()
         .await
         .map_err(|error| error.to_string())?
@@ -304,6 +473,38 @@ async fn measure_upload(client: &Client) -> Result<f64, String> {
     let _ = response.bytes().await.map_err(|error| error.to_string())?;
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     Ok(UPLOAD_BYTES as f64 / 1_048_576.0 / elapsed)
+}
+
+/// Asks Speedtest.net for its nearest HTTP server and rewrites the reported
+/// `/speedtest/upload.php` URL into the download and upload endpoints.
+async fn speedtest_endpoints(client: &Client) -> Result<(String, String), String> {
+    let servers: Vec<Value> = client
+        .get(SPEEDTEST_SERVERS_URL)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?
+        .error_for_status()
+        .map_err(|error| error.to_string())?
+        .json()
+        .await
+        .map_err(|error| error.to_string())?;
+    let server_url = servers
+        .first()
+        .and_then(|server| server.get("url"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Speedtest.net did not return a test server.".to_string())?;
+    speedtest_urls(server_url)
+}
+
+fn speedtest_urls(server_url: &str) -> Result<(String, String), String> {
+    let base = reqwest::Url::parse(server_url).map_err(|error| error.to_string())?;
+    let mut download = base.clone();
+    download.set_path("/download");
+    download.set_query(Some(&format!("size={SPEEDTEST_DOWNLOAD_BYTES}")));
+    let mut upload = base;
+    upload.set_path("/upload");
+    upload.set_query(None);
+    Ok((download.to_string(), upload.to_string()))
 }
 
 /// Resolves the exit IP and the location Google infers for it.
@@ -408,7 +609,7 @@ async fn google_location_once(client: &Client) -> Result<GoogleLocation, String>
     let country = country.ok();
     let redirect = redirect.ok();
 
-    let country_code = redirect.or_else(|| country).or_else(|| {
+    let country_code = redirect.or(country).or_else(|| {
         search
             .as_ref()
             .and_then(|location| location.country_code.clone())
@@ -1110,10 +1311,9 @@ fn numeric_entity(entity: &str) -> Option<char> {
         .or_else(|| entity.strip_prefix("#X"))
     {
         u32::from_str_radix(hex, 16).ok()?
-    } else if let Some(decimal) = entity.strip_prefix('#') {
-        decimal.parse::<u32>().ok()?
     } else {
-        return None;
+        let decimal = entity.strip_prefix('#')?;
+        decimal.parse::<u32>().ok()?
     };
     char::from_u32(value)
 }
@@ -1463,5 +1663,69 @@ mod tests {
         assert_eq!(country_from_google_host("consent.google.com"), None);
         assert_eq!(country_from_google_host("www.google.example"), None);
         assert_eq!(country_from_google_host(""), None);
+    }
+
+    #[test]
+    fn test_concurrency_defaults_to_fifteen_and_is_clamped() {
+        let database = Database::in_memory().unwrap();
+        assert_eq!(test_concurrency(&database), 15);
+
+        set_test_concurrency(&database, 0).unwrap();
+        assert_eq!(test_concurrency(&database), 1);
+        set_test_concurrency(&database, MAX_TEST_CONCURRENCY + 1).unwrap();
+        assert_eq!(test_concurrency(&database), MAX_TEST_CONCURRENCY);
+    }
+
+    #[test]
+    fn legacy_xray_test_concurrency_is_still_read() {
+        let database = Database::in_memory().unwrap();
+        database
+            .set_setting(LEGACY_XRAY_TEST_CONCURRENCY_SETTING, "12")
+            .unwrap();
+        assert_eq!(test_concurrency(&database), 12);
+
+        // The shared key wins once it exists.
+        set_test_concurrency(&database, 20).unwrap();
+        assert_eq!(test_concurrency(&database), 20);
+    }
+
+    #[test]
+    fn legacy_default_does_not_override_the_new_default() {
+        let database = Database::in_memory().unwrap();
+        database
+            .set_setting(LEGACY_XRAY_TEST_CONCURRENCY_SETTING, "8")
+            .unwrap();
+        assert_eq!(test_concurrency(&database), 15);
+    }
+
+    #[test]
+    fn speed_test_provider_round_trips_through_the_database() {
+        let database = Database::in_memory().unwrap();
+        assert_eq!(
+            speed_test_provider(&database),
+            SpeedTestProvider::Cloudflare
+        );
+
+        set_speed_test_provider(&database, SpeedTestProvider::Speedtest).unwrap();
+        assert_eq!(speed_test_provider(&database), SpeedTestProvider::Speedtest);
+        assert_eq!(
+            SpeedTestProvider::from_value("speedtest"),
+            SpeedTestProvider::Speedtest
+        );
+        assert_eq!(
+            SpeedTestProvider::from_value("cloudflare"),
+            SpeedTestProvider::Cloudflare
+        );
+    }
+
+    #[test]
+    fn speedtest_server_urls_point_at_the_download_and_upload_endpoints() {
+        let (download, upload) =
+            speedtest_urls("http://speedtest.example.com:8080/speedtest/upload.php").unwrap();
+        assert_eq!(
+            download,
+            format!("http://speedtest.example.com:8080/download?size={SPEEDTEST_DOWNLOAD_BYTES}")
+        );
+        assert_eq!(upload, "http://speedtest.example.com:8080/upload");
     }
 }

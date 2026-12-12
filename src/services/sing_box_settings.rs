@@ -30,6 +30,7 @@ const KEY_LOG_LEVEL: &str = "sing_box_log_level";
 const KEY_LOG_TIMESTAMP: &str = "sing_box_log_timestamp";
 const KEY_IPV6_ENABLED: &str = "sing_box_ipv6_enabled";
 const KEY_MIXED_PORT: &str = "sing_box_mixed_port";
+const KEY_DYNAMIC_LOCAL_PORTS: &str = "sing_box_dynamic_local_ports";
 const KEY_LAN_ENABLED: &str = "sing_box_lan_enabled";
 const KEY_LAN_PORT: &str = "sing_box_lan_port";
 const KEY_LAN_USERNAME: &str = "sing_box_lan_username";
@@ -76,6 +77,8 @@ pub struct SingBoxSettings {
     pub ipv6_enabled: bool,
     /// Loopback mixed inbound port, also used by the system proxy.
     pub mixed_port: u16,
+    /// Pick a fresh random mixed port on every core start.
+    pub dynamic_local_ports: bool,
     pub lan_enabled: bool,
     /// Mixed inbound port exposed to the local network.
     pub lan_port: u16,
@@ -125,6 +128,7 @@ impl Default for SingBoxSettings {
             log_timestamp: true,
             ipv6_enabled: true,
             mixed_port: DEFAULT_MIXED_PORT,
+            dynamic_local_ports: false,
             lan_enabled: false,
             lan_port: DEFAULT_LAN_PORT,
             lan_username: String::new(),
@@ -239,11 +243,15 @@ impl SingBoxSettings {
     pub fn save(&self, database: &Database) -> Result<(), String> {
         self.validate()?;
 
-        let entries: [(&str, String); 36] = [
+        let entries: [(&str, String); 37] = [
             (KEY_LOG_LEVEL, self.log_level.clone()),
             (KEY_LOG_TIMESTAMP, bool_value(self.log_timestamp)),
             (KEY_IPV6_ENABLED, bool_value(self.ipv6_enabled)),
             (KEY_MIXED_PORT, self.mixed_port.to_string()),
+            (
+                KEY_DYNAMIC_LOCAL_PORTS,
+                bool_value(self.dynamic_local_ports),
+            ),
             (KEY_LAN_ENABLED, bool_value(self.lan_enabled)),
             (KEY_LAN_PORT, self.lan_port.to_string()),
             (KEY_LAN_USERNAME, self.lan_username.clone()),
@@ -298,6 +306,10 @@ impl SingBoxSettings {
         let log_timestamp = parse_bool(lookup(KEY_LOG_TIMESTAMP), defaults.log_timestamp);
         let ipv6_enabled = parse_bool(lookup(KEY_IPV6_ENABLED), defaults.ipv6_enabled);
         let mixed_port = parse_port(lookup(KEY_MIXED_PORT), defaults.mixed_port);
+        let dynamic_local_ports = parse_bool(
+            lookup(KEY_DYNAMIC_LOCAL_PORTS),
+            defaults.dynamic_local_ports,
+        );
         let lan_enabled = parse_bool(lookup(KEY_LAN_ENABLED), defaults.lan_enabled);
         let lan_port = match parse_port(lookup(KEY_LAN_PORT), defaults.lan_port) {
             port if port != mixed_port => port,
@@ -372,6 +384,7 @@ impl SingBoxSettings {
             log_timestamp,
             ipv6_enabled,
             mixed_port,
+            dynamic_local_ports,
             lan_enabled,
             lan_port,
             lan_username,
@@ -597,6 +610,7 @@ mod tests {
             log_timestamp: false,
             ipv6_enabled: false,
             mixed_port: 3080,
+            dynamic_local_ports: true,
             lan_enabled: true,
             lan_port: 3090,
             lan_username: "alice".to_string(),

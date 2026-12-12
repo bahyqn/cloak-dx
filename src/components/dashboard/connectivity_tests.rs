@@ -6,7 +6,7 @@ use crate::{
     components::{
         network::{
             google_ping_outcome, run_dns_test, run_google_test, run_ippure_test, run_service_tests,
-            service_outcome, IppurePersistence, NetworkTestUi, ProbeTarget,
+            service_outcome, NetworkTestUi, NodeResultPersistence, ProbeTarget,
         },
         proxies::{start_test_run, ProxyTestUi, TestKind},
     },
@@ -187,11 +187,13 @@ pub(super) fn ConnectivityTests(
     let all_subscription = subscription.clone();
     let all_core = Arc::clone(&proxy_core);
     let all_database = Arc::clone(&database);
-    let all_ippure_persist = subscription.as_ref().map(|subscription| IppurePersistence {
-        database: Arc::clone(&database),
-        subscription_id: subscription.id,
-        engine: engine.clone(),
-    });
+    let all_result_persist = subscription
+        .as_ref()
+        .map(|subscription| NodeResultPersistence {
+            database: Arc::clone(&database),
+            subscription_id: subscription.id,
+            engine: engine.clone(),
+        });
     let run_all = move |_| {
         run_selected_latency(
             all_key.clone(),
@@ -205,13 +207,19 @@ pub(super) fn ConnectivityTests(
         let (Some(port), Some(key)) = (socks_port, all_key.clone()) else {
             return;
         };
-        run_google_test(ProbeTarget::Running(port), shared, key.clone(), app_log);
+        run_google_test(
+            ProbeTarget::Running(port),
+            shared,
+            key.clone(),
+            app_log,
+            all_result_persist.clone(),
+        );
         run_ippure_test(
             ProbeTarget::Running(port),
             shared,
             key.clone(),
             app_log,
-            all_ippure_persist.clone(),
+            all_result_persist.clone(),
         );
         run_dns_test(
             ProbeTarget::Running(port),

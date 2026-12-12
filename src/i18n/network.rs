@@ -51,6 +51,18 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Google ping", "Google 延迟"),
     ("OK", "正常"),
     ("Failed", "失败"),
+    // Speed test card
+    ("Speed Test", "测速"),
+    ("Speed test site", "测速网站"),
+    ("Run the speed test", "运行测速"),
+    ("Cancel the speed test", "取消测速"),
+    ("Speed test failed", "测速失败"),
+    ("Testing throughput...", "正在测试吞吐量..."),
+    ("Start", "开始"),
+    (
+        "Download and upload are measured through the selected node with the same probe the Subscribes node cards use.",
+        "下行和上行速度通过所选节点测量，与订阅页面节点卡片使用同一个测速流程。",
+    ),
     // DNS leak card
     ("DNS Leak", "DNS 泄漏"),
     ("DNS leak check provider", "DNS 泄漏检测提供商"),

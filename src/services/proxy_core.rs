@@ -35,6 +35,10 @@ use super::{
 pub const DEFAULT_SOCKS_PORT: u16 = 2080;
 pub const DEFAULT_HTTP_PORT: u16 = 2081;
 
+const LAST_DYNAMIC_SOCKS_PORT_KEY: &str = "xray_dynamic_last_socks_port";
+const LAST_DYNAMIC_HTTP_PORT_KEY: &str = "xray_dynamic_last_http_port";
+const LAST_DYNAMIC_MIXED_PORT_KEY: &str = "sing_box_dynamic_last_mixed_port";
+
 const START_TIMEOUT: Duration = Duration::from_millis(300);
 /// How long a core may take to open a port it is expected to listen on.
 ///
@@ -1066,8 +1070,15 @@ fn prepare_runtime(
                 &settings,
             )?;
 
-            let socks_port = available_port(settings.local_socks_port, &[])?;
-            let http_port = available_port(settings.local_http_port, &[socks_port])?;
+            let (socks_port, http_port) = if settings.dynamic_local_ports {
+                let socks_port = dynamic_port(database, LAST_DYNAMIC_SOCKS_PORT_KEY, &[])?;
+                let http_port = dynamic_port(database, LAST_DYNAMIC_HTTP_PORT_KEY, &[socks_port])?;
+                (socks_port, http_port)
+            } else {
+                let socks_port = available_port(settings.local_socks_port, &[])?;
+                let http_port = available_port(settings.local_http_port, &[socks_port])?;
+                (socks_port, http_port)
+            };
             let lan_ports = if settings.lan_enabled {
                 let lan_socks_port =
                     available_lan_port(DEFAULT_LAN_SOCKS_PORT, &[socks_port, http_port])?;
@@ -1100,7 +1111,16 @@ fn prepare_runtime(
         "sing-box" => {
             let settings = SingBoxSettings::load(database);
             settings.validate()?;
-            let mixed_port = available_port(settings.mixed_port, &[])?;
+            let mixed_port = if settings.dynamic_local_ports {
+                let avoid = if settings.lan_enabled {
+                    vec![settings.lan_port]
+                } else {
+                    Vec::new()
+                };
+                dynamic_port(database, LAST_DYNAMIC_MIXED_PORT_KEY, &avoid)?
+            } else {
+                available_port(settings.mixed_port, &[])?
+            };
             let lan_port = if settings.lan_enabled {
                 Some(available_lan_port(settings.lan_port, &[mixed_port])?)
             } else {
@@ -2071,6 +2091,52 @@ fn available_port(preferred: u16, avoid: &[u16]) -> Result<u16, String> {
     available_port_on("127.0.0.1", preferred, avoid)
 }
 
+fn stored_port(database: &Database, key: &str) -> Option<u16> {
+    database
+        .get_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|value| value.parse::<u16>().ok())
+}
+
+/// Dynamic SOCKS/HTTP ports remembered from the last Xray start.
+///
+/// The settings form shows these while the core is stopped, so the fields keep
+/// displaying the port the previous run actually bound instead of the configured
+/// fallback.
+pub fn last_dynamic_xray_ports(database: &Database) -> (Option<u16>, Option<u16>) {
+    (
+        stored_port(database, LAST_DYNAMIC_SOCKS_PORT_KEY),
+        stored_port(database, LAST_DYNAMIC_HTTP_PORT_KEY),
+    )
+}
+
+/// Dynamic mixed port remembered from the last sing-box start.
+pub fn last_dynamic_mixed_port(database: &Database) -> Option<u16> {
+    stored_port(database, LAST_DYNAMIC_MIXED_PORT_KEY)
+}
+
+/// Picks a fresh ephemeral loopback port and remembers it so the next core
+/// start does not reuse the same port.
+fn dynamic_port(database: &Database, key: &str, avoid: &[u16]) -> Result<u16, String> {
+    let last = database
+        .get_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|value| value.parse::<u16>().ok());
+    for _ in 0..32 {
+        let port = available_port(0, avoid)?;
+        if Some(port) == last {
+            continue;
+        }
+        database
+            .set_setting(key, &port.to_string())
+            .map_err(|error| format!("Could not remember the dynamic proxy port: {error}"))?;
+        return Ok(port);
+    }
+    Err("Could not choose a new dynamic proxy port.".to_string())
+}
+
 /// LAN inbounds bind every interface, so a port that is only free on loopback
 /// is not enough.
 fn available_lan_port(preferred: u16, avoid: &[u16]) -> Result<u16, String> {
@@ -2321,6 +2387,40 @@ mod tests {
         let second = available_port(0, &[first]).unwrap();
 
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn dynamic_ports_are_remembered_and_change_each_time() {
+        let database = Database::in_memory().unwrap();
+        let key = "test_dynamic_port";
+        let first = dynamic_port(&database, key, &[]).unwrap();
+        let second = dynamic_port(&database, key, &[]).unwrap();
+
+        assert_ne!(first, second);
+        assert_eq!(
+            database.get_setting(key).unwrap().as_deref(),
+            Some(second.to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn last_dynamic_ports_are_read_back_for_the_settings_form() {
+        let database = Database::in_memory().unwrap();
+        database
+            .set_setting(LAST_DYNAMIC_SOCKS_PORT_KEY, "41001")
+            .unwrap();
+        database
+            .set_setting(LAST_DYNAMIC_HTTP_PORT_KEY, "41002")
+            .unwrap();
+        database
+            .set_setting(LAST_DYNAMIC_MIXED_PORT_KEY, "41003")
+            .unwrap();
+
+        assert_eq!(
+            last_dynamic_xray_ports(&database),
+            (Some(41001), Some(41002))
+        );
+        assert_eq!(last_dynamic_mixed_port(&database), Some(41003));
     }
 
     #[test]

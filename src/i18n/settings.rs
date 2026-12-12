@@ -24,6 +24,11 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "检查当前使用故障转移组主节点的频率。检测失败会立即复检，主节点不可用时会自动在同一组内切换到最优节点。",
     ),
     ("sec", "秒"),
+    ("Test concurrency", "测试并发数"),
+    (
+        "How many nodes are tested at once (1-30). Each tested node runs its own temporary core.",
+        "同时测试的节点数量（1-30）。每个被测节点会启动独立的临时核心。",
+    ),
     // Settings shell
     ("Settings", "设置"),
     (

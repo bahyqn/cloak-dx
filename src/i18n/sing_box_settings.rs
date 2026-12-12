@@ -41,6 +41,11 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "允许 AAAA 查询并在生成的配置中使用 IPv6 地址",
     ),
     ("Local Ports", "本地端口"),
+    ("Dynamic local ports", "动态本地端口"),
+    (
+        "Choose a new random free mixed port on every core start. The system proxy and tests use the actual port.",
+        "每次启动核心时随机选择新的空闲混合端口。系统代理和测试会使用实际端口。",
+    ),
     ("Mixed port", "混合端口"),
     (
         "Single loopback port serving both SOCKS and HTTP for apps and the system proxy",

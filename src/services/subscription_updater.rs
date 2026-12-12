@@ -27,15 +27,15 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
 
 /// Interval used when a stored `update_interval` cannot be parsed.
-const DEFAULT_INTERVAL_HOURS: i64 = 12;
+const DEFAULT_INTERVAL_HOURS: i64 = 6;
 
 /// Wait before retrying a refresh that failed. A failed refresh leaves
 /// `last_updated` untouched, so without this the loop would retry it every
 /// minute and pile up identical errors in the log.
 const FAILURE_RETRY_MINUTES: i64 = 5;
 
-/// Reads the interval written by the subscription dialog (`"12 hr"`, legacy
-/// `"12h"`, or a bare number) as hours. Invalid or zero values fall back to
+/// Reads the interval written by the subscription dialog (`"6 hr"`, legacy
+/// `"6h"`, or a bare number) as hours. Invalid or zero values fall back to
 /// [`DEFAULT_INTERVAL_HOURS`].
 pub fn interval_hours(subscription: &Subscription) -> i64 {
     let raw = subscription.update_interval.trim();
@@ -251,9 +251,9 @@ mod tests {
         assert_eq!(interval_hours(&subscription(true, "6h", None)), 6);
         assert_eq!(interval_hours(&subscription(true, "24", None)), 24);
         // Invalid or zero values keep the loop running on the default cadence.
-        assert_eq!(interval_hours(&subscription(true, "", None)), 12);
-        assert_eq!(interval_hours(&subscription(true, "0 hr", None)), 12);
-        assert_eq!(interval_hours(&subscription(true, "soon", None)), 12);
+        assert_eq!(interval_hours(&subscription(true, "", None)), 6);
+        assert_eq!(interval_hours(&subscription(true, "0 hr", None)), 6);
+        assert_eq!(interval_hours(&subscription(true, "soon", None)), 6);
     }
 
     #[test]

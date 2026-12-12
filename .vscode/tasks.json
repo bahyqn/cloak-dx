@@ -27,7 +27,7 @@
             "label": "dx build linux64-deb",
             "command": "dx",
             "type": "process",
-            "args": ["bundle", "--desktop", "--package-types", "deb"],
+            "args": ["bundle", "--desktop", "--release", "--package-types", "deb"],
             "options": {
                 "cwd": "${workspaceFolder}",
                 "env": {
@@ -42,7 +42,7 @@
         },
         {
             "label": "dx build arch",
-            "command": "pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD) && rm -f \"packaging/cdx_${pkgver}_amd64.deb\" && dx bundle --desktop --package-types deb && cp \"target/dx/cdx/bundle/linux/deb/cdx_${pkgver}_amd64.deb\" \"packaging/arch/cdx_${pkgver}_amd64.deb\" && cd packaging/arch && makepkg -f -cC",
+            "command": "pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD) && rm -f \"packaging/cdx_${pkgver}_amd64.deb\" && dx bundle --desktop --release --package-types deb && cp \"target/dx/cdx/bundle/linux/deb/cdx_${pkgver}_amd64.deb\" \"packaging/arch/cdx_${pkgver}_amd64.deb\" && cd packaging/arch && makepkg -f -cC",
             "type": "shell",
             "args": [],
             "options": {

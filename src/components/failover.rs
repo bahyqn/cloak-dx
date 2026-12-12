@@ -15,8 +15,8 @@ use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::components::{
     network::{
-        check_dns, check_google, check_ippure, check_services, IppurePersistence, NetworkTestUi,
-        NodeProbe, ProbeTarget,
+        check_dns, check_google, check_ippure, check_services, NetworkTestUi, NodeProbe,
+        NodeResultPersistence, ProbeTarget,
     },
     proxies::{start_test_run_with_i18n, ProxyTestUi, TestKind},
 };
@@ -1195,7 +1195,7 @@ async fn run_group_tests(
     i18n: I18n,
 ) {
     let engine = proxy_core.active_engine(&database);
-    let ippure_persist = IppurePersistence {
+    let result_persist = NodeResultPersistence {
         database: Arc::clone(&database),
         subscription_id: subscription.id,
         engine: engine.clone(),
@@ -1244,13 +1244,19 @@ async fn run_group_tests(
                 temporary_target(&proxy_core, &database, &subscription, key)
             };
         tokio::join!(
-            check_google(target.clone(), shared, key.clone(), logs),
+            check_google(
+                target.clone(),
+                shared,
+                key.clone(),
+                logs,
+                Some(result_persist.clone()),
+            ),
             check_ippure(
                 target.clone(),
                 shared,
                 key.clone(),
                 logs,
-                Some(ippure_persist.clone()),
+                Some(result_persist.clone()),
             ),
             check_dns(target.clone(), shared, key.clone(), provider, logs),
             check_services(target, shared, key.clone(), services.clone(), logs),

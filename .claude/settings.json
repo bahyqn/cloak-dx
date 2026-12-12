@@ -13,7 +13,13 @@
       "Read(//home/lucas/.cargo/registry/cache/**)",
       "Bash(dx --version)",
       "Bash(cargo clippy *)",
-      "Bash(dx build *)"
+      "Bash(dx build *)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:xtls.github.io)",
+      "WebSearch",
+      "Bash(cargo check *)",
+      "Bash(python3 -c \"p='src/components/settings/xray_settings.rs'; lines=open\\(p, encoding='utf-8'\\).read\\(\\).splitlines\\(keepends=True\\); del lines[779:1076]; open\\(p,'w',encoding='utf-8'\\).writelines\\(lines\\)\")",
+      "Bash(python3 -c \"p='src/components/settings/xray_settings.rs'; lines=open\\(p, encoding='utf-8'\\).read\\(\\).splitlines\\(keepends=True\\); del lines[1310:1377]; open\\(p,'w',encoding='utf-8'\\).writelines\\(lines\\)\")"
     ]
   }
 }

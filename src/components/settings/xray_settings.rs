@@ -5,12 +5,11 @@ use dioxus::prelude::*;
 use crate::i18n::I18n;
 use crate::services::{
     database::Database,
-    proxy_core::{local_lan_ipv4, ProxyCoreService},
+    proxy_core::{last_dynamic_xray_ports, local_lan_ipv4, ProxyCoreService},
     xray_settings::{
         XraySettings, DEFAULT_LAN_HTTP_PORT, DEFAULT_LAN_SOCKS_PORT, DOMAIN_STRATEGIES,
-        FAKE_DNS_POOL_SIZE_OPTIONS, LOG_LEVELS, MAX_TEST_CONCURRENCY, MUX_CONCURRENCY_OPTIONS,
-        MUX_PROXY_UDP443_OPTIONS, MUX_XUDP_CONCURRENCY_OPTIONS, REMOTE_DNS_PRESETS,
-        TUN_MTU_OPTIONS, TUN_STACKS,
+        FAKE_DNS_POOL_SIZE_OPTIONS, LOG_LEVELS, MUX_CONCURRENCY_OPTIONS, MUX_PROXY_UDP443_OPTIONS,
+        MUX_XUDP_CONCURRENCY_OPTIONS, REMOTE_DNS_PRESETS, TCP_CONGESTION_OPTIONS, TUN_MTU_OPTIONS,
     },
 };
 
@@ -65,12 +64,23 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
     let mut fake_dns_authorized_state =
         use_signal(crate::services::proxy_core::fake_dns_authorized);
     let arch_linux = crate::services::proxy_core::is_arch_linux();
-    let core_status = proxy_core.status();
-    let core_running = core_status.running;
-    // While the core is stopped the last active ports are unknown, so show the
-    // defaults that the next start will prefer.
-    let lan_socks_port = core_status.lan_socks_port.unwrap_or(DEFAULT_LAN_SOCKS_PORT);
-    let lan_http_port = core_status.lan_http_port.unwrap_or(DEFAULT_LAN_HTTP_PORT);
+    // The core can be restarted from another page while this panel stays open.
+    // Polling the snapshot into a signal keeps the dynamic ports shown below in
+    // sync with what the core is actually bound to.
+    let mut core_status = use_signal(|| proxy_core.status());
+    let status_probe = Arc::clone(&proxy_core);
+    use_future(move || {
+        let status_probe = Arc::clone(&status_probe);
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let next = status_probe.status();
+                if core_status() != next {
+                    core_status.set(next);
+                }
+            }
+        }
+    });
     // Other devices need this machine's network address, not loopback.
     let lan_address = local_lan_ipv4();
 
@@ -105,6 +115,9 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                     status.set(message);
                 }
             }
+            // A restart may have bound a new dynamic port; show it right away
+            // instead of waiting for the next poll.
+            core_status.set(proxy_core.status());
             busy.set(false);
         });
     });
@@ -113,6 +126,32 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
     let grant_core = Arc::clone(&proxy_core);
 
     let current = settings();
+    let core = core_status();
+    let core_running = core.running;
+    // While the core is stopped the last active ports are unknown, so show the
+    // defaults that the next start will prefer.
+    let lan_socks_port = core.lan_socks_port.unwrap_or(DEFAULT_LAN_SOCKS_PORT);
+    let lan_http_port = core.lan_http_port.unwrap_or(DEFAULT_LAN_HTTP_PORT);
+    let xray_running = core_running && core.engine.as_deref() == Some("xray");
+    // Dynamic mode owns the ports: show the port the running core actually
+    // bound, and keep showing the last remembered one while it is stopped.
+    let (last_dynamic_socks_port, last_dynamic_http_port) = last_dynamic_xray_ports(&database);
+    let socks_port = if current.dynamic_local_ports {
+        core.socks_port
+            .filter(|_| xray_running)
+            .or(last_dynamic_socks_port)
+            .unwrap_or(current.local_socks_port)
+    } else {
+        current.local_socks_port
+    };
+    let http_port = if current.dynamic_local_ports {
+        core.http_port
+            .filter(|_| xray_running)
+            .or(last_dynamic_http_port)
+            .unwrap_or(current.local_http_port)
+    } else {
+        current.local_http_port
+    };
     let lan_host = lan_address
         .map(|address| address.to_string())
         .unwrap_or_else(|| i18n.t("LAN IP").to_string());
@@ -380,33 +419,26 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                         }
                     }
 
-                    div { class: "setting-divider", "{i18n.t(\"Node Testing\")}" }
+                    div { class: "setting-divider", "{i18n.t(\"Local Ports\")}" }
                     div { class: "setting-item",
                         div { class: "setting-info",
-                            label { "{i18n.t(\"Test concurrency\")}" }
-                            span { "{i18n.t(\"How many nodes are tested at once (1-30). Each tested node runs its own temporary core.\")}" }
+                            label { "{i18n.t(\"Dynamic local ports\")}" }
+                            span { "{i18n.t(\"Choose a new random free SOCKS/HTTP port on every core start. The system proxy and tests use the actual ports.\")}" }
                         }
-                        input {
-                            class: "setting-input",
-                            r#type: "number",
-                            min: "1",
-                            max: "{MAX_TEST_CONCURRENCY}",
-                            value: "{current.test_concurrency}",
-                            disabled: busy(),
-                            onchange: move |event| {
-                                let mut next = settings();
-                                match event.value().parse::<u16>() {
-                                    Ok(value) if (1..=MAX_TEST_CONCURRENCY).contains(&value) => {
-                                        next.test_concurrency = value;
-                                    }
-                                    _ => return,
-                                }
-                                persist.call(next);
-                            },
+                        label { class: "toggle-switch small",
+                            input {
+                                r#type: "checkbox",
+                                checked: current.dynamic_local_ports,
+                                disabled: busy(),
+                                onchange: move |event| {
+                                    let mut next = settings();
+                                    next.dynamic_local_ports = event.checked();
+                                    persist.call(next);
+                                },
+                            }
+                            span { class: "slider" }
                         }
                     }
-
-                    div { class: "setting-divider", "{i18n.t(\"Local Ports\")}" }
                     div { class: "setting-item",
                         div { class: "setting-info",
                             label { "{i18n.t(\"SOCKS port\")}" }
@@ -417,8 +449,8 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                             r#type: "number",
                             min: "1",
                             max: "65535",
-                            value: "{current.local_socks_port}",
-                            disabled: busy(),
+                            value: "{socks_port}",
+                            disabled: busy() || current.dynamic_local_ports,
                             onchange: move |event| {
                                 let mut next = settings();
                                 match event.value().parse() {
@@ -439,8 +471,8 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                             r#type: "number",
                             min: "1",
                             max: "65535",
-                            value: "{current.local_http_port}",
-                            disabled: busy(),
+                            value: "{http_port}",
+                            disabled: busy() || current.dynamic_local_ports,
                             onchange: move |event| {
                                 let mut next = settings();
                                 match event.value().parse() {
@@ -531,7 +563,7 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                             div { class: "setting-info",
                                 label { "{i18n.t(\"LAN proxy ports\")}" }
                                 span {
-                                    if core_running && core_status.lan_socks_port.is_some() {
+                                    if core_running && core.lan_socks_port.is_some() {
                                         "{i18n.t(\"Point other devices at this machine's LAN address with these ports\")}"
                                     } else {
                                         "{i18n.t(\"The next core start prefers these ports, and picks a free one if they are busy\")}"
@@ -674,7 +706,7 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                         textarea {
                             class: "setting-input setting-textarea",
                             rows: 5,
-                            placeholder: "example.com block\n10.0.0.0/8 direct\ngeosite:google proxy",
+                            placeholder: "example.com block\n10.0.0.0/8 direct\ngeosite:google proxy\nprocess:firefox direct\nport:443 proxy",
                             disabled: busy(),
                             onchange: move |event| {
                                 let mut next = settings();
@@ -686,7 +718,7 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                     }
                     p { class: "settings-hint",
                         i { class: "fa-solid fa-circle-info" }
-                        {i18n.t("One rule per line: <domain-or-ip> <direct|proxy|block>. Rules run before the bypass rules above, so they can override them. Domain and IP syntax matches the bypass list.")}
+                        {i18n.t("One rule per line: <matcher> <direct|proxy|block>. Matchers include domains/IPs, process:<name|path>, port:, sourcePort:, localPort:, network:, sourceIP:, localIP:, inboundTag:, protocol:, user: and vlessRoute:. Rules run before the bypass rules above, so they can override them.")}
                     }
 
                     div { class: "setting-divider", "{i18n.t(\"Resolution\")}" }
@@ -773,6 +805,27 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                     p { class: "settings-hint",
                         i { class: "fa-solid fa-circle-info" }
                         {i18n.t("Both resolvers can be enabled together: the local server answers bypassed domains and the remote server answers everything else. With only one set, it answers every query. While Fake DNS is on, proxied domains are answered by Fake DNS, so the remote server is not used.")}
+                    }
+
+                    div { class: "setting-divider", "{i18n.t(\"DNS behavior\")}" }
+                    div { class: "setting-item",
+                        div { class: "setting-info",
+                            label { "{i18n.t(\"Use system hosts\")}" }
+                            span { "{i18n.t(\"Append the operating system hosts file to Xray's DNS answers\")}" }
+                        }
+                        label { class: "toggle-switch small",
+                            input {
+                                r#type: "checkbox",
+                                checked: current.dns_use_system_hosts,
+                                disabled: busy(),
+                                onchange: move |event| {
+                                    let mut next = settings();
+                                    next.dns_use_system_hosts = event.checked();
+                                    persist.call(next);
+                                },
+                            }
+                            span { class: "slider" }
+                        }
                     }
 
                     div { class: "setting-divider", "{i18n.t(\"Fake DNS\")}" }
@@ -987,33 +1040,6 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                     }
                                 }
                             }
-                        }
-                        div { class: "setting-item",
-                            div { class: "setting-info",
-                                label { "{i18n.t(\"Stack\")}" }
-                                span { "{i18n.t(\"Network stack implementation\")}" }
-                            }
-                            select {
-                                class: "setting-select",
-                                value: "{current.tun_stack}",
-                                disabled: busy(),
-                                onchange: move |event| {
-                                    let mut next = settings();
-                                    next.tun_stack = event.value();
-                                    persist.call(next);
-                                },
-                                for stack in TUN_STACKS {
-                                    option {
-                                        value: "{stack}",
-                                        selected: current.tun_stack == *stack,
-                                        "{stack}"
-                                    }
-                                }
-                            }
-                        }
-                        p { class: "settings-hint",
-                            i { class: "fa-solid fa-circle-info" }
-                            "{i18n.t(\"Xray's TUN always uses its built-in stack; this preference applies to cores that support choosing one.\")}"
                         }
                         div { class: "setting-item",
                             div { class: "setting-info",
@@ -1267,6 +1293,51 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                         i { class: "fa-solid fa-triangle-exclamation" }
                         "{i18n.t(\"Some networks or nodes reject fragmented handshakes; turn fragment off if a node stops connecting. Fragment applies to node links; full Xray JSON subscriptions keep their own transport settings.\")}"
                     }
+
+                    div { class: "setting-divider", "{i18n.t(\"Dialer\")}" }
+                    div { class: "setting-item",
+                        div { class: "setting-info",
+                            label { "{i18n.t(\"TCP Fast Open\")}" }
+                            span { "{i18n.t(\"Reduce connection setup latency where the kernel and server support it\")}" }
+                        }
+                        label { class: "toggle-switch small",
+                            input {
+                                r#type: "checkbox",
+                                checked: current.sockopt_tcp_fast_open,
+                                disabled: busy(),
+                                onchange: move |event| {
+                                    let mut next = settings();
+                                    next.sockopt_tcp_fast_open = event.checked();
+                                    persist.call(next);
+                                },
+                            }
+                            span { class: "slider" }
+                        }
+                    }
+                    div { class: "setting-item",
+                        div { class: "setting-info",
+                            label { "{i18n.t(\"TCP congestion control\")}" }
+                            span { "{i18n.t(\"Linux only. BBR is usually the best choice on modern kernels.\")}" }
+                        }
+                        select {
+                            class: "setting-select",
+                            value: "{current.sockopt_tcpcongestion}",
+                            disabled: busy(),
+                            onchange: move |event| {
+                                let mut next = settings();
+                                next.sockopt_tcpcongestion = event.value();
+                                persist.call(next);
+                            },
+                            for congestion in TCP_CONGESTION_OPTIONS {
+                                option {
+                                    value: "{congestion}",
+                                    selected: current.sockopt_tcpcongestion == *congestion,
+                                    "{i18n.t(congestion_label(congestion))}"
+                                }
+                            }
+                        }
+                    }
+
                 },
             }
 
@@ -1283,5 +1354,14 @@ fn mux_udp443_label(policy: &str) -> &'static str {
         "allow" => "Allow",
         "skip" => "Skip mux",
         _ => "Reject",
+    }
+}
+
+fn congestion_label(congestion: &str) -> &'static str {
+    match congestion {
+        "bbr" => "BBR",
+        "cubic" => "CUBIC",
+        "reno" => "Reno",
+        _ => "System default",
     }
 }

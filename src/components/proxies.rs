@@ -25,7 +25,6 @@ use crate::{
             SubscriptionNode,
         },
         test_results::SharedTestResults,
-        xray_settings::XraySettings,
     },
 };
 
@@ -312,6 +311,22 @@ pub fn ProxiesPage() -> Element {
                 .map(|ratio| (result.node_key.clone(), format!("{ratio:.1}%")))
         })
         .collect::<HashMap<_, _>>();
+    let persisted_downloads = persisted_results
+        .iter()
+        .filter_map(|result| {
+            result
+                .download_mbps
+                .map(|speed| (result.node_key.clone(), format!("{speed:.2} MB/s")))
+        })
+        .collect::<HashMap<_, _>>();
+    let persisted_uploads = persisted_results
+        .iter()
+        .filter_map(|result| {
+            result
+                .upload_mbps
+                .map(|speed| (result.node_key.clone(), format!("{speed:.2} MB/s")))
+        })
+        .collect::<HashMap<_, _>>();
 
     let latency_snapshot = (test_ui.latencies)();
     let download_snapshot = (test_ui.downloads)();
@@ -344,10 +359,12 @@ pub fn ProxiesPage() -> Element {
                 download_speed: download_snapshot
                     .get(&node_key)
                     .cloned()
+                    .or_else(|| persisted_downloads.get(&node_key).cloned())
                     .unwrap_or_else(|| "-- MB/s".to_string()),
                 upload_speed: upload_snapshot
                     .get(&node_key)
                     .cloned()
+                    .or_else(|| persisted_uploads.get(&node_key).cloned())
                     .unwrap_or_else(|| "-- MB/s".to_string()),
                 human_ratio: human_snapshot
                     .get(&node_key)
@@ -932,9 +949,9 @@ fn clear_previous_results(
                 .write()
                 .retain(|key, _| !keys.contains(key.as_str()));
             exits.write().retain(|key, _| !keys.contains(key.as_str()));
-            // The latency test also reads the Google exit, so its row holds
-            // nothing the new run has to preserve.
-            let _ = database.clear_node_test_results(subscription_id, engine, node_keys);
+            // The latency test also reads the Google exit; speed and IPPure
+            // values come from other probes and must be kept.
+            let _ = database.clear_node_latency_and_exit(subscription_id, engine, node_keys);
         }
         TestKind::Exit => {
             let mut exits = ui.exits;
@@ -954,6 +971,71 @@ fn clear_previous_results(
     }
 }
 
+/// Writes a completed speed measurement into the live card signals and the
+/// persisted row.
+///
+/// Shared by the Proxies pipeline and the Network page's speed card, so both
+/// show the same measurement no matter which page started it.
+pub(crate) fn apply_speed_result(
+    ui: ProxyTestUi,
+    database: &Database,
+    subscription_id: i64,
+    engine: &str,
+    key: &str,
+    result: &SpeedTestResult,
+) {
+    let mut downloads = ui.downloads;
+    let mut uploads = ui.uploads;
+    let mut human_ratios = ui.human_ratios;
+    let mut bot_ratios = ui.bot_ratios;
+
+    downloads
+        .write()
+        .insert(key.to_string(), format!("{:.2} MB/s", result.download_mbps));
+    if let Some(upload_mbps) = result.upload_mbps {
+        uploads
+            .write()
+            .insert(key.to_string(), format!("{upload_mbps:.2} MB/s"));
+    }
+    // The speed probe also classifies the exit with IPPure; keep both the live
+    // card value and the persisted row in sync, including clearing the ratios
+    // when the classification did not run.
+    let _ = database.record_node_speed(
+        subscription_id,
+        engine,
+        key,
+        Some(result.download_mbps),
+        result.upload_mbps,
+    );
+    let _ = database.record_node_ippure(
+        subscription_id,
+        engine,
+        key,
+        result.human_ratio,
+        result.bot_ratio,
+    );
+    match result.human_ratio {
+        Some(ratio) => {
+            human_ratios
+                .write()
+                .insert(key.to_string(), format!("{ratio:.1}%"));
+        }
+        None => {
+            human_ratios.write().remove(key);
+        }
+    }
+    match result.bot_ratio {
+        Some(ratio) => {
+            bot_ratios
+                .write()
+                .insert(key.to_string(), format!("{ratio:.1}%"));
+        }
+        None => {
+            bot_ratios.write().remove(key);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_test_run_inner(
     kind: TestKind,
@@ -969,8 +1051,9 @@ fn start_test_run_inner(
 ) {
     let (sender, receiver) = mpsc::channel();
     // Each tested node starts its own temporary core, so the user controls how
-    // many run at once from Settings instead of a fixed limit.
-    let concurrency = usize::from(XraySettings::load(&database).test_concurrency);
+    // many run at once from Preferences instead of a fixed limit. The value is
+    // shared by Xray and sing-box runs.
+    let concurrency = usize::from(proxy_test::test_concurrency(&database));
     let worker_count = node_keys.len().min(concurrency).max(1);
     let node_count = node_keys.len();
     let log_target = match kind {
@@ -1101,8 +1184,6 @@ fn start_test_run_inner(
     let mut packet_losses = ui.packet_losses;
     let mut downloads = ui.downloads;
     let mut uploads = ui.uploads;
-    let mut human_ratios = ui.human_ratios;
-    let mut bot_ratios = ui.bot_ratios;
     let mut exits = ui.exits;
     let mut testing = ui.testing;
     let mut batch_running = ui.batch_running;
@@ -1196,46 +1277,14 @@ fn start_test_run_inner(
                         testing.write().remove(&key);
                         match result {
                             Ok(result) => {
-                                downloads.write().insert(
-                                    key.clone(),
-                                    format!("{:.2} MB/s", result.download_mbps),
-                                );
-                                if let Some(upload_mbps) = result.upload_mbps {
-                                    uploads
-                                        .write()
-                                        .insert(key.clone(), format!("{upload_mbps:.2} MB/s"));
-                                }
-                                // The speed probe also classifies the exit with
-                                // IPPure; keep both the live card value and the
-                                // persisted row in sync, including clearing the
-                                // ratios when the classification did not run.
-                                let _ = result_database.record_node_ippure(
+                                apply_speed_result(
+                                    ui,
+                                    &result_database,
                                     subscription_id,
                                     &result_engine,
                                     &key,
-                                    result.human_ratio,
-                                    result.bot_ratio,
+                                    &result,
                                 );
-                                match result.human_ratio {
-                                    Some(ratio) => {
-                                        human_ratios
-                                            .write()
-                                            .insert(key.clone(), format!("{ratio:.1}%"));
-                                    }
-                                    None => {
-                                        human_ratios.write().remove(&key);
-                                    }
-                                }
-                                match result.bot_ratio {
-                                    Some(ratio) => {
-                                        bot_ratios
-                                            .write()
-                                            .insert(key.clone(), format!("{ratio:.1}%"));
-                                    }
-                                    None => {
-                                        bot_ratios.write().remove(&key);
-                                    }
-                                }
                                 if !is_batch {
                                     let name = log_node_name(&node_names, &key);
                                     let upload = result

@@ -1040,7 +1040,8 @@
    meter and badges, needs a taller one. */
 .network-card-google,
 .network-card-services,
-.network-card-ippure {
+.network-card-ippure,
+.network-card-speed {
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -1053,7 +1054,8 @@
     min-height: 15rem;
 }
 
-.network-card-ippure {
+.network-card-ippure,
+.network-card-speed {
     min-height: 20rem;
 }
 
@@ -1061,6 +1063,7 @@
    service rows fill it so an empty card reads like the populated one. */
 .network-card-google > .network-empty,
 .network-card-ippure > .network-empty,
+.network-card-speed > .network-empty,
 .network-card-services .network-empty,
 .network-card-services > .network-kv-list {
     flex: 1 1 auto;
@@ -1084,6 +1087,46 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+}
+
+/* Speed test card: the site select stays on the left and the compact action
+   buttons sit together on the right of the same row. */
+.network-card-speed .network-card-actions {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+}
+
+.network-card-speed .network-card-actions .dns-provider-select {
+    margin-right: auto;
+    min-width: 0;
+}
+
+.speed-card-buttons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.speed-card-buttons .btn-primary,
+.speed-card-buttons .btn-secondary {
+    width: auto;
+    padding: 4px 9px;
+    border-radius: 7px;
+    font-size: 0.74rem;
+    line-height: 1.15;
+    white-space: nowrap;
+    gap: 5px;
+}
+
+.speed-card-buttons .btn-primary {
+    border: 1px solid transparent;
+}
+
+.speed-card-buttons .btn-primary i,
+.speed-card-buttons .btn-secondary i {
+    font-size: 0.7rem;
 }
 
 /* Service picker: a checkbox on the left and the service name on the right. */

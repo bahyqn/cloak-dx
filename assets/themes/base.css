@@ -1333,6 +1333,12 @@ body {
     box-shadow: 0 0 10px var(--accent-glow);
 }
 
+.setting-input:disabled,
+.setting-select:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
 .setting-divider {
     font-size: 0.75rem;
     font-weight: 700;

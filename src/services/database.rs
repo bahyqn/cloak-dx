@@ -73,7 +73,18 @@ pub struct NodeTestResult {
     /// IPPure's share of traffic classified as human / bot for the exit.
     pub human_ratio: Option<f64>,
     pub bot_ratio: Option<f64>,
+    /// Last successful speed test, in MiB/s.
+    pub download_mbps: Option<f64>,
+    pub upload_mbps: Option<f64>,
 }
+
+/// Stored exit columns compared before an identical row is skipped.
+type StoredExit = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 pub struct Database {
     connection: Mutex<Connection>,
@@ -98,7 +109,7 @@ impl Database {
                 xray_config TEXT NOT NULL DEFAULT '',
                 sing_box_config TEXT NOT NULL DEFAULT '',
                 auto_update INTEGER NOT NULL DEFAULT 1,
-                update_interval TEXT NOT NULL DEFAULT '12h',
+                update_interval TEXT NOT NULL DEFAULT '6h',
                 user_agent TEXT NOT NULL DEFAULT '',
                 upload TEXT NOT NULL DEFAULT '0 B',
                 download TEXT NOT NULL DEFAULT '0 B',
@@ -151,6 +162,8 @@ impl Database {
                      exit_region TEXT,
                      human_ratio REAL,
                      bot_ratio REAL,
+                     download_mbps REAL,
+                     upload_mbps REAL,
                      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                      PRIMARY KEY (subscription_id, engine, node_key)
                  );
@@ -196,6 +209,8 @@ impl Database {
             "ALTER TABLE node_test_results ADD COLUMN packet_loss INTEGER",
             "ALTER TABLE node_test_results ADD COLUMN human_ratio REAL",
             "ALTER TABLE node_test_results ADD COLUMN bot_ratio REAL",
+            "ALTER TABLE node_test_results ADD COLUMN download_mbps REAL",
+            "ALTER TABLE node_test_results ADD COLUMN upload_mbps REAL",
         ] {
             if let Err(error) = connection.execute(migration, []) {
                 if !error.to_string().contains("duplicate column name") {
@@ -402,6 +417,7 @@ impl Database {
         transaction.commit()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_subscription_refresh(
         &self,
         id: i64,
@@ -602,7 +618,7 @@ impl Database {
         let connection = self.connection.lock().expect("database mutex poisoned");
         let mut statement = connection.prepare(
             "SELECT node_key, latency_ms, latency_failed, packet_loss, exit_ip, exit_country_code,
-                    exit_country, exit_region, human_ratio, bot_ratio
+                    exit_country, exit_region, human_ratio, bot_ratio, download_mbps, upload_mbps
              FROM node_test_results WHERE subscription_id = ?1 AND engine = ?2 ORDER BY node_key",
         )?;
         let rows = statement.query_map(params![subscription_id, engine], |row| {
@@ -623,6 +639,8 @@ impl Database {
                 exit_region: row.get(7)?,
                 human_ratio: row.get(8)?,
                 bot_ratio: row.get(9)?,
+                download_mbps: row.get(10)?,
+                upload_mbps: row.get(11)?,
             })
         })?;
         rows.collect()
@@ -665,7 +683,9 @@ impl Database {
     }
 
     /// Replaces the stored Google exit for a node on one engine without
-    /// touching its latency.
+    /// touching its latency. Returns `false` when the exit is unchanged, so a
+    /// repeated probe does not rewrite an identical row.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_node_google_exit(
         &self,
         subscription_id: i64,
@@ -675,12 +695,28 @@ impl Database {
         country_code: Option<&str>,
         country: Option<&str>,
         region: Option<&str>,
-    ) -> rusqlite::Result<()> {
-        self.connection
-            .lock()
-            .expect("database mutex poisoned")
-            .execute(
-                "INSERT INTO node_test_results
+    ) -> rusqlite::Result<bool> {
+        let connection = self.connection.lock().expect("database mutex poisoned");
+        let current: Option<StoredExit> = connection
+            .query_row(
+                "SELECT exit_ip, exit_country_code, exit_country, exit_region
+                     FROM node_test_results
+                     WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3",
+                params![subscription_id, engine, node_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let next = (
+            Some(exit_ip.to_string()),
+            country_code.map(str::to_string),
+            country.map(str::to_string),
+            region.map(str::to_string),
+        );
+        if current.as_ref() == Some(&next) {
+            return Ok(false);
+        }
+        connection.execute(
+            "INSERT INTO node_test_results
                      (subscription_id, engine, node_key, exit_ip, exit_country_code, exit_country, exit_region)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(subscription_id, engine, node_key) DO UPDATE SET
@@ -689,17 +725,17 @@ impl Database {
                      exit_country = excluded.exit_country,
                      exit_region = excluded.exit_region,
                      updated_at = CURRENT_TIMESTAMP",
-                params![
-                    subscription_id,
-                    engine,
-                    node_key,
-                    exit_ip,
-                    country_code,
-                    country,
-                    region
-                ],
-            )?;
-        Ok(())
+            params![
+                subscription_id,
+                engine,
+                node_key,
+                exit_ip,
+                country_code,
+                country,
+                region
+            ],
+        )?;
+        Ok(true)
     }
 
     /// Replaces the stored IPPure human/bot shares for a node without touching
@@ -729,12 +765,62 @@ impl Database {
         Ok(())
     }
 
+    /// Replaces the stored speed for a node on one engine.
+    ///
+    /// The write is skipped when both values are already identical, so a
+    /// repeated test does not churn the row. A successful speed test always
+    /// reports a download value; `None` upload just means the upload half
+    /// failed.
+    pub fn record_node_speed(
+        &self,
+        subscription_id: i64,
+        engine: &str,
+        node_key: &str,
+        download_mbps: Option<f64>,
+        upload_mbps: Option<f64>,
+    ) -> rusqlite::Result<bool> {
+        if download_mbps.is_none() && upload_mbps.is_none() {
+            // Nothing measured; do not create an empty row.
+            return Ok(false);
+        }
+        let connection = self.connection.lock().expect("database mutex poisoned");
+        let current: Option<(Option<f64>, Option<f64>)> = connection
+            .query_row(
+                "SELECT download_mbps, upload_mbps FROM node_test_results
+                 WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3",
+                params![subscription_id, engine, node_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if current == Some((download_mbps, upload_mbps)) {
+            return Ok(false);
+        }
+        connection.execute(
+            "INSERT INTO node_test_results
+                     (subscription_id, engine, node_key, download_mbps, upload_mbps)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(subscription_id, engine, node_key) DO UPDATE SET
+                     download_mbps = excluded.download_mbps,
+                     upload_mbps = excluded.upload_mbps,
+                     updated_at = CURRENT_TIMESTAMP",
+            params![
+                subscription_id,
+                engine,
+                node_key,
+                download_mbps,
+                upload_mbps
+            ],
+        )?;
+        Ok(true)
+    }
+
     /// Drops every stored test value for the given nodes.
     ///
     /// A new test run starts from a clean slate: the page falls back to the
     /// persisted row whenever its live signal map has no value, so leaving the
     /// row in place would bring the previous latency or exit back as soon as
     /// the signals are cleared.
+    #[cfg(test)]
     pub fn clear_node_test_results(
         &self,
         subscription_id: i64,
@@ -777,6 +863,38 @@ impl Database {
             let mut statement = transaction.prepare(
                 "UPDATE node_test_results
                  SET exit_ip = NULL, exit_country_code = NULL, exit_country = NULL,
+                     exit_region = NULL, updated_at = CURRENT_TIMESTAMP
+                 WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3",
+            )?;
+            for key in node_keys {
+                statement.execute(params![subscription_id, engine, key])?;
+            }
+        }
+        transaction.commit()
+    }
+
+    /// Clears latency and exit values before a latency run, keeping speed and
+    /// IPPure data.
+    ///
+    /// A latency run re-measures latency and the Google exit; a speed test is a
+    /// different measurement and must not disappear just because latency is
+    /// being retested.
+    pub fn clear_node_latency_and_exit(
+        &self,
+        subscription_id: i64,
+        engine: &str,
+        node_keys: &[String],
+    ) -> rusqlite::Result<()> {
+        if node_keys.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self.connection.lock().expect("database mutex poisoned");
+        let transaction = connection.transaction()?;
+        {
+            let mut statement = transaction.prepare(
+                "UPDATE node_test_results
+                 SET latency_ms = NULL, latency_failed = 0, packet_loss = NULL,
+                     exit_ip = NULL, exit_country_code = NULL, exit_country = NULL,
                      exit_region = NULL, updated_at = CURRENT_TIMESTAMP
                  WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3",
             )?;
@@ -1018,17 +1136,19 @@ fn migrate_node_test_results_engine(connection: &mut Connection) -> rusqlite::Re
              exit_region TEXT,
              human_ratio REAL,
              bot_ratio REAL,
+             download_mbps REAL,
+             upload_mbps REAL,
              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
              PRIMARY KEY (subscription_id, engine, node_key)
          );
          INSERT INTO node_test_results_with_engine
              (subscription_id, engine, node_key, latency_ms, latency_failed, packet_loss,
               exit_ip, exit_country_code, exit_country, exit_region, human_ratio, bot_ratio,
-              updated_at)
+              download_mbps, upload_mbps, updated_at)
          SELECT subscription_id, 'xray', node_key, latency_ms,
                 CASE WHEN latency_ms IS NULL THEN 1 ELSE latency_failed END,
                 packet_loss, exit_ip, exit_country_code, exit_country, exit_region,
-                human_ratio, bot_ratio, updated_at
+                human_ratio, bot_ratio, download_mbps, upload_mbps, updated_at
          FROM node_test_results;
          DROP TABLE node_test_results;
          ALTER TABLE node_test_results_with_engine RENAME TO node_test_results;",
@@ -1598,6 +1718,77 @@ mod tests {
         assert_eq!(only_ippure.latency_ms, None);
         assert!(!only_ippure.latency_failed);
         assert_eq!(only_ippure.human_ratio, Some(60.0));
+    }
+
+    #[test]
+    fn speed_results_persist_and_skip_unchanged_writes() {
+        let database = Database::in_memory().unwrap();
+        database
+            .add_subscription("Nodes", "https://example.com/nodes", true, "12h", "")
+            .unwrap();
+        let subscription_id = database.subscriptions().unwrap()[0].id;
+
+        assert!(database
+            .record_node_speed(subscription_id, "xray", "node-a", Some(12.5), Some(3.5))
+            .unwrap());
+        let row = &database.node_test_results(subscription_id, "xray").unwrap()[0];
+        assert_eq!(row.download_mbps, Some(12.5));
+        assert_eq!(row.upload_mbps, Some(3.5));
+
+        // Identical values do not rewrite the row.
+        assert!(!database
+            .record_node_speed(subscription_id, "xray", "node-a", Some(12.5), Some(3.5))
+            .unwrap());
+        // A new download with a failed upload updates both columns.
+        assert!(database
+            .record_node_speed(subscription_id, "xray", "node-a", Some(20.0), None)
+            .unwrap());
+        let row = &database.node_test_results(subscription_id, "xray").unwrap()[0];
+        assert_eq!(row.download_mbps, Some(20.0));
+        assert_eq!(row.upload_mbps, None);
+    }
+
+    #[test]
+    fn google_exit_writes_are_skipped_when_nothing_changed() {
+        let database = Database::in_memory().unwrap();
+        database
+            .add_subscription("Nodes", "https://example.com/nodes", true, "12h", "")
+            .unwrap();
+        let subscription_id = database.subscriptions().unwrap()[0].id;
+
+        assert!(database
+            .record_node_google_exit(
+                subscription_id,
+                "xray",
+                "node-a",
+                "203.0.113.7",
+                Some("US"),
+                Some("United States"),
+                Some("Los Angeles"),
+            )
+            .unwrap());
+        assert!(!database
+            .record_node_google_exit(
+                subscription_id,
+                "xray",
+                "node-a",
+                "203.0.113.7",
+                Some("US"),
+                Some("United States"),
+                Some("Los Angeles"),
+            )
+            .unwrap());
+        assert!(database
+            .record_node_google_exit(
+                subscription_id,
+                "xray",
+                "node-a",
+                "203.0.113.8",
+                Some("US"),
+                Some("United States"),
+                Some("Los Angeles"),
+            )
+            .unwrap());
     }
 
     #[test]

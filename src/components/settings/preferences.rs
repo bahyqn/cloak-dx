@@ -10,6 +10,7 @@ use crate::{
             primary_check_interval_seconds, set_primary_check_interval_seconds,
             MAX_PRIMARY_CHECK_INTERVAL_SECONDS, MIN_PRIMARY_CHECK_INTERVAL_SECONDS,
         },
+        proxy_test::{set_test_concurrency, test_concurrency, MAX_TEST_CONCURRENCY},
         subscription_manager::{updates_via_proxy, UPDATE_VIA_PROXY_SETTING},
     },
     theme::Theme,
@@ -48,6 +49,25 @@ pub(super) fn PreferencesSettings() -> Element {
             primary_interval.set(seconds);
         }
         primary_interval_revision.with_mut(|revision| *revision += 1);
+    };
+
+    // Node tests run one temporary core per node, so this shared limit bounds
+    // how many Xray or sing-box tests run at once.
+    let mut concurrency = use_signal(|| test_concurrency(&database));
+    let mut concurrency_revision = use_signal(|| 0_u64);
+    let _ = concurrency_revision();
+    let concurrency_database = Arc::clone(&database);
+    let on_concurrency = move |event: FormEvent| {
+        let Ok(value) = event.value().trim().parse::<u16>() else {
+            // Re-render so the field shows the stored value again.
+            concurrency_revision.with_mut(|revision| *revision += 1);
+            return;
+        };
+        let value = value.clamp(1, MAX_TEST_CONCURRENCY);
+        if set_test_concurrency(&concurrency_database, value).is_ok() {
+            concurrency.set(value);
+        }
+        concurrency_revision.with_mut(|revision| *revision += 1);
     };
 
     rsx! {
@@ -141,6 +161,21 @@ pub(super) fn PreferencesSettings() -> Element {
                         onchange: on_primary_interval,
                     }
                     span { "{i18n.t(\"sec\")}" }
+                }
+            }
+
+            div { class: "setting-item",
+                div { class: "setting-info",
+                    label { "{i18n.t(\"Test concurrency\")}" }
+                    span { "{i18n.t(\"How many nodes are tested at once (1-30). Each tested node runs its own temporary core.\")}" }
+                }
+                input {
+                    class: "setting-input",
+                    r#type: "number",
+                    min: "1",
+                    max: "{MAX_TEST_CONCURRENCY}",
+                    value: "{concurrency()}",
+                    onchange: on_concurrency,
                 }
             }
         }

@@ -25,11 +25,6 @@ pub const MUX_XUDP_CONCURRENCY_OPTIONS: &[u16] = &[0, 8, 16, 32, 64];
 pub const DEFAULT_MUX_PROXY_UDP443: &str = "reject";
 pub const MUX_PROXY_UDP443_OPTIONS: &[&str] = &["reject", "allow", "skip"];
 
-/// How many nodes are tested at once. Every tested node runs a temporary core,
-/// so the limit bounds the memory and CPU a test run uses.
-pub const DEFAULT_TEST_CONCURRENCY: u16 = 8;
-pub const MAX_TEST_CONCURRENCY: u16 = 30;
-
 /// Loopback ports of the local SOCKS/HTTP inbounds. The system proxy points
 /// here, so they must match what the user expects to configure elsewhere.
 pub const DEFAULT_LOCAL_SOCKS_PORT: u16 = 2080;
@@ -54,6 +49,7 @@ pub const DEFAULT_TUN_GATEWAY: &str = "10.0.0.1/16";
 pub const TUN_IPV6_GATEWAY: &str = "fc00::1/64";
 pub const DEFAULT_TUN_STRICT_ROUTE: bool = true;
 pub const DEFAULT_TUN_STACK: &str = "mixed";
+pub const TCP_CONGESTION_OPTIONS: &[&str] = &["", "bbr", "cubic", "reno"];
 /// Network stack implementations a core may support. Xray's TUN currently has
 /// one built-in stack, so the value is stored for cores that can switch.
 pub const TUN_STACKS: &[&str] = &["system", "gvisor", "mixed"];
@@ -88,8 +84,7 @@ const KEY_MUX_XUDP_CONCURRENCY: &str = "xray_mux_xudp_concurrency";
 const KEY_MUX_PROXY_UDP443: &str = "xray_mux_proxy_udp443";
 const KEY_LOCAL_SOCKS_PORT: &str = "xray_local_socks_port";
 const KEY_LOCAL_HTTP_PORT: &str = "xray_local_http_port";
-/// Options that only affect node tests, not the config a core runs with.
-const KEY_TEST_CONCURRENCY: &str = "xray_test_concurrency";
+const KEY_DYNAMIC_LOCAL_PORTS: &str = "xray_dynamic_local_ports";
 const KEY_IPV6_ENABLED: &str = "xray_ipv6_enabled";
 const KEY_LOCAL_DNS: &str = "xray_local_dns";
 const KEY_REMOTE_DNS: &str = "xray_remote_dns";
@@ -103,6 +98,9 @@ const KEY_TUN_GATEWAY: &str = "xray_tun_gateway";
 const KEY_TUN_AUTO_ROUTE: &str = "xray_tun_auto_route";
 const KEY_TUN_STRICT_ROUTE: &str = "xray_tun_strict_route";
 const KEY_TUN_STACK: &str = "xray_tun_stack";
+const KEY_DNS_USE_SYSTEM_HOSTS: &str = "xray_dns_use_system_hosts";
+const KEY_SOCKOPT_TCP_FAST_OPEN: &str = "xray_sockopt_tcp_fast_open";
+const KEY_SOCKOPT_TCP_CONGESTION: &str = "xray_sockopt_tcp_congestion";
 const KEY_LAN_ENABLED: &str = "xray_lan_enabled";
 const KEY_LAN_USERNAME: &str = "xray_lan_username";
 const KEY_LAN_PASSWORD: &str = "xray_lan_password";
@@ -159,10 +157,9 @@ pub struct XraySettings {
     pub local_socks_port: u16,
     /// Loopback HTTP inbound port, also used for the system proxy.
     pub local_http_port: u16,
-    /// How many nodes a latency/speed test run probes at once. It does not
-    /// change the generated config, so changing it never restarts a running
-    /// core.
-    pub test_concurrency: u16,
+    /// Pick fresh random loopback ports on every core start instead of the
+    /// preferred fixed ports above.
+    pub dynamic_local_ports: bool,
     /// Allow AAAA queries and add IPv6 addresses/routes to TUN.
     pub ipv6_enabled: bool,
     /// Resolver used for direct (China/private) domains. Empty means the
@@ -186,6 +183,12 @@ pub struct XraySettings {
     pub tun_strict_route: bool,
     /// Network stack implementation for cores that support choosing one.
     pub tun_stack: String,
+    /// Append the system hosts file to Xray's DNS answers.
+    pub dns_use_system_hosts: bool,
+    /// TCP Fast Open on outbound sockets.
+    pub sockopt_tcp_fast_open: bool,
+    /// Linux TCP congestion control, e.g. `bbr`.
+    pub sockopt_tcpcongestion: String,
     /// Expose the proxy to the local network on dedicated SOCKS/HTTP ports.
     pub lan_enabled: bool,
     /// Credentials for the LAN inbounds. Both empty means no authentication.
@@ -219,7 +222,7 @@ impl Default for XraySettings {
             mux_proxy_udp443: DEFAULT_MUX_PROXY_UDP443.to_string(),
             local_socks_port: DEFAULT_LOCAL_SOCKS_PORT,
             local_http_port: DEFAULT_LOCAL_HTTP_PORT,
-            test_concurrency: DEFAULT_TEST_CONCURRENCY,
+            dynamic_local_ports: false,
             ipv6_enabled: true,
             local_dns: String::new(),
             remote_dns: String::new(),
@@ -233,6 +236,9 @@ impl Default for XraySettings {
             tun_auto_route: true,
             tun_strict_route: DEFAULT_TUN_STRICT_ROUTE,
             tun_stack: DEFAULT_TUN_STACK.to_string(),
+            dns_use_system_hosts: false,
+            sockopt_tcp_fast_open: false,
+            sockopt_tcpcongestion: String::new(),
             lan_enabled: false,
             lan_username: String::new(),
             lan_password: String::new(),
@@ -268,11 +274,6 @@ impl XraySettings {
                 self.mux_proxy_udp443
             ));
         }
-        if !(1..=MAX_TEST_CONCURRENCY).contains(&self.test_concurrency) {
-            return Err(format!(
-                "Test concurrency must be between 1 and {MAX_TEST_CONCURRENCY}."
-            ));
-        }
         if self.local_socks_port == 0 || self.local_http_port == 0 {
             return Err("The local SOCKS and HTTP ports must be between 1 and 65535.".to_string());
         }
@@ -296,6 +297,12 @@ impl XraySettings {
                 "Remote DNS must be an IP address, IP:port, or a DNS URL such as https://1.1.1.1/dns-query."
                     .to_string(),
             );
+        }
+        if !TCP_CONGESTION_OPTIONS.contains(&self.sockopt_tcpcongestion.as_str()) {
+            return Err(format!(
+                "Unknown TCP congestion control: {}",
+                self.sockopt_tcpcongestion
+            ));
         }
         validate_bypass_list(&self.bypass_list)?;
         validate_outbound_rules(&self.outbound_rules)?;
@@ -357,14 +364,9 @@ impl XraySettings {
     }
 
     /// Whether moving from `self` to `next` changes the config a running core
-    /// was started with. Options that only affect node tests return `false`, so
-    /// saving them does not drop connections by restarting the core.
+    /// was started with.
     pub fn requires_core_restart(&self, next: &Self) -> bool {
-        let mut current = self.clone();
-        let mut next = next.clone();
-        current.test_concurrency = DEFAULT_TEST_CONCURRENCY;
-        next.test_concurrency = DEFAULT_TEST_CONCURRENCY;
-        current != next
+        self != next
     }
 
     /// Persists every option. All keys are written on each change so the UI and
@@ -372,7 +374,7 @@ impl XraySettings {
     pub fn save(&self, database: &Database) -> Result<(), String> {
         self.validate()?;
 
-        let entries: [(&str, String); 40] = [
+        let entries: Vec<(&str, String)> = vec![
             (KEY_LOG_LEVEL, self.log_level.clone()),
             (KEY_DOMAIN_STRATEGY, self.domain_strategy.clone()),
             (KEY_BYPASS_CN, bool_value(self.bypass_cn)),
@@ -399,7 +401,10 @@ impl XraySettings {
             (KEY_MUX_PROXY_UDP443, self.mux_proxy_udp443.clone()),
             (KEY_LOCAL_SOCKS_PORT, self.local_socks_port.to_string()),
             (KEY_LOCAL_HTTP_PORT, self.local_http_port.to_string()),
-            (KEY_TEST_CONCURRENCY, self.test_concurrency.to_string()),
+            (
+                KEY_DYNAMIC_LOCAL_PORTS,
+                bool_value(self.dynamic_local_ports),
+            ),
             (KEY_IPV6_ENABLED, bool_value(self.ipv6_enabled)),
             (KEY_LOCAL_DNS, self.local_dns.clone()),
             (KEY_REMOTE_DNS, self.remote_dns.clone()),
@@ -413,6 +418,18 @@ impl XraySettings {
             (KEY_TUN_AUTO_ROUTE, bool_value(self.tun_auto_route)),
             (KEY_TUN_STRICT_ROUTE, bool_value(self.tun_strict_route)),
             (KEY_TUN_STACK, self.tun_stack.clone()),
+            (
+                KEY_DNS_USE_SYSTEM_HOSTS,
+                bool_value(self.dns_use_system_hosts),
+            ),
+            (
+                KEY_SOCKOPT_TCP_FAST_OPEN,
+                bool_value(self.sockopt_tcp_fast_open),
+            ),
+            (
+                KEY_SOCKOPT_TCP_CONGESTION,
+                self.sockopt_tcpcongestion.clone(),
+            ),
             (KEY_LAN_ENABLED, bool_value(self.lan_enabled)),
             (KEY_LAN_USERNAME, self.lan_username.clone()),
             (KEY_LAN_PASSWORD, self.lan_password.clone()),
@@ -479,10 +496,10 @@ impl XraySettings {
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|value| *value != 0 && *value != local_socks_port)
             .unwrap_or(defaults.local_http_port);
-        let test_concurrency = lookup(KEY_TEST_CONCURRENCY)
-            .and_then(|value| value.parse::<u16>().ok())
-            .filter(|value| (1..=MAX_TEST_CONCURRENCY).contains(value))
-            .unwrap_or(defaults.test_concurrency);
+        let dynamic_local_ports = parse_bool(
+            lookup(KEY_DYNAMIC_LOCAL_PORTS),
+            defaults.dynamic_local_ports,
+        );
         let ipv6_enabled = parse_bool(lookup(KEY_IPV6_ENABLED), defaults.ipv6_enabled);
         let local_dns = lookup(KEY_LOCAL_DNS)
             .map(|value| value.trim().to_string())
@@ -517,6 +534,17 @@ impl XraySettings {
         let tun_stack = lookup(KEY_TUN_STACK)
             .filter(|value| is_known(value, TUN_STACKS))
             .unwrap_or(defaults.tun_stack);
+        let dns_use_system_hosts = parse_bool(
+            lookup(KEY_DNS_USE_SYSTEM_HOSTS),
+            defaults.dns_use_system_hosts,
+        );
+        let sockopt_tcp_fast_open = parse_bool(
+            lookup(KEY_SOCKOPT_TCP_FAST_OPEN),
+            defaults.sockopt_tcp_fast_open,
+        );
+        let sockopt_tcpcongestion = lookup(KEY_SOCKOPT_TCP_CONGESTION)
+            .filter(|value| is_known(value, TCP_CONGESTION_OPTIONS))
+            .unwrap_or(defaults.sockopt_tcpcongestion);
         let lan_enabled = parse_bool(lookup(KEY_LAN_ENABLED), defaults.lan_enabled);
         let lan_username = lookup(KEY_LAN_USERNAME)
             .map(|value| value.trim().to_string())
@@ -547,7 +575,7 @@ impl XraySettings {
             mux_proxy_udp443,
             local_socks_port,
             local_http_port,
-            test_concurrency,
+            dynamic_local_ports,
             ipv6_enabled,
             local_dns,
             remote_dns,
@@ -561,6 +589,9 @@ impl XraySettings {
             tun_auto_route,
             tun_strict_route,
             tun_stack,
+            dns_use_system_hosts,
+            sockopt_tcp_fast_open,
+            sockopt_tcpcongestion,
             lan_enabled,
             lan_username,
             lan_password,
@@ -570,6 +601,24 @@ impl XraySettings {
 
 fn is_known(value: &str, known: &[&str]) -> bool {
     known.contains(&value)
+}
+
+/// Splits a text field into non-empty, non-comment entries. Both newlines and
+/// commas are accepted because routing lists are edited in text areas.
+pub fn split_list(value: &str) -> Vec<String> {
+    value
+        .split([',', '\n', '\r'])
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty() && !entry.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn is_ip_entry(entry: &str) -> bool {
+    let entry = entry.strip_prefix('!').unwrap_or(entry);
+    entry == "*"
+        || entry.starts_with("geoip:")
+        || matches!(classify_bypass_entry(entry), Some(BypassEntry::Ip(_)))
 }
 
 fn bool_value(value: bool) -> String {
@@ -657,6 +706,17 @@ impl OutboundTarget {
 pub enum RuleMatcher {
     Domain(String),
     Ip(String),
+    Process(String),
+    Port(String),
+    SourcePort(String),
+    LocalPort(String),
+    Network(String),
+    SourceIp(String),
+    LocalIp(String),
+    InboundTag(String),
+    Protocol(String),
+    User(String),
+    VlessRoute(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -680,7 +740,7 @@ pub fn validate_outbound_rules(value: &str) -> Result<(), String> {
         }
         if parse_outbound_rule(line).is_none() {
             return Err(format!(
-                "Outbound rules line {} must look like `<domain-or-ip> <direct|proxy|block>`: {line}",
+                "Outbound rules line {} must look like `<matcher> <direct|proxy|block>`: {line}",
                 index + 1
             ));
         }
@@ -704,11 +764,67 @@ fn parse_outbound_rule(line: &str) -> Option<OutboundRule> {
     if parts.next().is_some() {
         return None;
     }
-    let matcher = match classify_bypass_entry(entry)? {
-        BypassEntry::Domain(domain) => RuleMatcher::Domain(domain),
-        BypassEntry::Ip(ip) => RuleMatcher::Ip(ip),
-    };
+    let matcher = parse_rule_matcher(entry)?;
     Some(OutboundRule { matcher, target })
+}
+
+fn parse_rule_matcher(entry: &str) -> Option<RuleMatcher> {
+    if let Some(value) = entry.strip_prefix("process:") {
+        return (!value.is_empty()).then(|| RuleMatcher::Process(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("port:") {
+        return is_port_spec(value).then(|| RuleMatcher::Port(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("sourcePort:") {
+        return is_port_spec(value).then(|| RuleMatcher::SourcePort(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("localPort:") {
+        return is_port_spec(value).then(|| RuleMatcher::LocalPort(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("vlessRoute:") {
+        return is_port_spec(value).then(|| RuleMatcher::VlessRoute(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("network:") {
+        return matches!(value, "tcp" | "udp" | "tcp,udp")
+            .then(|| RuleMatcher::Network(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("sourceIP:") {
+        return is_ip_entry(value).then(|| RuleMatcher::SourceIp(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("localIP:") {
+        return is_ip_entry(value).then(|| RuleMatcher::LocalIp(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("inboundTag:") {
+        return (!value.is_empty()).then(|| RuleMatcher::InboundTag(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("protocol:") {
+        let protocols = split_list(value);
+        let valid = !protocols.is_empty()
+            && protocols.iter().all(|protocol| {
+                matches!(protocol.as_str(), "http" | "tls" | "quic" | "bittorrent")
+            });
+        return valid.then(|| RuleMatcher::Protocol(value.to_string()));
+    }
+    if let Some(value) = entry.strip_prefix("user:") {
+        return (!value.is_empty()).then(|| RuleMatcher::User(value.to_string()));
+    }
+    match classify_bypass_entry(entry)? {
+        BypassEntry::Domain(domain) => Some(RuleMatcher::Domain(domain)),
+        BypassEntry::Ip(ip) => Some(RuleMatcher::Ip(ip)),
+    }
+}
+
+/// Xray accepts a single port, `a-b`, or comma-separated mixtures.
+fn is_port_spec(value: &str) -> bool {
+    !value.is_empty()
+        && value.split(',').all(|part| {
+            let part = part.trim();
+            if let Some((start, end)) = part.split_once('-') {
+                matches!((start.parse::<u16>(), end.parse::<u16>()), (Ok(a), Ok(b)) if a <= b)
+            } else {
+                part.parse::<u16>().is_ok()
+            }
+        })
 }
 
 /// Xray expects either the literal `tlshello` or an inclusive packet range
@@ -859,7 +975,6 @@ mod tests {
         assert!(!settings.block_quic);
         assert!(settings.bypass_list.is_empty());
         assert!(settings.outbound_rules.is_empty());
-        assert_eq!(settings.test_concurrency, DEFAULT_TEST_CONCURRENCY);
         assert!(settings.sniffing_enabled);
         assert!(settings.sniff_http);
         assert!(settings.sniff_tls);
@@ -911,7 +1026,6 @@ mod tests {
             (KEY_FRAGMENT_INTERVAL, "5"),
             (KEY_MUX_ENABLED, "1"),
             (KEY_MUX_CONCURRENCY, "16"),
-            (KEY_TEST_CONCURRENCY, "12"),
             (KEY_IPV6_ENABLED, "0"),
             (KEY_LOCAL_DNS, "223.5.5.5"),
             (KEY_REMOTE_DNS, "https://1.1.1.1/dns-query"),
@@ -949,7 +1063,6 @@ mod tests {
         assert_eq!(settings.fragment_interval, "5");
         assert!(settings.mux_enabled);
         assert_eq!(settings.mux_concurrency, 16);
-        assert_eq!(settings.test_concurrency, 12);
         assert!(!settings.ipv6_enabled);
         assert_eq!(settings.local_dns, "223.5.5.5");
         assert_eq!(settings.remote_dns, "https://1.1.1.1/dns-query");
@@ -979,7 +1092,6 @@ mod tests {
             mux_proxy_udp443: "allow".to_string(),
             local_socks_port: 1080,
             local_http_port: 1081,
-            test_concurrency: 12,
             tun_enabled: true,
             tun_stack: "gvisor".to_string(),
             ..XraySettings::default()
@@ -994,42 +1106,18 @@ mod tests {
         assert_eq!(reloaded.mux_proxy_udp443, "allow");
         assert_eq!(reloaded.local_socks_port, 1080);
         assert_eq!(reloaded.local_http_port, 1081);
-        assert_eq!(reloaded.test_concurrency, 12);
         assert_eq!(reloaded.tun_stack, "gvisor");
     }
 
     #[test]
-    fn test_concurrency_is_clamped_on_load_and_checked_on_save() {
-        let too_high = load_from(&[(KEY_TEST_CONCURRENCY, "31")]);
-        assert_eq!(too_high.test_concurrency, DEFAULT_TEST_CONCURRENCY);
-        let zero = load_from(&[(KEY_TEST_CONCURRENCY, "0")]);
-        assert_eq!(zero.test_concurrency, DEFAULT_TEST_CONCURRENCY);
-        let garbage = load_from(&[(KEY_TEST_CONCURRENCY, "many")]);
-        assert_eq!(garbage.test_concurrency, DEFAULT_TEST_CONCURRENCY);
-        let highest = load_from(&[(KEY_TEST_CONCURRENCY, "30")]);
-        assert_eq!(highest.test_concurrency, MAX_TEST_CONCURRENCY);
-
-        let invalid = XraySettings {
-            test_concurrency: MAX_TEST_CONCURRENCY + 1,
-            ..XraySettings::default()
-        };
-        assert!(invalid.validate().is_err());
-    }
-
-    #[test]
-    fn test_only_options_do_not_restart_the_core() {
+    fn changing_a_setting_requires_a_core_restart() {
         let current = XraySettings::default();
-        let changed_test_option = XraySettings {
-            test_concurrency: 4,
-            ..current.clone()
-        };
-        assert!(!current.requires_core_restart(&changed_test_option));
-
-        let changed_core_option = XraySettings {
+        let changed = XraySettings {
             log_level: "debug".to_string(),
             ..current.clone()
         };
-        assert!(current.requires_core_restart(&changed_core_option));
+        assert!(current.requires_core_restart(&changed));
+        assert!(!current.requires_core_restart(&current.clone()));
     }
 
     #[test]
@@ -1265,5 +1353,89 @@ mod tests {
             };
             assert!(settings.validate().is_err(), "{value} should be rejected");
         }
+    }
+
+    #[test]
+    fn expanded_rule_matchers_are_parsed() {
+        let rules = outbound_rules(
+            "process:firefox direct\n\
+             port:443 proxy\n\
+             sourcePort:1000-2000 direct\n\
+             localPort:1080 proxy\n\
+             network:udp block\n\
+             sourceIP:10.0.0.0/8 direct\n\
+             localIP:192.168.1.0/24 proxy\n\
+             inboundTag:cloak-socks-in direct\n\
+             protocol:tls,http proxy\n\
+             user:alice@example.com block\n\
+             vlessRoute:1-3 direct",
+        );
+
+        assert_eq!(
+            rules[0].matcher,
+            RuleMatcher::Process("firefox".to_string())
+        );
+        assert_eq!(rules[1].matcher, RuleMatcher::Port("443".to_string()));
+        assert_eq!(
+            rules[2].matcher,
+            RuleMatcher::SourcePort("1000-2000".to_string())
+        );
+        assert_eq!(rules[3].matcher, RuleMatcher::LocalPort("1080".to_string()));
+        assert_eq!(rules[4].matcher, RuleMatcher::Network("udp".to_string()));
+        assert_eq!(
+            rules[5].matcher,
+            RuleMatcher::SourceIp("10.0.0.0/8".to_string())
+        );
+        assert_eq!(
+            rules[6].matcher,
+            RuleMatcher::LocalIp("192.168.1.0/24".to_string())
+        );
+        assert_eq!(
+            rules[7].matcher,
+            RuleMatcher::InboundTag("cloak-socks-in".to_string())
+        );
+        assert_eq!(
+            rules[8].matcher,
+            RuleMatcher::Protocol("tls,http".to_string())
+        );
+        assert_eq!(
+            rules[9].matcher,
+            RuleMatcher::User("alice@example.com".to_string())
+        );
+        assert_eq!(
+            rules[10].matcher,
+            RuleMatcher::VlessRoute("1-3".to_string())
+        );
+        assert_eq!(rules[10].target, OutboundTarget::Direct);
+
+        assert!(validate_outbound_rules("network:icmp direct").is_err());
+        assert!(validate_outbound_rules("port:not-a-port direct").is_err());
+        assert!(validate_outbound_rules("protocol:ftp proxy").is_err());
+    }
+
+    #[test]
+    fn new_dialer_and_dns_values_round_trip() {
+        let database = Database::in_memory().unwrap();
+        let settings = XraySettings {
+            dns_use_system_hosts: true,
+            sockopt_tcp_fast_open: true,
+            sockopt_tcpcongestion: "bbr".to_string(),
+            dynamic_local_ports: true,
+            ..XraySettings::default()
+        };
+
+        settings.save(&database).unwrap();
+        let reloaded = XraySettings::load(&database);
+        assert_eq!(reloaded, settings);
+        assert!(reloaded.dynamic_local_ports);
+    }
+
+    #[test]
+    fn invalid_new_settings_are_rejected() {
+        let settings = XraySettings {
+            sockopt_tcpcongestion: "westwood".to_string(),
+            ..XraySettings::default()
+        };
+        assert!(settings.validate().is_err());
     }
 }

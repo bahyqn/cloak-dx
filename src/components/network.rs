@@ -1,7 +1,14 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
+use crate::components::proxies::{apply_speed_result, ProxyTestUi, TestKind};
 use crate::i18n::I18n;
 use crate::services::{
     app_log::{AppLog, LogLevel},
@@ -11,7 +18,7 @@ use crate::services::{
         self, DnsLeakProvider, DnsLeakResult, DnsLeakVerdict, DnsResolver, IppureResult,
     },
     proxy_core::{ProxyCoreService, TemporaryCore},
-    proxy_test::GoogleExitResult,
+    proxy_test::{self, GoogleExitResult, SpeedTestProvider},
     service_access::{self, ServiceCheck, ServiceId},
     subscription_manager::{
         filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
@@ -87,12 +94,13 @@ impl ProbeTarget {
     }
 }
 
-/// Where an IPPure probe should also persist its human/bot shares.
+/// Where a node result should also be persisted.
 ///
 /// The Proxies cards read the same signals and the same database rows, so a
-/// Test on the Network page updates them without starting a speed test.
+/// Test on the Network page updates the persisted exit/speed/human-bot values
+/// without waiting for a Proxies-page run.
 #[derive(Clone)]
-pub(crate) struct IppurePersistence {
+pub(crate) struct NodeResultPersistence {
     pub database: Arc<Database>,
     pub subscription_id: i64,
     pub engine: String,
@@ -158,6 +166,9 @@ pub fn NetworkPage() -> Element {
 
     let network_ui = use_context::<NetworkTestUi>();
     let shared = use_context::<SharedTestResults>();
+    let mut test_ui = use_context::<ProxyTestUi>();
+    let mut data_revision = use_context::<Signal<u64>>();
+    let _revision = data_revision();
     let NetworkTestUi {
         mut provider,
         mut services,
@@ -182,6 +193,49 @@ pub fn NetworkPage() -> Element {
     let selected_node = nodes
         .iter()
         .find(|node| subscription_node_key(node) == selected_key);
+
+    // Speed card state. The throughput probe is the same function the Proxies
+    // cards use, and its results land in the same shared signals and database
+    // rows, so both views always show one measurement per node.
+    let mut speed_provider = use_signal(|| proxy_test::speed_test_provider(&database));
+    let speed_running = use_signal(|| false);
+    let speed_cancel = use_signal(|| None::<Arc<AtomicBool>>);
+    let speed_error = use_signal(|| None::<(String, String)>);
+    let speed_external_running = (test_ui.testing)().get(&selected_key) == Some(&TestKind::Speed);
+    let speed_busy = speed_running() || speed_external_running;
+    let speed_error_message = speed_error()
+        .filter(|(key, _)| key == &selected_key)
+        .map(|(_, message)| message)
+        .unwrap_or_default();
+    let persisted_speed = subscription.as_ref().and_then(|subscription| {
+        database
+            .node_test_results(subscription.id, &engine)
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|row| row.node_key == selected_key))
+    });
+    let persisted_download = persisted_speed.as_ref().and_then(|row| row.download_mbps);
+    let persisted_upload = persisted_speed.as_ref().and_then(|row| row.upload_mbps);
+    let live_download = (test_ui.downloads)().get(&selected_key).cloned();
+    let live_upload = (test_ui.uploads)().get(&selected_key).cloned();
+    let speed_has_live_result = live_download
+        .as_deref()
+        .is_some_and(|value| value != "Failed");
+    let (download_text, download_color) = match live_download.as_deref() {
+        None if speed_busy => (i18n.t("Testing...").to_string(), "var(--text-secondary)"),
+        None => persisted_download
+            .map(|value| (format!("{value:.2} MB/s"), "var(--success-color)"))
+            .unwrap_or_else(|| ("-- MB/s".to_string(), "var(--text-secondary)")),
+        Some("Failed") => (i18n.t("Failed").to_string(), "var(--danger-color)"),
+        Some(value) => (value.to_string(), "var(--success-color)"),
+    };
+    let (upload_text, upload_color) = match live_upload.as_deref() {
+        None if speed_busy => (i18n.t("Testing...").to_string(), "var(--text-secondary)"),
+        None => persisted_upload
+            .map(|value| (format!("{value:.2} MB/s"), "var(--success-color)"))
+            .unwrap_or_else(|| ("-- MB/s".to_string(), "var(--text-secondary)")),
+        Some("Failed") => (i18n.t("Failed").to_string(), "var(--danger-color)"),
+        Some(value) => (value.to_string(), "var(--success-color)"),
+    };
 
     // The running core can only answer for the node it is serving. Testing any
     // other node starts a temporary core, so the live connection is untouched.
@@ -208,11 +262,13 @@ pub fn NetworkPage() -> Element {
     };
     // A Network-page IPPure test also writes the Proxies card's human/bot
     // values and the persisted row for the subscription/engine under test.
-    let ippure_persist = subscription.as_ref().map(|subscription| IppurePersistence {
-        database: Arc::clone(&database),
-        subscription_id: subscription.id,
-        engine: engine.clone(),
-    });
+    let result_persist = subscription
+        .as_ref()
+        .map(|subscription| NodeResultPersistence {
+            database: Arc::clone(&database),
+            subscription_id: subscription.id,
+            engine: engine.clone(),
+        });
     // Each button owns a clone so it can start its own probe (and, for a
     // temporary node, its own throwaway core) without sharing a moved value.
     let header_target = probe_target.clone();
@@ -221,14 +277,120 @@ pub fn NetworkPage() -> Element {
     let google_key = selected_key.clone();
     let ippure_target = probe_target.clone();
     let ippure_key = selected_key.clone();
-    let header_ippure_persist = ippure_persist.clone();
-    let card_ippure_persist = ippure_persist;
+    let header_result_persist = result_persist.clone();
+    let card_google_persist = result_persist.clone();
+    let card_ippure_persist = result_persist;
     let dns_target = probe_target.clone();
     let dns_key = selected_key.clone();
     let service_target = probe_target.clone();
     let service_key = selected_key.clone();
     let provider_key = selected_key.clone();
     let picker_key = selected_key.clone();
+    let speed_provider_database = Arc::clone(&database);
+
+    // Speed card handlers. The measurement is persisted and published through
+    // the shared Proxies signals, so a run started here also updates the node
+    // card there (and vice versa).
+    let speed_start_core = Arc::clone(&proxy_core);
+    let speed_start_database = Arc::clone(&database);
+    let speed_start_subscription = subscription.clone();
+    let speed_start_key = selected_key.clone();
+    let speed_start_name = selected_node
+        .map(|node| node.name.clone())
+        .unwrap_or_else(|| selected_key.clone());
+    let speed_start_engine = engine.clone();
+    let mut speed_start_running = speed_running;
+    let mut speed_start_cancel = speed_cancel;
+    let mut speed_start_error = speed_error;
+    let on_speed_start = move |_| {
+        if speed_start_running() || speed_start_key.is_empty() {
+            return;
+        }
+        let Some(subscription) = speed_start_subscription.clone() else {
+            return;
+        };
+        let subscription_id = subscription.id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        speed_start_cancel.set(Some(Arc::clone(&cancel)));
+        speed_start_running.set(true);
+        speed_start_error.set(None);
+        // Show the same spinner on the Proxies grid while this probe runs.
+        test_ui
+            .testing
+            .write()
+            .insert(speed_start_key.clone(), TestKind::Speed);
+
+        let service = Arc::clone(&speed_start_core);
+        let database = Arc::clone(&speed_start_database);
+        let result_database = Arc::clone(&speed_start_database);
+        let key = speed_start_key.clone();
+        let name = speed_start_name.clone();
+        let engine = speed_start_engine.clone();
+        let task_cancel = Arc::clone(&cancel);
+        let cleanup_key = key.clone();
+        spawn_forever(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                match runtime {
+                    Ok(runtime) => runtime.block_on(proxy_test::test_speed_with_cancel(
+                        &service,
+                        &database,
+                        &subscription,
+                        &key,
+                        Some(&task_cancel),
+                    )),
+                    Err(error) => Err(error.to_string()),
+                }
+            })
+            .await;
+            let canceled = cancel.load(Ordering::SeqCst);
+            test_ui.testing.write().remove(&cleanup_key);
+            speed_start_cancel.set(None);
+            speed_start_running.set(false);
+            if canceled {
+                return;
+            }
+            let error = match result {
+                Ok(Ok(result)) => {
+                    apply_speed_result(
+                        test_ui,
+                        &result_database,
+                        subscription_id,
+                        &engine,
+                        &cleanup_key,
+                        &result,
+                    );
+                    let upload = result
+                        .upload_mbps
+                        .map(|upload| format!(" · {upload:.2} MB/s up"))
+                        .unwrap_or_default();
+                    app_log.record(
+                        LogLevel::Success,
+                        "Speed",
+                        format!("{name}: {:.2} MB/s down{upload}", result.download_mbps),
+                    );
+                    data_revision.with_mut(|revision| *revision += 1);
+                    return;
+                }
+                Ok(Err(error)) => error,
+                Err(error) => error.to_string(),
+            };
+            speed_start_error.set(Some((cleanup_key.clone(), error.clone())));
+            test_ui
+                .downloads
+                .write()
+                .insert(cleanup_key.clone(), "Failed".to_string());
+            test_ui.uploads.write().remove(&cleanup_key);
+            app_log.record(LogLevel::Error, "Speed", format!("{name}: {error}"));
+        });
+    };
+    let on_speed_cancel = move |_| {
+        if let Some(cancel) = speed_cancel() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    };
 
     // Every view publishes into one per-node map, so whichever page (or the
     // background failover cycle) started a test, this selector shows the
@@ -303,7 +465,7 @@ pub fn NetworkPage() -> Element {
                             class: "proxy-sort-select network-node-select",
                             title: i18n.t("Node to test"),
                             "aria-label": i18n.t("Node to test"),
-                            disabled: nodes.is_empty() || any_running,
+                            disabled: nodes.is_empty() || any_running || speed_busy,
                             value: "{selected_key}",
                             onchange: move |event| {
                                 // Results stay keyed by node, so switching the
@@ -334,13 +496,19 @@ pub fn NetworkPage() -> Element {
                             let Some(target) = header_target.clone() else {
                                 return;
                             };
-                            run_google_test(target.clone(), shared, header_key.clone(), app_log);
+                            run_google_test(
+                                target.clone(),
+                                shared,
+                                header_key.clone(),
+                                app_log,
+                                header_result_persist.clone(),
+                            );
                             run_ippure_test(
                                 target.clone(),
                                 shared,
                                 header_key.clone(),
                                 app_log,
-                                header_ippure_persist.clone(),
+                                header_result_persist.clone(),
                             );
                             run_dns_test(target.clone(), shared, header_key.clone(), provider(), app_log);
                             run_service_tests(target, shared, header_key.clone(), services, app_log);
@@ -383,7 +551,13 @@ pub fn NetworkPage() -> Element {
                                 let Some(target) = google_target.clone() else {
                                     return;
                                 };
-                                run_google_test(target, shared, google_key.clone(), app_log);
+                                run_google_test(
+                                    target,
+                                    shared,
+                                    google_key.clone(),
+                                    app_log,
+                                    card_google_persist.clone(),
+                                );
                             },
                             if google_running {
                                 i { class: "fa-solid fa-rotate fa-spin" }
@@ -528,6 +702,111 @@ pub fn NetworkPage() -> Element {
                         }
                     }
                     {ippure_card_body(i18n, ippure_result.as_ref(), ippure_running)}
+                }
+
+                div { class: "settings-card network-card network-card-speed",
+                    h3 {
+                        span { class: "network-card-title",
+                            i { class: "fa-solid fa-gauge-high" }
+                            "{i18n.t(\"Speed Test\")}"
+                        }
+                        div { class: "network-card-actions speed-card-actions",
+                            select {
+                                class: "dns-provider-select",
+                                title: "{i18n.t(\"Speed test site\")}",
+                                "aria-label": "{i18n.t(\"Speed test site\")}",
+                                value: speed_provider().value(),
+                                disabled: speed_busy,
+                                onchange: move |event| {
+                                    let next = SpeedTestProvider::from_value(&event.value());
+                                    if next != speed_provider() {
+                                        speed_provider.set(next);
+                                        let _ = proxy_test::set_speed_test_provider(
+                                            &speed_provider_database,
+                                            next,
+                                        );
+                                    }
+                                },
+                                for site in SpeedTestProvider::ALL {
+                                    option {
+                                        value: site.value(),
+                                        selected: speed_provider() == site,
+                                        "{site.label()}"
+                                    }
+                                }
+                            }
+                            div { class: "speed-card-buttons",
+                                button {
+                                    class: "btn-primary small",
+                                    title: "{i18n.t(\"Run the speed test\")}",
+                                    disabled: probe_target.is_none() || speed_busy,
+                                    onclick: on_speed_start,
+                                    if speed_busy {
+                                        i { class: "fa-solid fa-rotate fa-spin" }
+                                    } else {
+                                        i { class: "fa-solid fa-play" }
+                                    }
+                                    if download_text == "-- MB/s" {
+                                        "{i18n.t(\"Start\")}"
+                                    } else {
+                                        "{i18n.t(\"Re-test\")}"
+                                    }
+                                }
+                                button {
+                                    class: "btn-secondary small",
+                                    title: "{i18n.t(\"Cancel the speed test\")}",
+                                    disabled: speed_cancel().is_none(),
+                                    onclick: on_speed_cancel,
+                                    i { class: "fa-solid fa-stop" }
+                                    "{i18n.t(\"Cancel\")}"
+                                }
+                            }
+                        }
+                    }
+                    if !speed_error_message.is_empty() && !speed_has_live_result {
+                        div { class: "network-error",
+                            i { class: "fa-solid fa-triangle-exclamation" }
+                            p { "{i18n.t(\"Speed test failed\")}" }
+                            span { "{speed_error_message}" }
+                        }
+                    } else if download_text == "-- MB/s" && upload_text == "-- MB/s" {
+                        div { class: "network-empty",
+                            if speed_busy {
+                                i { class: "fa-solid fa-rotate fa-spin" }
+                            } else {
+                                i { class: "fa-solid fa-gauge-high" }
+                            }
+                            p {
+                                if speed_busy {
+                                    "{i18n.t(\"Testing throughput...\")}"
+                                } else {
+                                    "{i18n.t(\"Not tested yet\")}"
+                                }
+                            }
+                            span {
+                                "{i18n.t(\"Download and upload are measured through the selected node with the same probe the Subscribes node cards use.\")}"
+                            }
+                        }
+                    } else {
+                        div { class: "network-kv-list",
+                            div { class: "network-kv",
+                                span { class: "network-k", "{i18n.t(\"Download\")}" }
+                                span {
+                                    class: "network-v",
+                                    style: "color: {download_color}",
+                                    "{download_text}"
+                                }
+                            }
+                            div { class: "network-kv",
+                                span { class: "network-k", "{i18n.t(\"Upload\")}" }
+                                span {
+                                    class: "network-v",
+                                    style: "color: {upload_color}",
+                                    "{upload_text}"
+                                }
+                            }
+                        }
+                    }
                 }
 
                 div { class: "settings-card network-card dns-card",
@@ -689,6 +968,7 @@ pub(crate) async fn check_google(
     shared: SharedTestResults,
     node_key: String,
     logs: AppLog,
+    persist: Option<NodeResultPersistence>,
 ) {
     shared.start(&node_key, NetworkCheck::GoogleExit);
     let generation = shared.current_generation();
@@ -706,6 +986,21 @@ pub(crate) async fn check_google(
         Err(error) => logs.record(LogLevel::Error, "Google exit", error.clone()),
     }
     if shared.is_current(generation) {
+        if let Ok(exit) = &result {
+            if let Some(persist) = &persist {
+                // Change detection lives in the database layer: an identical
+                // exit is not written again.
+                let _ = persist.database.record_node_google_exit(
+                    persist.subscription_id,
+                    &persist.engine,
+                    &node_key,
+                    &exit.ip,
+                    exit.country_code.as_deref(),
+                    exit.country.as_deref(),
+                    exit.region.as_deref(),
+                );
+            }
+        }
         shared.update(&node_key, |results| results.google_exit = Some(result));
         shared.finish(&node_key, NetworkCheck::GoogleExit);
     }
@@ -716,10 +1011,11 @@ pub(crate) fn run_google_test(
     shared: SharedTestResults,
     node_key: String,
     logs: AppLog,
+    persist: Option<NodeResultPersistence>,
 ) {
     // Results live at the app scope, so navigating away must not cancel them;
     // the node key keeps a late answer attached to the node it describes.
-    spawn_forever(check_google(target, shared, node_key, logs));
+    spawn_forever(check_google(target, shared, node_key, logs, persist));
 }
 
 pub(crate) async fn check_ippure(
@@ -727,7 +1023,7 @@ pub(crate) async fn check_ippure(
     shared: SharedTestResults,
     node_key: String,
     logs: AppLog,
-    persist: Option<IppurePersistence>,
+    persist: Option<NodeResultPersistence>,
 ) {
     shared.start(&node_key, NetworkCheck::Ippure);
     let generation = shared.current_generation();
@@ -753,7 +1049,7 @@ pub(crate) fn publish_ippure(
     node_key: &str,
     result: &Result<IppureResult, String>,
     shared: SharedTestResults,
-    persist: Option<&IppurePersistence>,
+    persist: Option<&NodeResultPersistence>,
 ) {
     let (human, bot) = match result {
         Ok(ippure) => (ippure.human_ratio, ippure.bot_ratio),
@@ -797,7 +1093,7 @@ pub(crate) fn run_ippure_test(
     shared: SharedTestResults,
     node_key: String,
     logs: AppLog,
-    persist: Option<IppurePersistence>,
+    persist: Option<NodeResultPersistence>,
 ) {
     spawn_forever(check_ippure(target, shared, node_key, logs, persist));
 }

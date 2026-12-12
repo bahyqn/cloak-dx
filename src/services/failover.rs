@@ -1077,6 +1077,17 @@ async fn test_nodes(
                         bot,
                     );
                 }
+                if let Some(exit) = probe.google_exit.as_ref() {
+                    let _ = persist_database.record_node_google_exit(
+                        subscription_id,
+                        &engine,
+                        &key,
+                        &exit.ip,
+                        exit.country_code.as_deref(),
+                        exit.country.as_deref(),
+                        exit.region.as_deref(),
+                    );
+                }
                 results.insert(key.clone(), probe);
             }
             Err(error) => {

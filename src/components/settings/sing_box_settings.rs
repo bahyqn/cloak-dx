@@ -6,7 +6,7 @@ use crate::{
     i18n::I18n,
     services::{
         database::Database,
-        proxy_core::{local_lan_ipv4, ProxyCoreService},
+        proxy_core::{last_dynamic_mixed_port, local_lan_ipv4, ProxyCoreService},
         sing_box_settings::{
             apply_settings as apply_sing_box_settings, SingBoxSettings, DNS_STRATEGIES, LOG_LEVELS,
             MULTIPLEX_PROTOCOLS, MUX_MAX_CONNECTIONS_OPTIONS, ROUTING_MODES, TUN_MTU_OPTIONS,
@@ -66,8 +66,25 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
     let mut settings = use_signal(|| SingBoxSettings::load(&database));
     let mut status = use_signal(String::new);
     let mut busy = use_signal(|| false);
-    let core_status = proxy_core.status();
-    let core_running = core_status.running && core_status.engine.as_deref() == Some("sing-box");
+    // The core can be restarted from another page while this panel stays open.
+    // Polling the snapshot into a signal keeps the dynamic port shown below in
+    // sync with what the core is actually bound to.
+    let mut core_status = use_signal(|| proxy_core.status());
+    let status_probe = Arc::clone(&proxy_core);
+    use_future(move || {
+        let status_probe = Arc::clone(&status_probe);
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let next = status_probe.status();
+                if core_status() != next {
+                    core_status.set(next);
+                }
+            }
+        }
+    });
+    let core = core_status();
+    let core_running = core.running && core.engine.as_deref() == Some("sing-box");
 
     let persist_database = Arc::clone(&database);
     let persist_core = Arc::clone(&proxy_core);
@@ -104,11 +121,24 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                     status.set(message);
                 }
             }
+            // A restart may have bound a new dynamic port; show it right away
+            // instead of waiting for the next poll.
+            core_status.set(proxy_core.status());
             busy.set(false);
         });
     });
 
     let current = settings();
+    // Dynamic mode owns the port: show what the running core bound, and keep
+    // showing the last remembered port while the core is stopped.
+    let mixed_port = if current.dynamic_local_ports {
+        core.socks_port
+            .filter(|_| core_running)
+            .or_else(|| last_dynamic_mixed_port(&database))
+            .unwrap_or(current.mixed_port)
+    } else {
+        current.mixed_port
+    };
     let lan_address = local_lan_ipv4();
     let lan_host = lan_address
         .map(|address| address.to_string())
@@ -116,7 +146,7 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
     // While sing-box runs, the status carries the port it actually bound; before
     // that, the configured port is what the next start will try first.
     let lan_port = if core_running {
-        core_status.lan_socks_port.unwrap_or(current.lan_port)
+        core.lan_socks_port.unwrap_or(current.lan_port)
     } else {
         current.lan_port
     };
@@ -216,6 +246,24 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                     div { class: "setting-divider", "{i18n.t(\"Local Ports\")}" }
                     div { class: "setting-item",
                         div { class: "setting-info",
+                            label { "{i18n.t(\"Dynamic local ports\")}" }
+                            span { "{i18n.t(\"Choose a new random free mixed port on every core start. The system proxy and tests use the actual port.\")}" }
+                        }
+                        label { class: "toggle-switch small",
+                            input {
+                                r#type: "checkbox",
+                                checked: current.dynamic_local_ports,
+                                onchange: move |event| {
+                                    let mut next = settings();
+                                    next.dynamic_local_ports = event.checked();
+                                    persist.call(next);
+                                },
+                            }
+                            span { class: "slider" }
+                        }
+                    }
+                    div { class: "setting-item",
+                        div { class: "setting-info",
                             label { "{i18n.t(\"Mixed port\")}" }
                             span { "{i18n.t(\"Single loopback port serving both SOCKS and HTTP for apps and the system proxy\")}" }
                         }
@@ -224,7 +272,8 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                             r#type: "number",
                             min: "1",
                             max: "65535",
-                            value: "{current.mixed_port}",
+                            value: "{mixed_port}",
+                            disabled: current.dynamic_local_ports,
                             onchange: move |event| {
                                 let mut next = settings();
                                 match event.value().parse::<u16>() {
