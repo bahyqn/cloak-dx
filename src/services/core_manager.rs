@@ -1,4 +1,4 @@
-use std::{fs, io::Cursor, path::PathBuf};
+use std::{fs, io::Cursor, path::PathBuf, time::Duration};
 
 use flate2::read::GzDecoder;
 use reqwest::header::{ACCEPT, USER_AGENT};
@@ -235,8 +235,13 @@ pub async fn install_release(
     release: &CoreRelease,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<CoreInstall, String> {
+    // A release archive is tens of MiB. A connect/read timeout keeps a stalled
+    // GitHub connection from hanging the install task forever, and the cap
+    // stops an oversized response from exhausting memory.
+    const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
     let client = reqwest::Client::builder()
         .user_agent("cloak-dx")
+        .timeout(Duration::from_secs(120))
         .build()
         .map_err(|error| error.to_string())?;
     let mut response = client
@@ -248,11 +253,17 @@ pub async fn install_release(
         .error_for_status()
         .map_err(|error| error.to_string())?;
     let total_bytes = response.content_length();
+    if total_bytes.is_some_and(|total| total > MAX_ARCHIVE_BYTES) {
+        return Err("The core archive is larger than the supported size.".to_string());
+    }
     let mut archive_bytes = Vec::new();
     let mut downloaded_bytes = 0_u64;
     on_progress(downloaded_bytes, total_bytes);
     while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
         downloaded_bytes += chunk.len() as u64;
+        if downloaded_bytes > MAX_ARCHIVE_BYTES {
+            return Err("The core archive is larger than the supported size.".to_string());
+        }
         archive_bytes.extend_from_slice(&chunk);
         on_progress(downloaded_bytes, total_bytes);
     }
@@ -260,13 +271,23 @@ pub async fn install_release(
     let destination = core_directory(engine, channel, &release.version);
     fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
     let executable_path = destination.join(engine.binary_name());
-    extract_executable(
-        engine,
-        &release.asset_name,
-        &archive_bytes,
-        &executable_path,
-    )?;
-    set_executable(&executable_path)?;
+    // Extract to a temporary path first so a failed copy never leaves a
+    // truncated executable that looks installed.
+    let temporary_path = destination.join(format!(".{}.partial", engine.binary_name()));
+    if let Err(error) =
+        extract_executable(engine, &release.asset_name, &archive_bytes, &temporary_path)
+    {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error);
+    }
+    if let Err(error) = set_executable(&temporary_path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temporary_path, &executable_path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error.to_string());
+    }
 
     let install = CoreInstall {
         engine: engine.id().to_owned(),
@@ -282,24 +303,24 @@ pub async fn install_release(
 }
 
 pub fn remove_install(database: &Database, install: &CoreInstall) -> Result<(), String> {
-    database
-        .remove_core_install(&install.engine, &install.channel, &install.version)
-        .map_err(|error| error.to_string())?;
-
+    // Delete the files first: if the directory cannot be removed, the database
+    // row must stay so the UI can offer the removal again. Deleting the row
+    // first would orphan files the user can no longer see.
     let executable_path = PathBuf::from(&install.executable_path);
     if let Some(directory) = executable_path.parent() {
         let storage = core_storage_directory();
         if directory.starts_with(&storage) && directory != storage {
             if let Err(error) = fs::remove_dir_all(directory) {
                 if error.kind() != std::io::ErrorKind::NotFound {
-                    return Err(format!(
-                        "Core removed, but its files could not be deleted: {error}"
-                    ));
+                    return Err(format!("The core files could not be deleted: {error}"));
                 }
             }
         }
     }
-    Ok(())
+
+    database
+        .remove_core_install(&install.engine, &install.channel, &install.version)
+        .map_err(|error| error.to_string())
 }
 
 fn find_asset(release: &Value, engine: Engine) -> Result<Value, String> {

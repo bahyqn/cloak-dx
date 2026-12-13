@@ -197,7 +197,7 @@ pub fn prepare_for_test_with_interface(
     let payload = decode_subscription(raw_subscription);
     let mut prepared = if let Ok(value) = serde_json::from_str::<Value>(&payload) {
         if is_xray_config(&value) {
-            prepare_test_config(value, socks_port, http_port)?
+            prepare_test_config(value, socks_port, http_port, settings)?
         } else {
             prepare_test_uri(&payload, selected_node_key, socks_port, http_port, settings)?
         }
@@ -231,6 +231,11 @@ fn prepare_test_uri(
     let settings = test_settings(settings);
     let uri = select_proxy_uri(payload, selected_node_key)?;
     let (mut outbound, node_name) = outbound_from_uri(&uri)?;
+    // A test core must not measure a node it cannot actually load, and it must
+    // never silently substitute a different node for the requested one.
+    if outbound_is_unbuildable(&outbound) {
+        return Err("The selected node cannot be run by Xray-core.".to_string());
+    }
     apply_mux(&mut outbound, &settings);
     let config = base_config(
         vec![outbound],
@@ -730,6 +735,23 @@ fn add_tun_to_config(object: &mut Map<String, Value>, settings: &XraySettings) {
         }
     }
 
+    // A full subscription config normally relies on its first outbound as the
+    // default. Traffic arriving through the new TUN inbound must still follow
+    // the proxy outbound instead, so add a low-priority rule for it.
+    let proxy_tag = object
+        .get("outbounds")
+        .and_then(Value::as_array)
+        .and_then(|outbounds| {
+            outbounds.iter().find_map(|outbound| {
+                let object = outbound.as_object()?;
+                let protocol = object.get("protocol").and_then(Value::as_str)?;
+                if !PROXY_PROTOCOLS.contains(&protocol) {
+                    return None;
+                }
+                object.get("tag").and_then(Value::as_str).map(str::to_owned)
+            })
+        });
+
     let routing = object
         .entry("routing".to_string())
         .or_insert_with(|| json!({}));
@@ -751,11 +773,30 @@ fn add_tun_to_config(object: &mut Map<String, Value>, settings: &XraySettings) {
                 0,
                 json!({
                     "type": "field",
-                    "inboundTag": [tag],
+                    "inboundTag": [tag.clone()],
                     "port": 53,
                     "outboundTag": "dns-out"
                 }),
             );
+        }
+        if let Some(proxy_tag) = proxy_tag.as_deref() {
+            let already_proxied = rules.iter().any(|rule| {
+                rule.get("inboundTag")
+                    .and_then(Value::as_array)
+                    .is_some_and(|inbounds| {
+                        inbounds
+                            .iter()
+                            .any(|inbound| inbound.as_str() == Some(tag.as_str()))
+                    })
+                    && rule.get("outboundTag").and_then(Value::as_str) == Some(proxy_tag)
+            });
+            if !already_proxied {
+                rules.push(json!({
+                    "type": "field",
+                    "inboundTag": [tag],
+                    "outboundTag": proxy_tag
+                }));
+            }
         }
     }
 
@@ -877,6 +918,7 @@ fn prepare_test_config(
     mut value: Value,
     socks_port: u16,
     http_port: u16,
+    settings: &XraySettings,
 ) -> Result<PreparedConfig, String> {
     let object = value
         .as_object_mut()
@@ -921,6 +963,32 @@ fn prepare_test_config(
         inbounds.push(http_inbound("cloak-http-in", "127.0.0.1", http_port, None));
     }
     object.insert("inbounds".to_string(), Value::Array(inbounds));
+
+    // A full JSON subscription still has to fail the test when the user's mux,
+    // fragment or sockopt options break the real connection, just like the
+    // node-link test config does.
+    if settings.mux_enabled {
+        if let Some(outbounds) = object.get_mut("outbounds").and_then(Value::as_array_mut) {
+            for outbound in outbounds.iter_mut() {
+                let unlocked = outbound.as_object().is_some_and(|outbound| {
+                    let protocol = outbound
+                        .get("protocol")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    PROXY_PROTOCOLS.contains(&protocol) && !outbound.contains_key("mux")
+                });
+                if unlocked {
+                    apply_mux(outbound, settings);
+                }
+            }
+        }
+    }
+    if let Some(outbounds) = object.get_mut("outbounds").and_then(Value::as_array_mut) {
+        apply_fragment(outbounds, settings);
+        for outbound in outbounds.iter_mut() {
+            apply_sockopt(outbound, settings);
+        }
+    }
 
     let node_name = object
         .get("outbounds")
@@ -1267,10 +1335,28 @@ fn dns_server_needs_no_system_lookup(value: &str) -> bool {
 /// A resolver inside the TUN prefix would route back into the tunnel and
 /// loop; the takeover target lives there.
 fn dns_server_inside_tun(settings: &XraySettings, value: &str) -> bool {
-    let Ok(address) = dns_server_host(value).parse::<Ipv4Addr>() else {
+    match dns_server_host(value).parse::<IpAddr>() {
+        Ok(IpAddr::V4(address)) => inside_tun(address, tun_ipv4_network(settings)),
+        Ok(IpAddr::V6(address)) => settings.ipv6_enabled && ipv6_inside_tun(address),
+        Err(_) => false,
+    }
+}
+
+/// Whether an IPv6 resolver sits inside the TUN gateway prefix. Xray adds
+/// `TUN_IPV6_GATEWAY` whenever IPv6 is enabled, so such a resolver would be
+/// routed back into the tunnel and loop.
+fn ipv6_inside_tun(address: Ipv6Addr) -> bool {
+    let Some((gateway, prefix)) = TUN_IPV6_GATEWAY.split_once('/') else {
         return false;
     };
-    inside_tun(address, tun_ipv4_network(settings))
+    let (Ok(gateway), Ok(prefix)) = (gateway.parse::<Ipv6Addr>(), prefix.parse::<u32>()) else {
+        return false;
+    };
+    if prefix > 128 {
+        return false;
+    }
+    let mask = u128::MAX.checked_shl(128 - prefix).unwrap_or(0);
+    u128::from(address) & mask == u128::from(gateway) & mask
 }
 
 /// The resolver the active system configuration forwards to.
@@ -2036,7 +2122,18 @@ fn select_proxy_uri(payload: &str, selected_node_key: Option<&str>) -> Result<St
             .ok_or_else(|| "The selected node cannot be run by Xray-core.".to_string());
     }
 
-    Ok(proxies[0].0.clone())
+    // With no explicit selection, prefer the first link the core can actually
+    // build, so a list that starts with a removed transport does not produce a
+    // config Xray refuses to load.
+    proxies
+        .iter()
+        .find(|(uri, _)| {
+            outbound_from_uri(uri)
+                .map(|(outbound, _)| !outbound_is_unbuildable(&outbound))
+                .unwrap_or(false)
+        })
+        .map(|(uri, _)| uri.clone())
+        .ok_or_else(|| "The subscription has no nodes that Xray-core can run.".to_string())
 }
 
 fn outbound_from_uri(uri: &str) -> Result<(Value, Option<String>), String> {
@@ -2915,26 +3012,23 @@ mod tests {
 
     #[test]
     fn converts_kcp_and_quic_links_to_their_transport_settings() {
-        let kcp = prepare(
+        // The converter still understands these links even though the
+        // hot-switch builder skips the transports Xray 26 removed; test the
+        // converter directly so that distinction stays covered.
+        let (kcp, _) = outbound_from_uri(
             "vless://id@edge.example.com:443?security=none&type=kcp&headerType=dtls&seed=abc#K",
-            None,
-            2080,
-            2081,
         )
         .unwrap();
-        let kcp_stream = &kcp.config["outbounds"][0]["streamSettings"];
+        let kcp_stream = &kcp["streamSettings"];
         assert_eq!(kcp_stream["network"], "kcp");
         assert_eq!(kcp_stream["kcpSettings"]["header"]["type"], "dtls");
         assert_eq!(kcp_stream["kcpSettings"]["seed"], "abc");
 
-        let quic = prepare(
+        let (quic, _) = outbound_from_uri(
             "vless://id@edge.example.com:443?security=none&type=quic&quicSecurity=aes-128-gcm&key=secret&headerType=srtp#Q",
-            None,
-            2080,
-            2081,
         )
         .unwrap();
-        let quic_stream = &quic.config["outbounds"][0]["streamSettings"];
+        let quic_stream = &quic["streamSettings"];
         assert_eq!(quic_stream["network"], "quic");
         assert_eq!(quic_stream["quicSettings"]["security"], "aes-128-gcm");
         assert_eq!(quic_stream["quicSettings"]["key"], "secret");
@@ -4162,6 +4256,39 @@ mod tests {
             .and_then(|sockopt| sockopt.get("dialerProxy"))
             .is_none());
         assert!(!outbounds
+            .iter()
+            .any(|outbound| outbound["tag"] == FRAGMENT_TAG));
+    }
+
+    #[test]
+    fn full_config_test_cores_keep_the_users_mux_and_fragment_options() {
+        let config = json!({
+            "inbounds": [{"protocol": "socks", "port": 1080}],
+            "outbounds": [{
+                "protocol": "vless",
+                "tag": "proxy",
+                "settings": {"vnext": [{"address": "a.example", "port": 443}]}
+            }]
+        });
+        let settings = XraySettings {
+            mux_enabled: true,
+            fragment_enabled: true,
+            ..XraySettings::default()
+        };
+
+        let prepared = prepare_for_test(&config.to_string(), None, 2080, 2081, &settings).unwrap();
+        let outbounds = prepared.config["outbounds"].as_array().unwrap();
+        let proxy = outbounds
+            .iter()
+            .find(|outbound| outbound["tag"] == "proxy")
+            .unwrap();
+
+        assert!(proxy.get("mux").is_some());
+        assert_eq!(
+            proxy["streamSettings"]["sockopt"]["dialerProxy"],
+            FRAGMENT_TAG
+        );
+        assert!(outbounds
             .iter()
             .any(|outbound| outbound["tag"] == FRAGMENT_TAG));
     }

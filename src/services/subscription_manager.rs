@@ -11,6 +11,11 @@ use super::database::{Database, Subscription};
 /// refresh follows the same route as the user's traffic by default.
 pub const UPDATE_VIA_PROXY_SETTING: &str = "subscription_update_via_proxy";
 
+/// Upper bound for a downloaded subscription payload. Node lists stay well
+/// below a few megabytes; the cap keeps a wrong URL or a runaway response from
+/// exhausting memory before it is parsed.
+const MAX_SUBSCRIPTION_BYTES: usize = 16 * 1024 * 1024;
+
 /// User-Agent sent when a subscription has none configured and sing-box is the
 /// engine that will run it. Providers answer it with their richest sing-box
 /// JSON config (Hysteria, TUIC and AnyTLS nodes included).
@@ -104,18 +109,20 @@ fn country_code_from_flag(name: &str) -> Option<String> {
 }
 
 pub trait NodeStatisticsProvider {
-    fn statistics(&self, raw_subscription: &str) -> NodeStatistics;
+    fn statistics(&self, raw_subscription: &str, engine: &str) -> NodeStatistics;
 }
 
 pub struct ConfiguredNodeCounter;
 
 impl NodeStatisticsProvider for ConfiguredNodeCounter {
-    fn statistics(&self, raw_subscription: &str) -> NodeStatistics {
-        let decoded = decode_subscription(raw_subscription);
-        let node_count = count_proxy_nodes(&decoded);
+    fn statistics(&self, raw_subscription: &str, engine: &str) -> NodeStatistics {
+        let nodes = parse_subscription_nodes(raw_subscription);
+        let node_count = nodes.len() as u32;
         NodeStatistics {
             node_count,
-            usable_node_count: node_count,
+            // The Subscribes page shows how many nodes the selected engine can
+            // actually dial, not just how many links the payload contains.
+            usable_node_count: filter_nodes_for_engine(Some(engine), nodes).len() as u32,
         }
     }
 }
@@ -168,19 +175,45 @@ pub async fn refresh_subscription(
         metadata = retry_metadata;
         body = retry_body;
     }
-    let statistics = ConfiguredNodeCounter.statistics(&body);
+    let statistics = ConfiguredNodeCounter.statistics(&body, engine);
+    // A provider that answers an expired or blocked subscription with an HTML
+    // login page returns HTTP 200 and no nodes. Keep the last usable payload
+    // instead of replacing a working subscription with text no core can read.
+    if !body.trim().is_empty() && statistics.node_count == 0 {
+        return Err(
+            "The provider returned no usable nodes; the previous subscription was kept."
+                .to_string(),
+        );
+    }
+    let node_keys = parse_subscription_nodes(&body)
+        .iter()
+        .map(subscription_node_key)
+        .collect::<Vec<_>>();
 
     database
         .update_subscription_refresh(
             subscription.id,
             &body,
-            &format_bytes(metadata.upload),
-            &format_bytes(metadata.download),
-            &format_bytes(metadata.total),
-            metadata.expire,
-            metadata.reset,
+            metadata
+                .as_ref()
+                .and_then(|metadata| metadata.upload)
+                .map(format_bytes)
+                .as_deref(),
+            metadata
+                .as_ref()
+                .and_then(|metadata| metadata.download)
+                .map(format_bytes)
+                .as_deref(),
+            metadata
+                .as_ref()
+                .and_then(|metadata| metadata.total)
+                .map(format_bytes)
+                .as_deref(),
+            metadata.as_ref().and_then(|metadata| metadata.expire),
+            metadata.as_ref().and_then(|metadata| metadata.reset),
             statistics.node_count,
             statistics.usable_node_count,
+            &node_keys,
         )
         .map_err(|error| error.to_string())
 }
@@ -190,7 +223,7 @@ async fn fetch_subscription(
     subscription: &Subscription,
     proxy_port: Option<u16>,
     user_agent: &str,
-) -> Result<(SubscriptionInfo, String), String> {
+) -> Result<(Option<SubscriptionInfo>, String), String> {
     let mut builder = Client::builder()
         .user_agent(user_agent)
         .timeout(Duration::from_secs(30));
@@ -202,7 +235,7 @@ async fn fetch_subscription(
         builder = builder.proxy(proxy);
     }
     let client = builder.build().map_err(|error| error.to_string())?;
-    let response = client
+    let mut response = client
         .get(&subscription.url)
         .header(USER_AGENT, user_agent)
         .send()
@@ -214,9 +247,16 @@ async fn fetch_subscription(
         .headers()
         .get("subscription-userinfo")
         .and_then(|value| value.to_str().ok())
-        .map(parse_subscription_userinfo)
-        .unwrap_or_default();
-    let body = response.text().await.map_err(|error| error.to_string())?;
+        .map(parse_subscription_userinfo);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len() + chunk.len() > MAX_SUBSCRIPTION_BYTES {
+            return Err("The subscription response is too large.".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8(bytes)
+        .map_err(|_| "The subscription response is not valid UTF-8.".to_string())?;
     Ok((metadata, body))
 }
 
@@ -300,7 +340,15 @@ pub(crate) fn decode_subscription(body: &str) -> String {
 /// URL-safe alphabets clients use for subscriptions and vmess payloads.
 fn decode_base64_text(value: &str) -> Option<String> {
     use base64::Engine;
-    let value = value.trim();
+    // Providers sometimes wrap the blob with a BOM or insert line breaks.
+    // Base64 decoders reject both, which used to turn a valid list into zero
+    // nodes.
+    let value = value
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
     [
         &base64::engine::general_purpose::STANDARD,
         &base64::engine::general_purpose::URL_SAFE,
@@ -310,7 +358,7 @@ fn decode_base64_text(value: &str) -> Option<String> {
     .into_iter()
     .find_map(|engine| {
         engine
-            .decode(value)
+            .decode(&value)
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
     })
@@ -337,6 +385,7 @@ fn is_proxy_uri(line: &str) -> bool {
     .any(|scheme| line.to_ascii_lowercase().starts_with(scheme))
 }
 
+#[cfg(test)]
 fn count_proxy_nodes(payload: &str) -> u32 {
     parse_subscription_nodes(payload).len() as u32
 }
@@ -954,12 +1003,12 @@ fn parse_vmess_uri(payload: &str) -> Option<SubscriptionNode> {
     };
 
     // Reuse the URI transport/security rules for the fields v2rayN stores as
-    // JSON. `tls` is the authoritative switch: when it is empty, the node has
+    // JSON. `net` is the transport; `type` is the legacy TCP header
+    // obfuscation and must not be mistaken for a transport such as `http`.
+    // `tls` is the authoritative switch: when it is empty, the node has
     // no TLS even if fields such as `fp` are present.
     let mut params = HashMap::new();
-    for key in [
-        "type", "network", "net", "security", "tls", "pbk", "sid", "spx",
-    ] {
+    for key in ["network", "net", "security", "tls", "pbk", "sid", "spx"] {
         if let Some(value) = field(key) {
             params.insert(key.to_string(), value.to_string());
         }
@@ -985,9 +1034,9 @@ fn parse_vmess_uri(payload: &str) -> Option<SubscriptionNode> {
 
 #[derive(Default)]
 struct SubscriptionInfo {
-    upload: u64,
-    download: u64,
-    total: u64,
+    upload: Option<u64>,
+    download: Option<u64>,
+    total: Option<u64>,
     expire: Option<i64>,
     reset: Option<i64>,
 }
@@ -999,9 +1048,9 @@ fn parse_subscription_userinfo(value: &str) -> SubscriptionInfo {
             continue;
         };
         match key.trim() {
-            "upload" => info.upload = value.trim().parse().unwrap_or_default(),
-            "download" => info.download = value.trim().parse().unwrap_or_default(),
-            "total" => info.total = value.trim().parse().unwrap_or_default(),
+            "upload" => info.upload = value.trim().parse().ok(),
+            "download" => info.download = value.trim().parse().ok(),
+            "total" => info.total = value.trim().parse().ok(),
             "expire" => info.expire = value.trim().parse().ok(),
             "reset" => info.reset = value.trim().parse().ok(),
             _ => {}
@@ -1034,30 +1083,40 @@ mod tests {
         let info = parse_subscription_userinfo(
             "upload=1024; download=2048; total=4096; expire=1800000000; reset=1700000000",
         );
-        assert_eq!(info.upload, 1024);
-        assert_eq!(info.download, 2048);
-        assert_eq!(info.total, 4096);
+        assert_eq!(info.upload, Some(1024));
+        assert_eq!(info.download, Some(2048));
+        assert_eq!(info.total, Some(4096));
         assert_eq!(info.expire, Some(1_800_000_000));
         assert_eq!(info.reset, Some(1_700_000_000));
-        assert_eq!(format_bytes(info.upload), "1.00 KB");
+        assert_eq!(format_bytes(info.upload.unwrap()), "1.00 KB");
+    }
+
+    #[test]
+    fn a_missing_userinfo_field_stays_absent() {
+        let info = parse_subscription_userinfo("total=4096");
+        assert_eq!(info.upload, None);
+        assert_eq!(info.download, None);
+        assert_eq!(info.total, Some(4096));
     }
 
     #[test]
     fn counts_plain_proxy_uris_and_defaults_usable_count_to_total() {
         let raw = "ss://first\nvless://second\nthis is not a node\ntrojan://third";
-        let stats = ConfiguredNodeCounter.statistics(raw);
+        let stats = ConfiguredNodeCounter.statistics(raw, "xray");
         assert_eq!(stats.node_count, 3);
         assert_eq!(stats.usable_node_count, 3);
     }
 
     #[test]
-    fn counts_base64_encoded_proxy_uris() {
+    fn usable_count_filters_protocols_the_engine_cannot_dial() {
         use base64::Engine;
         let encoded =
             base64::engine::general_purpose::STANDARD.encode("vmess://one\nhysteria2://two");
-        let stats = ConfiguredNodeCounter.statistics(&encoded);
+        let stats = ConfiguredNodeCounter.statistics(&encoded, "xray");
         assert_eq!(stats.node_count, 2);
-        assert_eq!(stats.usable_node_count, 2);
+        assert_eq!(stats.usable_node_count, 1);
+        let sing_box = ConfiguredNodeCounter.statistics(&encoded, "sing-box");
+        assert_eq!(sing_box.usable_node_count, 2);
     }
 
     #[test]
@@ -1118,6 +1177,21 @@ mod tests {
         assert_eq!(node.name, "安卓-clashmeta客户端");
         assert_eq!(node.transport, "ws");
         assert_eq!(node.tls, "None");
+    }
+
+    #[test]
+    fn vmess_header_obfuscation_is_not_mistaken_for_the_transport() {
+        use base64::Engine;
+        // In vmess JSON `net` is the transport and `type` is the legacy TCP
+        // header type. A node with `net: tcp, type: http` must stay on TCP.
+        let payload = r#"{"ps":"legacy","add":"edge.example.com","port":"443","net":"tcp","type":"http","tls":""}"#;
+        let uri = format!(
+            "vmess://{}",
+            base64::engine::general_purpose::STANDARD.encode(payload)
+        );
+
+        let node = parse_proxy_uri(&uri).unwrap();
+        assert_eq!(node.transport, "tcp");
     }
 
     #[test]
@@ -1198,6 +1272,16 @@ mod tests {
     fn bracketed_ipv6_hosts_are_parsed_without_the_brackets() {
         let node = parse_proxy_uri("vless://uuid@[2001:db8::1]:443?security=tls#IPv6").unwrap();
         assert_eq!(node.address, "2001:db8::1");
+    }
+
+    #[test]
+    fn base64_payloads_tolerate_a_bom_and_line_breaks() {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode("vless://one\ntrojan://two");
+        let wrapped = format!("\u{feff}{}\r\n{}", &encoded[..12], &encoded[12..]);
+
+        let nodes = parse_subscription_nodes(&wrapped);
+        assert_eq!(nodes.len(), 2);
     }
 
     #[test]

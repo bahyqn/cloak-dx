@@ -25,7 +25,10 @@
 
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -317,6 +320,7 @@ pub async fn run_failover_probes(
     logs: AppLog,
     mut data_revision: Signal<u64>,
     shared: SharedTestResults,
+    dns_provider: Signal<DnsLeakProvider>,
 ) {
     tokio::time::sleep(NODE_TEST_START_DELAY).await;
     let mut signature: Option<(i64, i64, Vec<String>, TestSelection)> = None;
@@ -347,8 +351,15 @@ pub async fn run_failover_probes(
                 if signature.as_ref() != Some(&current) || due {
                     signature = Some(current);
                     last_run = Some(Instant::now());
-                    let results =
-                        test_nodes(&proxy_core, &database, target, selection, shared).await;
+                    let results = test_nodes(
+                        &proxy_core,
+                        &database,
+                        target,
+                        selection,
+                        shared,
+                        (dns_provider)(),
+                    )
+                    .await;
                     // Failover needs every measurement; a partial selection is
                     // diagnostic only and never moves the connection.
                     if selection == TestSelection::ALL {
@@ -380,6 +391,7 @@ pub async fn run_failover_probes(
                         logs,
                         &mut data_revision,
                         shared,
+                        dns_provider,
                         failures,
                     )
                     .await;
@@ -479,6 +491,7 @@ async fn connectivity_check(
     logs: AppLog,
     data_revision: &mut Signal<u64>,
     shared: SharedTestResults,
+    dns_provider: Signal<DnsLeakProvider>,
     failures: u32,
 ) -> u32 {
     let Some(subscription) = database.selected_subscription().ok().flatten() else {
@@ -506,8 +519,15 @@ async fn connectivity_check(
                 return next;
             }
             if let Some(target) = probe_target(database, proxy_core) {
-                let results =
-                    test_nodes(proxy_core, database, target, TestSelection::ALL, shared).await;
+                let results = test_nodes(
+                    proxy_core,
+                    database,
+                    target,
+                    TestSelection::ALL,
+                    shared,
+                    (dns_provider)(),
+                )
+                .await;
                 // The running connection is confirmed dead, so move off the
                 // primary even if the fresh measurements look healthy.
                 evaluate_failover(database, proxy_core, logs, *data_revision, &results, true).await;
@@ -606,10 +626,29 @@ async fn evaluate_failover(
     let switch_core = Arc::clone(proxy_core);
     let subscription_id = subscription.id;
     let switch_key = next_key.clone();
+    // Persist first: a restart fallback rebuilds the core from the stored
+    // selection, so without this it would come back on the dead primary.
+    if let Err(error) =
+        database.select_subscription_node_for_engine(subscription_id, &engine, &switch_key)
+    {
+        logs.record(
+            LogLevel::Error,
+            "Failover",
+            format!("Could not save the new node selection: {error}"),
+        );
+        return;
+    }
     let result = tokio::task::spawn_blocking(move || {
         switch_core.switch_to_node(&switch_database, subscription_id, &switch_key)
     })
     .await;
+
+    if !matches!(&result, Ok(Ok(_))) {
+        // The live switch failed; leave the stored selection on the node the
+        // core is still serving instead of highlighting the backup.
+        let _ =
+            database.select_subscription_node_for_engine(subscription_id, &engine, &primary_key);
+    }
 
     match result {
         Ok(Ok((_status, restarted))) => {
@@ -917,7 +956,12 @@ fn probe_target(database: &Database, proxy_core: &ProxyCoreService) -> Option<No
 /// All selected checks run concurrently: they only share the SOCKS port, so
 /// their requests can be in flight at the same time instead of adding their
 /// durations together.
-fn probe_node(runtime: &tokio::runtime::Runtime, port: u16, selection: TestSelection) -> NodeProbe {
+fn probe_node(
+    runtime: &tokio::runtime::Runtime,
+    port: u16,
+    selection: TestSelection,
+    dns_provider: DnsLeakProvider,
+) -> NodeProbe {
     let run_latency = selection.contains(NodeCheck::Latency);
     // The latency probe also reports the Google exit, so a separate exit probe
     // is only needed when latency is not selected.
@@ -955,9 +999,7 @@ fn probe_node(runtime: &tokio::runtime::Runtime, port: u16, selection: TestSelec
             if !run_dns {
                 return None;
             }
-            network_test::test_dns_leak(port, DnsLeakProvider::default())
-                .await
-                .ok()
+            network_test::test_dns_leak(port, dns_provider).await.ok()
         };
         tokio::join!(latency, exit, ping, ippure, dns)
     });
@@ -1002,6 +1044,7 @@ async fn test_nodes(
     target: NodeTestTarget,
     selection: TestSelection,
     shared: SharedTestResults,
+    dns_provider: DnsLeakProvider,
 ) -> HashMap<String, NodeProbe> {
     let mut results = HashMap::new();
     if selection.is_empty() {
@@ -1032,6 +1075,11 @@ async fn test_nodes(
     // back to this async side instead of touching them across threads.
     let (sender, mut receiver) =
         tokio::sync::mpsc::unbounded_channel::<(String, Result<NodeProbe, String>)>();
+    // Set when this cycle's results are no longer wanted, so the blocking
+    // worker stops starting temporary cores for the remaining nodes instead of
+    // running the whole group after the store was reset.
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = Arc::clone(&cancelled);
     let worker = tokio::task::spawn_blocking(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1040,11 +1088,14 @@ async fn test_nodes(
             return;
         };
         for key in keys {
+            if worker_cancelled.load(Ordering::SeqCst) {
+                break;
+            }
             let outcome = match service.start_temporary_core(&database, &subscription, &key) {
                 Ok(core) => {
                     let probe = core
                         .socks_port()
-                        .map(|port| probe_node(&runtime, port, selection));
+                        .map(|port| probe_node(&runtime, port, selection, dns_provider));
                     // Keep the temporary core alive until the checks finish.
                     drop(core);
                     probe.ok_or_else(|| "The test core did not expose a SOCKS inbound.".to_string())
@@ -1060,6 +1111,7 @@ async fn test_nodes(
         // The store was reset (engine or subscription change): stop consuming
         // results so they cannot land in the new view.
         if !shared.is_current(generation) {
+            cancelled.store(true, Ordering::SeqCst);
             break;
         }
         match outcome {
@@ -1110,6 +1162,7 @@ async fn test_nodes(
         }
     }
     drop(receiver);
+    cancelled.store(true, Ordering::SeqCst);
     let _ = worker.await;
     // Every node that produced a result cleared its own markers above; this
     // also clears any node the worker never reached.

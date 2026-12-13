@@ -5,13 +5,18 @@
 //! closing the app) puts the user's original configuration back.
 
 #[cfg(target_os = "linux")]
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf, process::Command, sync::Mutex};
 
 #[cfg(target_os = "linux")]
 use serde_json::{json, Value};
 
 #[cfg(target_os = "linux")]
 const BACKUP_FILE: &str = "system-proxy-backup.json";
+
+/// Serializes enable/disable so two concurrent callers cannot both capture a
+/// backup (the second would capture the proxy the first just installed).
+#[cfg(target_os = "linux")]
+static PROXY_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(target_os = "linux")]
 const SAVED_KEYS: &[(&str, &str)] = &[
@@ -30,6 +35,9 @@ const SAVED_KEYS: &[(&str, &str)] = &[
 /// Points the GNOME system proxy at the local HTTP and SOCKS ports.
 #[cfg(target_os = "linux")]
 pub fn enable(http_port: u16, socks_port: u16) -> Result<(), String> {
+    let _guard = PROXY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let backup = backup_path();
     if !backup.is_file() {
         save_backup(&backup)?;
@@ -38,7 +46,7 @@ pub fn enable(http_port: u16, socks_port: u16) -> Result<(), String> {
     let result = set_proxy(http_port, socks_port);
     if result.is_err() {
         // Never leave the system proxy half-applied.
-        let _ = restore();
+        let _ = restore_locked();
     }
     result
 }
@@ -53,7 +61,10 @@ pub fn enable(_http_port: u16, _socks_port: u16) -> Result<(), String> {
 /// When no backup exists nothing was changed, so this is a no-op.
 #[cfg(target_os = "linux")]
 pub fn disable() -> Result<(), String> {
-    restore()
+    let _guard = PROXY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    restore_locked()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -110,7 +121,7 @@ fn save_backup(path: &PathBuf) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn restore() -> Result<(), String> {
+fn restore_locked() -> Result<(), String> {
     let path = backup_path();
     let Ok(contents) = fs::read(&path) else {
         return Ok(());
@@ -133,11 +144,14 @@ fn restore() -> Result<(), String> {
             first_error.get_or_insert(error);
         }
     }
-    let _ = fs::remove_file(&path);
-
     match first_error {
+        // Keep the backup so a later stop/close can retry the restore instead
+        // of permanently losing the user's original proxy configuration.
         Some(error) => Err(error),
-        None => Ok(()),
+        None => {
+            let _ = fs::remove_file(&path);
+            Ok(())
+        }
     }
 }
 

@@ -15,7 +15,8 @@ use crate::services::{
     country::{country_flag, country_name},
     database::{Database, Subscription},
     network_test::{
-        self, DnsLeakProvider, DnsLeakResult, DnsLeakVerdict, DnsResolver, IppureResult,
+        self, DnsLeakProvider, DnsLeakResult, DnsLeakVerdict, DnsResolver, IpCheckProvider,
+        IppureResult,
     },
     proxy_core::{ProxyCoreService, TemporaryCore},
     proxy_test::{self, GoogleExitResult, SpeedTestProvider},
@@ -113,6 +114,9 @@ pub(crate) struct NodeResultPersistence {
 #[derive(Clone, Copy)]
 pub struct NetworkTestUi {
     pub provider: Signal<DnsLeakProvider>,
+    /// Detection site used by the exit-IP quality card. Only IPPure exists
+    /// today; the select is ready for additional sites.
+    pub ip_provider: Signal<IpCheckProvider>,
     /// The services watched by the Service Access card and the dashboard.
     /// Shared so both views always show the same list.
     pub services: Signal<Vec<ServiceId>>,
@@ -171,6 +175,7 @@ pub fn NetworkPage() -> Element {
     let _revision = data_revision();
     let NetworkTestUi {
         mut provider,
+        mut ip_provider,
         mut services,
     } = network_ui;
 
@@ -285,6 +290,7 @@ pub fn NetworkPage() -> Element {
     let service_target = probe_target.clone();
     let service_key = selected_key.clone();
     let provider_key = selected_key.clone();
+    let ip_provider_key = selected_key.clone();
     let picker_key = selected_key.clone();
     let speed_provider_database = Arc::clone(&database);
 
@@ -383,6 +389,7 @@ pub fn NetworkPage() -> Element {
                 .write()
                 .insert(cleanup_key.clone(), "Failed".to_string());
             test_ui.uploads.write().remove(&cleanup_key);
+            let _ = result_database.clear_node_speed(subscription_id, &engine, &cleanup_key);
             app_log.record(LogLevel::Error, "Speed", format!("{name}: {error}"));
         });
     };
@@ -507,6 +514,7 @@ pub fn NetworkPage() -> Element {
                                 target.clone(),
                                 shared,
                                 header_key.clone(),
+                                ip_provider(),
                                 app_log,
                                 header_result_persist.clone(),
                             );
@@ -574,31 +582,6 @@ pub fn NetworkPage() -> Element {
                     {google_card_body(i18n, google_result.as_ref(), google_running)}
                 }
 
-                // div { class: "settings-card network-card",
-                //     h3 {
-                //         span { class: "network-card-title",
-                //             i { class: "fa-solid fa-shield-halved" }
-                //             "IPPure"
-                //         }
-                //         button {
-                //             class: "btn-secondary small",
-                //             title: "{i18n.t(\"Test with IPPure\")}",
-                //             disabled: socks_port.is_none() || ippure_running(),
-                //             onclick: move |_| {
-                //                 if let Some(port) = socks_port {
-                //                     run_ippure_test(port, ippure, ippure_running, owner, app_log);
-                //                 }
-                //             },
-                //             if ippure_running() {
-                //                 i { class: "fa-solid fa-rotate fa-spin" }
-                //             } else {
-                //                 i { class: "fa-solid fa-rotate" }
-                //             }
-                //             if ippure_result.is_none() { "{i18n.t(\"Test\")}" } else { "{i18n.t(\"Re-test\")}" }
-                //         }
-                //     }
-                //     {ippure_card_body(i18n, ippure_result.as_ref(), ippure_running())}
-                // }
                 div { class: "settings-card network-card network-card-services",
                     h3 {
                         span { class: "network-card-title",
@@ -671,33 +654,63 @@ pub fn NetworkPage() -> Element {
                     h3 {
                         span { class: "network-card-title",
                             i { class: "fa-solid fa-shield-halved" }
-                            "IPPure"
+                            "{i18n.t(\"IP Check\")}"
                         }
-                        button {
-                            class: "btn-secondary small",
-                            title: "{i18n.t(\"Test with IPPure\")}",
-                            disabled: ippure_target.is_none() || ippure_running,
-                            onclick: move |_| {
-                                let Some(target) = ippure_target.clone() else {
-                                    return;
-                                };
-                                run_ippure_test(
-                                    target,
-                                    shared,
-                                    ippure_key.clone(),
-                                    app_log,
-                                    card_ippure_persist.clone(),
-                                );
-                            },
-                            if ippure_running {
-                                i { class: "fa-solid fa-rotate fa-spin" }
-                            } else {
-                                i { class: "fa-solid fa-rotate" }
+                        div { class: "network-card-actions",
+                            select {
+                                class: "dns-provider-select",
+                                title: "{i18n.t(\"IP check site\")}",
+                                "aria-label": "{i18n.t(\"IP check site\")}",
+                                value: ip_provider().value(),
+                                disabled: ippure_running,
+                                onchange: move |event| {
+                                    let next = IpCheckProvider::from_value(&event.value());
+                                    if next != ip_provider() {
+                                        ip_provider.set(next);
+                                        // The stored result was measured with
+                                        // the previous site.
+                                        if !ip_provider_key.is_empty() {
+                                            shared.update(&ip_provider_key, |results| {
+                                                results.ippure = None;
+                                            });
+                                        }
+                                    }
+                                },
+                                for site in IpCheckProvider::ALL {
+                                    option {
+                                        value: site.value(),
+                                        selected: ip_provider() == site,
+                                        "{site.label()}"
+                                    }
+                                }
                             }
-                            if ippure_result.is_none() {
-                                "{i18n.t(\"Test\")}"
-                            } else {
-                                "{i18n.t(\"Re-test\")}"
+                            button {
+                                class: "btn-secondary small",
+                                title: "{i18n.t(\"Test the exit IP\")}",
+                                disabled: ippure_target.is_none() || ippure_running,
+                                onclick: move |_| {
+                                    let Some(target) = ippure_target.clone() else {
+                                        return;
+                                    };
+                                    run_ippure_test(
+                                        target,
+                                        shared,
+                                        ippure_key.clone(),
+                                        ip_provider(),
+                                        app_log,
+                                        card_ippure_persist.clone(),
+                                    );
+                                },
+                                if ippure_running {
+                                    i { class: "fa-solid fa-rotate fa-spin" }
+                                } else {
+                                    i { class: "fa-solid fa-rotate" }
+                                }
+                                if ippure_result.is_none() {
+                                    "{i18n.t(\"Test\")}"
+                                } else {
+                                    "{i18n.t(\"Re-test\")}"
+                                }
                             }
                         }
                     }
@@ -1022,19 +1035,28 @@ pub(crate) async fn check_ippure(
     target: ProbeTarget,
     shared: SharedTestResults,
     node_key: String,
+    provider: IpCheckProvider,
     logs: AppLog,
     persist: Option<NodeResultPersistence>,
 ) {
     shared.start(&node_key, NetworkCheck::Ippure);
     let generation = shared.current_generation();
-    logs.record(LogLevel::Info, "IPPure", "IPPure test started.");
+    logs.record(
+        LogLevel::Info,
+        provider.label(),
+        format!("{} test started.", provider.label()),
+    );
     let result = match target.port().await {
-        Ok((socks_port, _core)) => network_test::test_ippure(socks_port).await,
+        Ok((socks_port, _core)) => network_test::test_ip_check(socks_port, provider).await,
         Err(error) => Err(error),
     };
     match &result {
-        Ok(ippure) => logs.record(LogLevel::Success, "IPPure", ippure_log_message(ippure)),
-        Err(error) => logs.record(LogLevel::Error, "IPPure", error.clone()),
+        Ok(ippure) => logs.record(
+            LogLevel::Success,
+            provider.label(),
+            ippure_log_message(ippure),
+        ),
+        Err(error) => logs.record(LogLevel::Error, provider.label(), error.clone()),
     }
     if shared.is_current(generation) {
         publish_ippure(&node_key, &result, shared, persist.as_ref());
@@ -1092,10 +1114,13 @@ pub(crate) fn run_ippure_test(
     target: ProbeTarget,
     shared: SharedTestResults,
     node_key: String,
+    provider: IpCheckProvider,
     logs: AppLog,
     persist: Option<NodeResultPersistence>,
 ) {
-    spawn_forever(check_ippure(target, shared, node_key, logs, persist));
+    spawn_forever(check_ippure(
+        target, shared, node_key, provider, logs, persist,
+    ));
 }
 
 pub(crate) async fn check_dns(
@@ -1459,20 +1484,20 @@ fn ippure_card_body(
                 }
                 p {
                     if running {
-                        "{i18n.t(\"Asking IPPure...\")}"
+                        "{i18n.t(\"Checking the exit IP...\")}"
                     } else {
                         "{i18n.t(\"Not tested yet\")}"
                     }
                 }
                 span {
-                    "{i18n.t(\"IPPure scores the exit IP for risk, ASN type, native/broadcast and automation.\")}"
+                    "{i18n.t(\"The selected site scores the exit IP for risk, ASN type, native/broadcast and automation.\")}"
                 }
             }
         },
         Some(Err(error)) => rsx! {
             div { class: "network-error",
                 i { class: "fa-solid fa-triangle-exclamation" }
-                p { "{i18n.t(\"IPPure lookup failed\")}" }
+                p { "{i18n.t(\"IP check failed\")}" }
                 span { "{error}" }
             }
         },
@@ -1527,9 +1552,9 @@ fn ippure_card_body(
                         span {
                             class: "network-score-label",
                             style: "color: {risk_color}",
-                            "{risk_label}"
+                            "{i18n.t(risk_label)}"
                         }
-                        span { class: "network-score-sub", "{i18n.t(\"IPPure risk score\")}" }
+                        span { class: "network-score-sub", "{i18n.t(\"Risk score\")}" }
                     }
                 }
                 div { class: "network-meter",
@@ -1539,8 +1564,8 @@ fn ippure_card_body(
                     }
                 }
                 div { class: "network-badges",
-                    span { class: "network-badge", "{data.ip_type()}" }
-                    span { class: "network-badge", "{data.nature()}" }
+                    span { class: "network-badge", "{i18n.t(data.ip_type())}" }
+                    span { class: "network-badge", "{i18n.t(data.nature())}" }
                     if data.is_warp == Some(true) {
                         span { class: "network-badge warp", "WARP" }
                     }

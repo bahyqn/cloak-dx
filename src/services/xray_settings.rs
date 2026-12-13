@@ -325,13 +325,22 @@ impl XraySettings {
             }
         }
         if self.fake_dns_enabled {
-            if ipv4_cidr(&self.fake_dns_ip_pool).is_none() {
+            let Some(prefix) = ipv4_cidr(&self.fake_dns_ip_pool) else {
                 return Err(
                     "The FakeDNS pool must be an IPv4 CIDR such as 198.18.0.0/15.".to_string(),
                 );
-            }
+            };
             if self.fake_dns_pool_size == 0 {
                 return Err("The FakeDNS pool size must be greater than zero.".to_string());
+            }
+            // Xray refuses to start when the cache mapping limit is larger than
+            // the pool itself.
+            let capacity = 1_u64 << (32 - u32::from(prefix));
+            if u64::from(self.fake_dns_pool_size) > capacity {
+                return Err(format!(
+                    "The FakeDNS pool size must not exceed the {} addresses in {}.",
+                    capacity, self.fake_dns_ip_pool
+                ));
             }
         }
         if self.tun_enabled {
@@ -341,8 +350,17 @@ impl XraySettings {
             if !(576..=9000).contains(&self.tun_mtu) {
                 return Err("The TUN MTU must be between 576 and 9000.".to_string());
             }
-            if self.tun_name.chars().any(char::is_whitespace) {
-                return Err("The TUN interface name must not contain spaces.".to_string());
+            let name = self.tun_name.trim();
+            if !name.is_empty()
+                && (name.len() > 15
+                    || !name.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+                    }))
+            {
+                return Err(
+                    "The TUN interface name must be at most 15 characters and use only letters, digits, `_`, `-` or `.`."
+                        .to_string(),
+                );
             }
             if !TUN_STACKS.contains(&self.tun_stack.as_str()) {
                 return Err(format!("Unknown TUN stack: {}", self.tun_stack));
@@ -366,7 +384,11 @@ impl XraySettings {
     /// Whether moving from `self` to `next` changes the config a running core
     /// was started with.
     pub fn requires_core_restart(&self, next: &Self) -> bool {
-        self != next
+        // `tun_stack` is stored for the UI but Xray's TUN has a single built-in
+        // stack; changing it must not restart a working core.
+        let mut current = self.clone();
+        current.tun_stack = next.tun_stack.clone();
+        current != *next
     }
 
     /// Persists every option. All keys are written on each change so the UI and
@@ -495,7 +517,18 @@ impl XraySettings {
         let local_http_port = lookup(KEY_LOCAL_HTTP_PORT)
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|value| *value != 0 && *value != local_socks_port)
-            .unwrap_or(defaults.local_http_port);
+            .unwrap_or_else(|| {
+                // The stored value was invalid or collided with SOCKS; use the
+                // default unless it collides too, in which case pick a
+                // neighbouring port so the pair is always valid.
+                if defaults.local_http_port != local_socks_port {
+                    defaults.local_http_port
+                } else if local_socks_port < u16::MAX {
+                    local_socks_port + 1
+                } else {
+                    local_socks_port - 1
+                }
+            });
         let dynamic_local_ports = parse_bool(
             lookup(KEY_DYNAMIC_LOCAL_PORTS),
             defaults.dynamic_local_ports,
@@ -520,7 +553,14 @@ impl XraySettings {
         let tun_enabled = parse_bool(lookup(KEY_TUN_ENABLED), defaults.tun_enabled);
         let tun_name = lookup(KEY_TUN_NAME)
             .map(|value| value.trim().to_string())
-            .filter(|value| !value.chars().any(char::is_whitespace))
+            .filter(|value| {
+                value.is_empty()
+                    || (value.len() <= 15
+                        && value.chars().all(|character| {
+                            character.is_ascii_alphanumeric()
+                                || matches!(character, '_' | '-' | '.')
+                        }))
+            })
             .unwrap_or(defaults.tun_name);
         let tun_mtu = lookup(KEY_TUN_MTU)
             .and_then(|value| value.parse::<u32>().ok())
@@ -889,8 +929,12 @@ fn is_ip_or_cidr(value: &str) -> bool {
 
 fn is_domain_name(value: &str) -> bool {
     !value.is_empty()
+        && value.len() <= 253
         && !value.starts_with('.')
         && !value.ends_with('.')
+        && value
+            .split('.')
+            .all(|label| !label.is_empty() && label.len() <= 63)
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
@@ -1192,6 +1236,13 @@ mod tests {
         settings.fake_dns_ip_pool = "10.0.0.1".to_string();
         assert!(settings.validate().is_err());
 
+        settings.fake_dns_ip_pool = "198.18.0.0/15".to_string();
+        // A /24 has 256 addresses; the default 65535 must be rejected instead
+        // of making Xray fail at startup.
+        settings.fake_dns_ip_pool = "198.18.0.0/24".to_string();
+        assert!(settings.validate().is_err());
+        settings.fake_dns_pool_size = 200;
+        assert!(settings.validate().is_ok());
         settings.fake_dns_ip_pool = "198.18.0.0/15".to_string();
         settings.tun_enabled = true;
         settings.tun_gateway = "fc00::1/64".to_string();

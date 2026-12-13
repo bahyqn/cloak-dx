@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
     i18n::I18n,
@@ -104,26 +104,37 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
             }
             .to_string(),
         );
-        // `reload_running_subscription` waits for the core to bind its ports,
-        // so the work is moved off the render thread like the Xray panel does.
         let database = Arc::clone(&persist_database);
         let proxy_core = Arc::clone(&persist_core);
-        spawn(async move {
-            match apply_sing_box_settings(&proxy_core, &database, &previous, &next) {
-                Ok(message) => {
+        let status_core = Arc::clone(&persist_core);
+        let blocking_previous = previous.clone();
+        let blocking_next = next.clone();
+        spawn_forever(async move {
+            // `reload_running_subscription` waits for the core to bind its
+            // ports, so the work is moved off the render thread.
+            let outcome = tokio::task::spawn_blocking(move || {
+                apply_sing_box_settings(&proxy_core, &database, &blocking_previous, &blocking_next)
+            })
+            .await;
+            match outcome {
+                Ok(Ok(message)) => {
                     settings.set(next);
                     status.set(message);
                 }
-                Err(message) => {
+                Ok(Err(message)) => {
                     // The previous values were written back when the restart
                     // failed, so the form keeps matching what is on disk.
                     settings.set(previous);
                     status.set(message);
                 }
+                Err(error) => {
+                    settings.set(previous);
+                    status.set(error.to_string());
+                }
             }
             // A restart may have bound a new dynamic port; show it right away
             // instead of waiting for the next poll.
-            core_status.set(proxy_core.status());
+            core_status.set(status_core.status());
             busy.set(false);
         });
     });

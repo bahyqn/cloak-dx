@@ -181,7 +181,7 @@ impl SingBoxSettings {
         if self.lan_port == 0 {
             return Err("The LAN port must be between 1 and 65535.".to_string());
         }
-        if self.lan_port == self.mixed_port {
+        if self.lan_enabled && self.lan_port == self.mixed_port {
             return Err("The LAN port must differ from the mixed port.".to_string());
         }
         if !ROUTING_MODES.contains(&self.routing_mode.as_str()) {
@@ -214,8 +214,17 @@ impl SingBoxSettings {
             }
         }
         if self.tun_enabled {
-            if self.tun_name.chars().any(char::is_whitespace) {
-                return Err("The TUN interface name must not contain spaces.".to_string());
+            let name = self.tun_name.trim();
+            if name.is_empty()
+                || name.len() > 15
+                || !name.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+                })
+            {
+                return Err(
+                    "The TUN interface name must be 1-15 characters using only letters, digits, `_`, `-` or `.`."
+                        .to_string(),
+                );
             }
             if !(576..=9000).contains(&self.tun_mtu) {
                 return Err("The TUN MTU must be between 576 and 9000.".to_string());
@@ -312,8 +321,12 @@ impl SingBoxSettings {
         );
         let lan_enabled = parse_bool(lookup(KEY_LAN_ENABLED), defaults.lan_enabled);
         let lan_port = match parse_port(lookup(KEY_LAN_PORT), defaults.lan_port) {
+            // Keep a sensible stored value even while LAN is off; validation
+            // only enforces the distinct-port rule once LAN is enabled.
             port if port != mixed_port => port,
-            _ => defaults.lan_port,
+            _ if defaults.lan_port != mixed_port => defaults.lan_port,
+            _ if mixed_port < u16::MAX => mixed_port + 1,
+            _ => mixed_port - 1,
         };
         let lan_username = lookup(KEY_LAN_USERNAME)
             .map(|value| value.trim().to_string())
@@ -348,7 +361,13 @@ impl SingBoxSettings {
         let tun_enabled = parse_bool(lookup(KEY_TUN_ENABLED), defaults.tun_enabled);
         let tun_name = lookup(KEY_TUN_NAME)
             .map(|value| value.trim().to_string())
-            .filter(|value| !value.chars().any(char::is_whitespace))
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 15
+                    && value.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+                    })
+            })
             .unwrap_or(defaults.tun_name);
         let tun_mtu = lookup(KEY_TUN_MTU)
             .and_then(|value| value.parse::<u32>().ok())
@@ -495,7 +514,19 @@ fn validate_custom_rules(value: &str) -> Result<(), String> {
         let mut parts = line.split_whitespace();
         let destination = parts.next();
         let target = parts.next();
-        if destination.is_none() || !matches!(target, Some("direct" | "proxy" | "block")) {
+        let Some(destination) = destination else {
+            return Err(format!(
+                "Routing rules line {} must look like `<domain-or-ip> <direct|proxy|block>`: {line}",
+                index + 1
+            ));
+        };
+        if !is_rule_destination(destination) {
+            return Err(format!(
+                "Routing rules line {} has an invalid domain or IP address: {line}",
+                index + 1
+            ));
+        }
+        if !matches!(target, Some("direct" | "proxy" | "block")) {
             return Err(format!(
                 "Routing rules line {} must look like `<domain-or-ip> <direct|proxy|block>`: {line}",
                 index + 1
@@ -509,6 +540,14 @@ fn validate_custom_rules(value: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn is_rule_destination(value: &str) -> bool {
+    if value.contains('/') {
+        is_cidr(value, IpVersion::V4) || is_cidr(value, IpVersion::V6)
+    } else {
+        value.parse::<std::net::IpAddr>().is_ok() || is_domain_name(value)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -581,6 +620,9 @@ fn is_domain_name(value: &str) -> bool {
         && value.len() <= 253
         && !value.starts_with('.')
         && !value.ends_with('.')
+        && value
+            .split('.')
+            .all(|label| !label.is_empty() && label.len() <= 63)
         && value.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_')
         })
@@ -697,13 +739,41 @@ mod tests {
 
         let defaults = SingBoxSettings::default();
         let settings = SingBoxSettings {
+            lan_enabled: true,
             lan_port: defaults.mixed_port,
             ..SingBoxSettings::default()
         };
         assert!(settings.validate().is_err());
 
+        // While LAN is off, the unused LAN port may equal the mixed port.
+        let settings = SingBoxSettings {
+            lan_enabled: false,
+            lan_port: defaults.mixed_port,
+            ..SingBoxSettings::default()
+        };
+        assert!(settings.validate().is_ok());
+
         let settings = SingBoxSettings {
             custom_rules: "example.com sideways".to_string(),
+            ..SingBoxSettings::default()
+        };
+        assert!(settings.validate().is_err());
+
+        let settings = SingBoxSettings {
+            custom_rules: "10.0.0.0/33 block".to_string(),
+            ..SingBoxSettings::default()
+        };
+        assert!(settings.validate().is_err());
+
+        let settings = SingBoxSettings {
+            custom_rules: "1.1.1.1:443 proxy".to_string(),
+            ..SingBoxSettings::default()
+        };
+        assert!(settings.validate().is_err());
+
+        let settings = SingBoxSettings {
+            tun_enabled: true,
+            tun_name: "abcdefghijklmnop".to_string(),
             ..SingBoxSettings::default()
         };
         assert!(settings.validate().is_err());

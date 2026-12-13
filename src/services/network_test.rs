@@ -22,7 +22,10 @@ use reqwest::{
 use serde_json::Value;
 use sha2::Sha256;
 
-use super::proxy_test::{self, text_field, GoogleExitResult};
+use super::{
+    database::Database,
+    proxy_test::{self, text_field, GoogleExitResult},
+};
 
 const IPPURE_BASE: &str = "https://api.ippure.com";
 const IPPURE_ORIGIN: &str = "https://ippure.com";
@@ -73,6 +76,60 @@ impl DnsLeakProvider {
             DnsLeakProvider::BrowserLeaks => "BrowserLeaks",
         }
     }
+}
+
+/// Site used for the exit-IP quality check on the Network page.
+///
+/// The card renders this as a select so additional detection sites can be
+/// added without touching the page layout. Only IPPure is implemented today;
+/// its result type is the shared shape every site must fill in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IpCheckProvider {
+    #[default]
+    Ippure,
+}
+
+impl IpCheckProvider {
+    pub const ALL: [Self; 1] = [Self::Ippure];
+
+    /// Stable value used by the UI select and the database.
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::Ippure => "ippure",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Self {
+        match value.trim() {
+            "ippure" => Self::Ippure,
+            _ => Self::default(),
+        }
+    }
+
+    /// Human-readable site name shown in the select and in log messages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ippure => "IPPure",
+        }
+    }
+}
+
+pub const IP_CHECK_PROVIDER_SETTING: &str = "ip_check_provider";
+
+/// Selected IP-check site, falling back to IPPure when unset or unknown.
+pub fn ip_check_provider(database: &Database) -> IpCheckProvider {
+    database
+        .get_setting(IP_CHECK_PROVIDER_SETTING)
+        .ok()
+        .flatten()
+        .map(|value| IpCheckProvider::from_value(&value))
+        .unwrap_or_default()
+}
+
+pub fn set_ip_check_provider(database: &Database, provider: IpCheckProvider) -> Result<(), String> {
+    database
+        .set_setting(IP_CHECK_PROVIDER_SETTING, provider.value())
+        .map_err(|error| error.to_string())
 }
 
 /// Runs the same Google exit probe the node cards use, but through the core
@@ -513,27 +570,30 @@ impl IppureResult {
 }
 
 /// Maps IPPure's coefficient to a label and a colour from the app palette.
+///
+/// The label is an English i18n key; the UI translates it like every other
+/// string instead of baking Chinese text into the service layer.
 pub fn risk_level(score: u32) -> (&'static str, &'static str) {
     match score {
-        0..=15 => ("极度纯净", "#10b981"),
-        16..=25 => ("纯净", "#34d399"),
-        26..=40 => ("中性", "#3b82f6"),
-        41..=50 => ("轻度风险", "#f59e0b"),
-        51..=70 => ("中度风险", "#f97316"),
-        _ => ("极度风险", "#ef4444"),
+        0..=15 => ("Extremely clean", "#10b981"),
+        16..=25 => ("Clean IP", "#34d399"),
+        26..=40 => ("Neutral IP", "#3b82f6"),
+        41..=50 => ("Mild risk", "#f59e0b"),
+        51..=70 => ("Moderate risk", "#f97316"),
+        _ => ("Extremely risky", "#ef4444"),
     }
 }
 
-/// IPPure's ASN class, translated to the labels its own dashboard uses.
+/// IPPure's ASN class as an English i18n key.
 pub fn ip_type_label(asn_type: Option<&str>, is_residential: Option<bool>) -> &'static str {
     match asn_type.map(str::to_ascii_lowercase).as_deref() {
-        Some("isp") => "住宅IP",
-        Some("enterprise") => "商业宽带",
-        Some("education") => "教育IP",
-        Some("government") => "政府IP",
-        Some("hosting") | Some("business") => "机房IP",
-        _ if is_residential == Some(true) => "住宅IP",
-        _ => "机房IP",
+        Some("isp") => "Residential IP",
+        Some("enterprise") => "Business broadband",
+        Some("education") => "Education IP",
+        Some("government") => "Government IP",
+        Some("hosting") | Some("business") => "Datacenter IP",
+        _ if is_residential == Some(true) => "Residential IP",
+        _ => "Datacenter IP",
     }
 }
 
@@ -541,9 +601,19 @@ pub fn ip_type_label(asn_type: Option<&str>, is_residential: Option<bool>) -> &'
 /// everything else is treated as native to its ASN.
 pub fn ip_nature(is_broadcast: Option<bool>) -> &'static str {
     if is_broadcast == Some(true) {
-        "广播IP"
+        "Broadcast IP"
     } else {
-        "原生IP"
+        "Native IP"
+    }
+}
+
+/// Runs the exit-IP quality check of the selected site.
+pub async fn test_ip_check(
+    socks_port: u16,
+    provider: IpCheckProvider,
+) -> Result<IppureResult, String> {
+    match provider {
+        IpCheckProvider::Ippure => test_ippure(socks_port).await,
     }
 }
 
@@ -809,6 +879,21 @@ mod tests {
     }
 
     #[test]
+    fn ip_check_provider_values_round_trip() {
+        assert_eq!(
+            IpCheckProvider::from_value("ippure"),
+            IpCheckProvider::Ippure
+        );
+        assert_eq!(
+            IpCheckProvider::from_value("unknown"),
+            IpCheckProvider::default()
+        );
+        assert_eq!(IpCheckProvider::default(), IpCheckProvider::Ippure);
+        assert_eq!(IpCheckProvider::Ippure.value(), "ippure");
+        assert_eq!(IpCheckProvider::Ippure.label(), "IPPure");
+    }
+
+    #[test]
     fn browserleaks_rows_become_resolvers() {
         let body = r#"{
             "198.51.100.4": ["NL", "Netherlands, Amsterdam", "Example Networks B.V."]
@@ -981,36 +1066,39 @@ mod tests {
         );
         assert_eq!(result.country_code.as_deref(), Some("HK"));
         assert_eq!(result.place.as_deref(), Some("Hong Kong"));
-        assert_eq!(result.ip_type(), "机房IP");
-        assert_eq!(result.nature(), "广播IP");
+        assert_eq!(result.ip_type(), "Datacenter IP");
+        assert_eq!(result.nature(), "Broadcast IP");
         assert!(!result.is_warp.unwrap_or(true));
     }
 
     #[test]
     fn risk_scores_map_to_labels_and_app_colours() {
-        assert_eq!(risk_level(0).0, "极度纯净");
-        assert_eq!(risk_level(15).0, "极度纯净");
-        assert_eq!(risk_level(16).0, "纯净");
-        assert_eq!(risk_level(26).0, "中性");
-        assert_eq!(risk_level(41).0, "轻度风险");
-        assert_eq!(risk_level(51).0, "中度风险");
-        assert_eq!(risk_level(100).0, "极度风险");
+        assert_eq!(risk_level(0).0, "Extremely clean");
+        assert_eq!(risk_level(15).0, "Extremely clean");
+        assert_eq!(risk_level(16).0, "Clean IP");
+        assert_eq!(risk_level(26).0, "Neutral IP");
+        assert_eq!(risk_level(41).0, "Mild risk");
+        assert_eq!(risk_level(51).0, "Moderate risk");
+        assert_eq!(risk_level(100).0, "Extremely risky");
         assert_eq!(risk_level(100).1, "#ef4444");
     }
 
     #[test]
     fn asn_types_map_to_the_badge_labels() {
-        assert_eq!(ip_type_label(Some("isp"), Some(false)), "住宅IP");
-        assert_eq!(ip_type_label(Some("hosting"), None), "机房IP");
-        assert_eq!(ip_type_label(Some("business"), None), "机房IP");
-        assert_eq!(ip_type_label(Some("enterprise"), None), "商业宽带");
-        assert_eq!(ip_type_label(Some("education"), None), "教育IP");
-        assert_eq!(ip_type_label(Some("government"), None), "政府IP");
-        assert_eq!(ip_type_label(None, Some(true)), "住宅IP");
-        assert_eq!(ip_type_label(None, None), "机房IP");
-        assert_eq!(ip_nature(Some(true)), "广播IP");
-        assert_eq!(ip_nature(Some(false)), "原生IP");
-        assert_eq!(ip_nature(None), "原生IP");
+        assert_eq!(ip_type_label(Some("isp"), Some(false)), "Residential IP");
+        assert_eq!(ip_type_label(Some("hosting"), None), "Datacenter IP");
+        assert_eq!(ip_type_label(Some("business"), None), "Datacenter IP");
+        assert_eq!(
+            ip_type_label(Some("enterprise"), None),
+            "Business broadband"
+        );
+        assert_eq!(ip_type_label(Some("education"), None), "Education IP");
+        assert_eq!(ip_type_label(Some("government"), None), "Government IP");
+        assert_eq!(ip_type_label(None, Some(true)), "Residential IP");
+        assert_eq!(ip_type_label(None, None), "Datacenter IP");
+        assert_eq!(ip_nature(Some(true)), "Broadcast IP");
+        assert_eq!(ip_nature(Some(false)), "Native IP");
+        assert_eq!(ip_nature(None), "Native IP");
     }
 
     #[test]

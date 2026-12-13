@@ -460,13 +460,13 @@ The Network page inspects the node chosen in its header selector. When that node
 - The page follows the core state while it stays open: the sidebar and the dashboard can start or stop the core, and `ProxyCoreService::status()` is only a snapshot, so the page polls it into a signal like the sidebar indicator does. Without that poll the header kept showing the state it was last rendered with.
 - The top **Test** button launches four checks at once:
   - Google Exit;
-  - IPPure;
+  - IP check (the site selected in the card; IPPure today);
   - DNS Leak;
   - Service Access (including Google Ping).
 - Each card has its own **Test / Re-test** button.
 - The Service Access card has a **Choose** button next to its test button; it opens the service picker modal described in 3.4, so the watched services are edited in one place instead of through a row of selects.
 - While any check is running for the selected node, the top button shows a spinning icon and the node selector is disabled.
-- The Google Exit, Service Access and IPPure areas reserve the height of their populated layout through `min-height` in `assets/themes/default.css`: Google Exit and Service Access share one height (`15rem`) and IPPure has its own, taller one (`20rem`) for its score, meter and badges. The empty and loading states therefore already occupy the final footprint, so the layout does not jump when results arrive; the cards also carry a small inner padding.
+- The Google Exit, Service Access and IP check areas reserve the height of their populated layout through `min-height` in `assets/themes/default.css`: Google Exit and Service Access share one height (`15rem`) and IP check has its own, taller one (`20rem`) for its score, meter and badges. The empty and loading states therefore already occupy the final footprint, so the layout does not jump when results arrive; the cards also carry a small inner padding.
 - Results survive navigation and node switches because they are stored per node at the app scope. A probe started on this page is never canceled by leaving it.
 - Selecting a node shows that node's last measurements; no clearing happens on selection.
 
@@ -489,9 +489,11 @@ Implementation: `network_test::test_google_exit` → `proxy_test::probe_google_e
   - City / region.
 - This is a best-effort probe: if geolocation services fail, the latency test still returns normally.
 
-### 3.3 IPPure
+### 3.3 IP check (IPPure)
 
-Implementation: `network_test::test_ippure`.
+The card is titled **IP Check** and its header has a **detection-site select**. Only **IPPure** is implemented today; additional sites can be added to `network_test::IpCheckProvider::ALL` without changing the page layout. The choice is stored in `app_settings.ip_check_provider` and is used by the Network page, the Dashboard's Test All, and the Failover group test.
+
+Implementation: `network_test::test_ip_check` → `network_test::test_ippure`.
 
 - First obtains the exit IP via Cloudflare trace.
 - Requests IPPure in sequence:
@@ -724,7 +726,7 @@ Design intent:
 
 Setting: **Node Testing → Test concurrency**
 
-- Default: 8;
+- Default: 15;
 - Range: 1–30;
 - Read once at the start of each run;
 - `worker_count = min(node_count, concurrency).max(1)`;
@@ -1011,7 +1013,7 @@ xray_lan_password
 | Mux concurrency         | `8`       | `mux.concurrency`                         | 1–1024                                                                      |
 | XUDP concurrency        | `16`      | `mux.xudpConcurrency`                     | 0 means do not write the XUDP field                                         |
 | QUIC (UDP 443) via mux  | `reject`  | `mux.xudpProxyUDP443`                     | `reject` / `allow` / `skip`                                                 |
-| Test concurrency        | `8`       | **Not written**                           | Only controls test process count; saving does not restart the core          |
+| Test concurrency        | `15`      | **Not written**                           | Only controls test process count; saving does not restart the core          |
 | SOCKS port              | `2080`    | Local SOCKS inbound `port`                | Preferred value; another free port is used if occupied                      |
 | HTTP port               | `2081`    | Local HTTP inbound `port`                 | Must differ from SOCKS                                                      |
 | Allow LAN               | Off       | Appends `0.0.0.0` LAN SOCKS/HTTP inbounds | Default ports 2090/2091                                                     |
@@ -1378,7 +1380,7 @@ Settings → General → **Preferences** holds one switch, **Update through the 
 | Fragment                                         | Yes        | Yes                                  |                                                                                                                         |
 | TUN permission                                   | No         | No                                   | Directly modifies binary capabilities                                                                                   |
 | System proxy toggle                              | No         | No                                   | Updates GNOME settings immediately                                                                                      |
-| Theme / language / Service Access / Hide Timeout | Yes        | No                                   | UI preferences                                                                                                          |
+| Theme / language / Service Access / IP check site / Hide Timeout | Yes        | No                                   | UI preferences                                                                                                          |
 | Subscription update via proxy                    | Yes        | No                                   | Only changes the download route; auto refresh never restarts the core                                                   |
 
 When the core is not running: all settings are saved only; no core startup occurs.
@@ -1392,7 +1394,7 @@ sing-box follows the same rule with one difference: there is no test-concurrency
 1. **Only one main core can run at a time.** Starting a new subscription stops the old core first.
 2. **`tun_stack` is saved but not written to the Xray config.** Xray TUN currently uses the built-in network stack.
 3. **Full Xray JSON subscriptions do not support hot-switching.** Clicking a node card restarts the core, but the config contents do not change.
-4. **Speed-test results are not persisted.** Latency / packet loss / Google exit are persisted; download / upload exist only in memory.
+4. **Speed-test results are persisted.** Download / upload (MiB/s) and the IPPure human/bot ratios are stored in `node_test_results`; a failed run clears the stored throughput instead of leaving the previous value.
 5. **System proxy support is Linux + GNOME only.**
 6. **Geo rules depend on manually downloaded geodata.** When the relevant files are missing (`geosite.dat` / `geoip.dat` for Xray, `geosite-cn.srs` and friends for sing-box), those rules are skipped instead of erroring.
 7. **TUN capability is tied to the specific binary file.** After updating the core, the permission must be re-granted.
@@ -1419,7 +1421,7 @@ sing-box follows the same rule with one difference: there is no test-concurrency
 | Core download, version list, geo data                                                   | `src/services/core_manager.rs`, `src/services/geo_assets.rs`                         |
 | GNOME system proxy                                                                      | `src/services/system_proxy.rs`                                                       |
 | Latency / speed / Google exit                                                           | `src/services/proxy_test.rs`                                                         |
-| DNS Leak, IPPure                                                                        | `src/services/network_test.rs`                                                       |
+| DNS Leak, IPPure, IP check-site provider                                                | `src/services/network_test.rs`                                                       |
 | Service Access                                                                          | `src/services/service_access.rs`                                                     |
 | Database schema, node test results, per-engine node selection                           | `src/services/database.rs`                                                           |
 | Network page                                                                            | `src/components/network.rs`                                                          |

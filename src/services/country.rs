@@ -611,7 +611,11 @@ fn find_upper_token(text: &str, token: &str) -> Option<usize> {
         let after = text[index + token.len()..].chars().next();
         let is_boundary =
             |character: Option<char>| character.is_none_or(|value| !value.is_alphanumeric());
-        if !is_boundary(before) || !is_boundary(after) {
+        // A dot right after the token is a version/ordinal separator (`NO.1`),
+        // not a country-code boundary, so it must not turn that name into
+        // Norway.
+        let after_is_boundary = after.is_none_or(|value| !value.is_alphanumeric() && value != '.');
+        if !is_boundary(before) || !is_boundary(after) || !after_is_boundary {
             return None;
         }
         let before_text = text[..index].trim_end();
@@ -697,8 +701,7 @@ mod tests {
     #[test]
     fn prefers_the_longest_country_name() {
         assert_eq!(
-            country_from_name("United States Minor Outlying Islands")
-                .map(|(name, code)| (name, code)),
+            country_from_name("United States Minor Outlying Islands"),
             Some(("United States Minor Outlying Islands", "UM"))
         );
     }
@@ -772,5 +775,8 @@ mod tests {
         // Protocol shorthand and ISP numbers are not regions.
         assert_eq!(country_code_in_name("SS-01"), None);
         assert_eq!(country_code_in_name("AS9929"), None);
+        // A dot is an ordinal/version separator, not a code boundary.
+        assert_eq!(country_code_in_name("NO.1-日本"), Some("JP"));
+        assert_eq!(country_code_in_name("NO-01 挪威"), Some("NO"));
     }
 }

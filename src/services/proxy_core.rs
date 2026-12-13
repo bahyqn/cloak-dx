@@ -1,11 +1,11 @@
 use std::{
     fs,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
     thread,
@@ -180,6 +180,10 @@ impl Drop for TemporaryCore {
 pub struct ProxyCoreService {
     running: Mutex<Option<RunningCore>>,
     start_in_progress: AtomicBool,
+    /// Incremented by every [`ProxyCoreService::stop`] while holding the
+    /// `running` lock. A start captures it before spawning and refuses to
+    /// install its child if a stop arrived in the meantime.
+    stop_generation: AtomicU64,
     system_proxy: AtomicBool,
     system_proxy_applied: AtomicBool,
     /// Previous statistics sample, so the dashboard can show rates instead of
@@ -198,6 +202,7 @@ impl ProxyCoreService {
         Self {
             running: Mutex::new(None),
             start_in_progress: AtomicBool::new(false),
+            stop_generation: AtomicU64::new(0),
             // Starting a core should make the network work out of the box.
             system_proxy: AtomicBool::new(true),
             system_proxy_applied: AtomicBool::new(false),
@@ -236,10 +241,16 @@ impl ProxyCoreService {
         if !status.running {
             return Ok(());
         }
-        system_proxy::enable(
+        if let Err(error) = system_proxy::enable(
             status.http_port.unwrap_or(DEFAULT_HTTP_PORT),
             status.socks_port.unwrap_or(DEFAULT_SOCKS_PORT),
-        )?;
+        ) {
+            // The caller rolls the UI toggle back from the status; keep the
+            // stored switch in sync so it never claims a proxy was applied.
+            self.system_proxy.store(false, Ordering::SeqCst);
+            self.system_proxy_applied.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
         self.system_proxy_applied.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -341,9 +352,15 @@ impl ProxyCoreService {
             Some(engine) => directory.join(format!("{}.log", engine_file_stem(&engine))),
             None => newest_core_log(&directory)?,
         };
-        let bytes = fs::read(path).ok()?;
-        let start = bytes.len().saturating_sub(256 * 1024);
-        let text = String::from_utf8_lossy(&bytes[start..]);
+        let mut file = fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        let start = len.saturating_sub(256 * 1024);
+        // Seek to the tail instead of loading the whole log: the Logs page
+        // polls this and a verbose core log can grow very large.
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut bytes = Vec::with_capacity((len - start) as usize);
+        file.read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
         let mut lines: Vec<&str> = text.lines().collect();
         // The first line is likely cut in half when the file was too big.
         if start > 0 && !lines.is_empty() {
@@ -478,7 +495,13 @@ impl ProxyCoreService {
             ensure_tun_capabilities(&executable)?;
         }
 
+        let generation_before_stop = self.stop_generation.load(Ordering::SeqCst);
         self.stop();
+        // `stop` increments the generation once while holding the lock. If the
+        // counter is no longer exactly one past the pre-stop value by the time
+        // this start installs its child, another stop/start raced it and the
+        // start must be abandoned.
+        let stop_marker = generation_before_stop.wrapping_add(1);
 
         let stem = engine_file_stem(engine);
         let config_path = runtime_directory.join(format!("{stem}-config.json"));
@@ -584,7 +607,16 @@ impl ProxyCoreService {
             .last_traffic
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        *self.lock() = Some(RunningCore {
+        let mut slot = self.lock();
+        if self.stop_generation.load(Ordering::SeqCst) != stop_marker {
+            // A stop/restart raced this start. Never leave a child nobody
+            // owns: it would keep the TUN device and nftables state alive.
+            drop(slot);
+            terminate_core(&mut child);
+            let _ = fs::remove_file(&config_path);
+            return Err("The core start was canceled by a stop request.".to_string());
+        }
+        *slot = Some(RunningCore {
             pid: child.id(),
             executable,
             engine: engine.to_string(),
@@ -900,15 +932,19 @@ impl ProxyCoreService {
     }
 
     pub fn stop(&self) {
-        {
+        let core = {
             let mut running = self.lock();
-            if let Some(mut core) = running.take() {
-                // Graceful first: a killed sing-box (or Xray) leaves its TUN
-                // routes and nftables redirect rules behind, which breaks the
-                // whole system's networking.
-                terminate_core(&mut core.child);
-                let _ = fs::remove_file(&core.config_path);
-            }
+            // Bump under the lock so a concurrent start can tell that this
+            // stop happened before it installs its child.
+            self.stop_generation.fetch_add(1, Ordering::SeqCst);
+            running.take()
+        };
+        if let Some(mut core) = core {
+            // Graceful first: a killed sing-box (or Xray) leaves its TUN
+            // routes and nftables redirect rules behind, which breaks the
+            // whole system's networking.
+            terminate_core(&mut core.child);
+            let _ = fs::remove_file(&core.config_path);
         }
         *self
             .last_traffic
@@ -1654,9 +1690,11 @@ fn spawn_core(
     config_path: &Path,
     log_path: &Path,
 ) -> Result<Child, String> {
-    fs::write(
+    // The generated config carries node credentials, so it must not be
+    // world-readable like a default `fs::write` would leave it.
+    write_private(
         config_path,
-        serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?,
+        &serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?,
     )
     .map_err(|error| {
         format!(
@@ -1665,10 +1703,14 @@ fn spawn_core(
         )
     })?;
 
-    let log = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
+    let mut log_options = fs::OpenOptions::new();
+    log_options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_options.mode(0o600);
+    }
+    let log = log_options
         .open(log_path)
         .map_err(|error| format!("Could not open the {} log: {error}", engine_label(engine)))?;
     let error_log = log
@@ -1951,6 +1993,26 @@ fn foreign_core(runtime_directory: &Path, own_pid: Option<u32>) -> Option<(u32, 
                 continue;
             };
             if engine == "sing-box" || engine == "xray" {
+                // A viewer or editor that merely has the config path open is
+                // not a running core. Require the process to actually be the
+                // engine binary (argv[0] or /proc/<pid>/exe).
+                let expected = engine_file_stem(engine);
+                let command_name = arguments
+                    .split(|byte| *byte == 0)
+                    .next()
+                    .and_then(|argument| std::str::from_utf8(argument).ok())
+                    .and_then(|argument| Path::new(argument).file_name())
+                    .and_then(|name| name.to_str());
+                let executable_name =
+                    fs::read_link(format!("/proc/{pid}/exe"))
+                        .ok()
+                        .and_then(|path| {
+                            path.file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                        });
+                if command_name != Some(expected) && executable_name.as_deref() != Some(expected) {
+                    continue;
+                }
                 return Some((pid, engine.to_string()));
             }
         }
@@ -2193,10 +2255,30 @@ fn newest_core_log(directory: &Path) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents)
+}
+
 pub(crate) fn runtime_directory() -> Result<PathBuf, String> {
     let directory = data_directory().join("runtime");
     fs::create_dir_all(&directory)
         .map_err(|error| format!("Could not create the runtime directory: {error}"))?;
+    // Runtime files hold node credentials and the core config; keep the
+    // directory private to this user.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("Could not secure the runtime directory: {error}"))?;
+    }
     Ok(directory)
 }
 

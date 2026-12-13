@@ -6,6 +6,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Update All", "全部更新"),
     ("Import", "导入"),
     ("No subscriptions added.", "尚未添加订阅。"),
+    ("Could not load subscriptions", "无法加载订阅"),
     ("Never", "从未"),
     ("Nodes", "节点"),
     ("Usable", "可用"),

@@ -118,8 +118,17 @@ async fn heal_selected_subscription_format(
     mut data_revision: Signal<u64>,
 ) {
     let engine = proxy_core.active_engine(database);
-    let Ok(Some(subscription)) = database.selected_subscription() else {
-        return;
+    let subscription = match database.selected_subscription() {
+        Ok(Some(subscription)) => subscription,
+        Ok(None) => return,
+        Err(error) => {
+            logs.record(
+                LogLevel::Error,
+                "Subscriptions",
+                format!("Could not read the selected subscription: {error}"),
+            );
+            return;
+        }
     };
     if engine_understands(&engine, &subscription.raw_config) {
         return;
@@ -180,10 +189,10 @@ async fn refresh_due_subscriptions(
 
     // The payload format depends on the engine that will run it, so the
     // refresh is requested on behalf of the active core.
-    let engine = proxy_core.active_engine(database);
     for subscription in due {
-        // The port is read right before each request: the core may be started
-        // or stopped between two subscriptions in the same pass.
+        // Engine and port are read right before each request: the core may be
+        // switched or started/stopped between two subscriptions in one pass.
+        let engine = proxy_core.active_engine(database);
         let socks_port = proxy_core.status().socks_port;
         match refresh_subscription(database, &subscription, socks_port, &engine).await {
             Ok(()) => {

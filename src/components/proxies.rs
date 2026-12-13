@@ -508,104 +508,124 @@ pub fn ProxiesPage() -> Element {
         // user expected it to keep running so it can be started again on the
         // new engine right away.
         let was_running = switch_core.status().running;
-        match switch_core.select_core(&switch_database, &target, &channel, &version) {
-            Ok(()) => {
-                // The node list for the new engine is rendered right after the
-                // revision bump; drop the previous core's live failures first
-                // so Hide Timeout cannot hide nodes using stale results.
-                reset_proxy_test_results(test_ui, shared_results);
-                switch_logs.record(
-                    LogLevel::Info,
-                    "Proxy core",
-                    format!("Switched proxy core to {}.", engine_option_label(&target)),
-                );
-                data_revision.with_mut(|revision| *revision += 1);
-                // Xray cannot run sing-box JSON or Clash YAML. When the stored
-                // payload is in one of those formats, ask the provider for the
-                // v2ray link list before the new core is started, otherwise
-                // the switch would leave Xray with nothing it can dial.
-                let selected_subscription = switch_database.selected_subscription().ok().flatten();
-                let refresh_needed = selected_subscription.as_ref().is_some_and(|subscription| {
-                    !engine_understands(&target, &subscription.raw_config)
-                });
-                if refresh_needed || was_running {
-                    let restart_database = Arc::clone(&switch_database);
-                    let restart_core = Arc::clone(&switch_core);
-                    let restart_logs = switch_logs;
+        let switch_core = Arc::clone(&switch_core);
+        let switch_database = Arc::clone(&switch_database);
+        // Stopping the old core can wait for its graceful shutdown, so the
+        // whole switch runs off the UI thread and the selector stays busy
+        // until the restart has settled.
+        spawn_forever(async move {
+            let outcome = {
+                let core = Arc::clone(&switch_core);
+                let database = Arc::clone(&switch_database);
+                let engine = target.clone();
+                tokio::task::spawn_blocking(move || {
+                    core.select_core(&database, &engine, &channel, &version)
+                })
+                .await
+            };
+            match outcome {
+                Ok(Ok(())) => {
+                    // The node list for the new engine is rendered right after
+                    // the revision bump; drop the previous core's live
+                    // failures first so Hide Timeout cannot hide nodes using
+                    // stale results.
+                    reset_proxy_test_results(test_ui, shared_results);
+                    switch_logs.record(
+                        LogLevel::Info,
+                        "Proxy core",
+                        format!("Switched proxy core to {}.", engine_option_label(&target)),
+                    );
+                    data_revision.with_mut(|revision| *revision += 1);
+                    // Xray cannot run sing-box JSON or Clash YAML. When the
+                    // stored payload is in one of those formats, ask the
+                    // provider for the v2ray link list before the new core is
+                    // started, otherwise the switch would leave Xray with
+                    // nothing it can dial.
+                    let selected_subscription =
+                        switch_database.selected_subscription().ok().flatten();
+                    let refresh_needed =
+                        selected_subscription.as_ref().is_some_and(|subscription| {
+                            !engine_understands(&target, &subscription.raw_config)
+                        });
                     let restart_label = engine_option_label(&target);
-                    let target_engine = target.clone();
-                    let mut refresh_revision = data_revision;
-                    spawn_forever(async move {
-                        if let Some(subscription) = selected_subscription {
-                            if refresh_needed {
-                                // The previous core was stopped by
-                                // `select_core`, so this goes out directly.
-                                let socks_port = restart_core.status().socks_port;
-                                match refresh_subscription(
-                                    &restart_database,
-                                    &subscription,
-                                    socks_port,
-                                    &target_engine,
-                                )
-                                .await
-                                {
-                                    Ok(()) => {
-                                        refresh_revision.with_mut(|revision| *revision += 1);
-                                    }
-                                    Err(message) => {
-                                        restart_logs.record(
-                                            LogLevel::Error,
-                                            "Subscriptions",
-                                            format!(
-                                                "Could not fetch a {restart_label} payload for {}: {message}",
-                                                subscription.name
-                                            ),
-                                        );
-                                    }
+                    if let Some(subscription) = selected_subscription {
+                        if refresh_needed {
+                            // The previous core was stopped by `select_core`,
+                            // so this goes out directly.
+                            let socks_port = switch_core.status().socks_port;
+                            match refresh_subscription(
+                                &switch_database,
+                                &subscription,
+                                socks_port,
+                                &target,
+                            )
+                            .await
+                            {
+                                Ok(()) => {
+                                    data_revision.with_mut(|revision| *revision += 1);
                                 }
-                            }
-                        }
-                        if was_running {
-                            let result = tokio::task::spawn_blocking(move || {
-                                restart_core.start_selected_subscription(&restart_database)
-                            })
-                            .await;
-                            match result {
-                                Ok(Ok(_)) => {}
-                                Ok(Err(message)) => {
-                                    show_proxy_toast(
-                                        switch_toast_message,
-                                        switch_toast_generation,
-                                        format!("{restart_label}: {message}"),
-                                    );
-                                    restart_logs.record(
+                                Err(message) => {
+                                    switch_logs.record(
                                         LogLevel::Error,
-                                        "Proxy core",
-                                        format!("Failed to start {restart_label}: {message}"),
-                                    );
-                                }
-                                Err(error) => {
-                                    show_proxy_toast(
-                                        switch_toast_message,
-                                        switch_toast_generation,
-                                        format!("{restart_label}: {error}"),
-                                    );
-                                    restart_logs.record(
-                                        LogLevel::Error,
-                                        "Proxy core",
-                                        format!("Failed to start {restart_label}: {error}"),
+                                        "Subscriptions",
+                                        format!(
+                                            "Could not fetch a {restart_label} payload for {}: {message}",
+                                            subscription.name
+                                        ),
                                     );
                                 }
                             }
                         }
-                    });
+                    }
+                    if was_running {
+                        let restart_core = Arc::clone(&switch_core);
+                        let restart_database = Arc::clone(&switch_database);
+                        let result = tokio::task::spawn_blocking(move || {
+                            restart_core.start_selected_subscription(&restart_database)
+                        })
+                        .await;
+                        match result {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(message)) => {
+                                show_proxy_toast(
+                                    switch_toast_message,
+                                    switch_toast_generation,
+                                    format!("{restart_label}: {message}"),
+                                );
+                                switch_logs.record(
+                                    LogLevel::Error,
+                                    "Proxy core",
+                                    format!("Failed to start {restart_label}: {message}"),
+                                );
+                            }
+                            Err(error) => {
+                                show_proxy_toast(
+                                    switch_toast_message,
+                                    switch_toast_generation,
+                                    format!("{restart_label}: {error}"),
+                                );
+                                switch_logs.record(
+                                    LogLevel::Error,
+                                    "Proxy core",
+                                    format!("Failed to start {restart_label}: {error}"),
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(Err(message)) => {
+                    show_proxy_toast(switch_toast_message, switch_toast_generation, message);
+                }
+                Err(error) => {
+                    show_proxy_toast(
+                        switch_toast_message,
+                        switch_toast_generation,
+                        error.to_string(),
+                    );
                 }
             }
-            Err(message) => {
-                show_proxy_toast(switch_toast_message, switch_toast_generation, message);
-            }
-        }
-        engine_busy.set(false);
+            engine_busy.set(false);
+        });
     };
 
     rsx! {
@@ -824,7 +844,7 @@ pub fn ProxiesPage() -> Element {
                 div { class: "node-grid", id: "node-grid",
                     for card in node_cards {
                         SubscriptionNodeCard {
-                            key: "{subscription_id.unwrap_or_default()}-{card.index}",
+                            key: "{subscription_node_key(&card.node)}",
                             node: card.node,
                             selected: card.selected,
                             subscription_id,
@@ -996,6 +1016,9 @@ pub(crate) fn apply_speed_result(
         uploads
             .write()
             .insert(key.to_string(), format!("{upload_mbps:.2} MB/s"));
+    } else {
+        // A failed upload must not leave the previous run's value on the card.
+        uploads.write().remove(key);
     }
     // The speed probe also classifies the exit with IPPure; keep both the live
     // card value and the persisted row in sync, including clearing the ratios
@@ -1312,6 +1335,13 @@ fn start_test_run_inner(
                                     .write()
                                     .insert(key.clone(), SPEED_FAILED.to_string());
                                 uploads.write().remove(&key);
+                                // The previous persisted numbers would otherwise
+                                // reappear next to the failed live value.
+                                let _ = result_database.clear_node_speed(
+                                    subscription_id,
+                                    &result_engine,
+                                    &key,
+                                );
                                 if !is_batch {
                                     let name = log_node_name(&node_names, &key);
                                     logs.record(
@@ -1543,6 +1573,14 @@ fn SubscriptionNodeCard(
                     return;
                 }
                 if let Some(subscription_id) = subscription_id {
+                    // Keep the previous selection so a failed live/restart
+                    // switch can put the card back on the node the core is
+                    // still serving.
+                    let previous_key = card_database
+                        .selected_subscription()
+                        .ok()
+                        .flatten()
+                        .and_then(|subscription| subscription.selected_node_key);
                     if card_database
                         .select_subscription_node(subscription_id, &card_node_key)
                         .is_ok()
@@ -1571,6 +1609,8 @@ fn SubscriptionNodeCard(
                             let switch_log_name = switch_name.clone();
                             let toast_message = test_ui.toast_message;
                             let toast_generation = test_ui.toast_generation;
+                            let rollback_database = Arc::clone(&card_database);
+                            let rollback_key = previous_key.clone();
                             spawn_forever(async move {
                                 // Restarting a config that cannot switch live
                                 // waits for the core, so keep it off the UI
@@ -1682,6 +1722,18 @@ fn SubscriptionNodeCard(
                                         }
                                     }
                                     Ok(Err(error)) => {
+                                        if let Some(previous_key) = rollback_key.as_deref() {
+                                            if rollback_database
+                                                .select_subscription_node(
+                                                    subscription_id,
+                                                    previous_key,
+                                                )
+                                                .is_ok()
+                                            {
+                                                refresh_revision
+                                                    .with_mut(|revision| *revision += 1);
+                                            }
+                                        }
                                         app_log.record(
                                             LogLevel::Error,
                                             "Node switch",
@@ -1699,6 +1751,18 @@ fn SubscriptionNodeCard(
                                         );
                                     }
                                     Err(error) => {
+                                        if let Some(previous_key) = rollback_key.as_deref() {
+                                            if rollback_database
+                                                .select_subscription_node(
+                                                    subscription_id,
+                                                    previous_key,
+                                                )
+                                                .is_ok()
+                                            {
+                                                refresh_revision
+                                                    .with_mut(|revision| *revision += 1);
+                                            }
+                                        }
                                         app_log.record(
                                             LogLevel::Error,
                                             "Node switch",

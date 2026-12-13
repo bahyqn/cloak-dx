@@ -353,7 +353,9 @@ fn build_dns(settings: &SingBoxSettings, mode: &str, rule_sets: &[Value]) -> Val
     }
 
     let mut rules = Vec::new();
-    if settings.bypass_cn {
+    // Bypass rules only exist in `rules` mode; `global` routes everything
+    // through the proxy, so resolving CN domains locally would contradict it.
+    if mode == "rules" && settings.bypass_cn {
         if rule_sets.iter().any(|set| set["tag"] == "geosite-cn") {
             rules.push(json!({"rule_set": ["geosite-cn"], "server": local_tag}));
         }
@@ -454,7 +456,13 @@ fn push_local_rule_set(sets: &mut Vec<Value>, directory: &Path, tag: &str, file:
 fn route_rules(settings: &SingBoxSettings, mode: &str, rule_sets: &[Value]) -> Vec<Value> {
     let mut rules = Vec::new();
     if settings.sniffing_enabled {
-        rules.push(json!({"action": "sniff", "timeout": "300ms"}));
+        let mut sniff = json!({"action": "sniff", "timeout": "300ms"});
+        // The Advanced tab exposes "Override destination"; without this field
+        // the toggle was stored but had no effect on the generated config.
+        if settings.sniff_override {
+            sniff["override_destination"] = json!(true);
+        }
+        rules.push(sniff);
     }
     // DNS queries are answered by the DNS module even when a client reaches
     // it through TUN; sniffing is not required for the well-known port.
@@ -503,6 +511,32 @@ fn route_rules(settings: &SingBoxSettings, mode: &str, rule_sets: &[Value]) -> V
     rules
 }
 
+/// Whether a custom-rule destination becomes a valid `ip_cidr` or
+/// `domain_suffix` in the generated config.
+fn valid_rule_destination(value: &str) -> bool {
+    if let Some((address, prefix)) = value.split_once('/') {
+        return match address.parse::<IpAddr>() {
+            Ok(IpAddr::V4(_)) => prefix.parse::<u8>().is_ok_and(|prefix| prefix <= 32),
+            Ok(IpAddr::V6(_)) => prefix.parse::<u8>().is_ok_and(|prefix| prefix <= 128),
+            Err(_) => false,
+        };
+    }
+    value.parse::<IpAddr>().is_ok() || valid_domain_name(value)
+}
+
+fn valid_domain_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && value
+            .split('.')
+            .all(|label| !label.is_empty() && label.len() <= 63)
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_')
+        })
+}
+
 fn custom_rules(text: &str) -> Vec<Value> {
     let mut rules = Vec::new();
     for raw in text.lines() {
@@ -517,6 +551,9 @@ fn custom_rules(text: &str) -> Vec<Value> {
         let Some(target) = parts.next() else {
             continue;
         };
+        if !valid_rule_destination(destination) {
+            continue;
+        }
         let mut rule = Map::new();
         if destination.contains('/') && destination.parse::<IpAddr>().is_err() {
             rule.insert("ip_cidr".to_string(), json!([destination]));
@@ -690,7 +727,9 @@ fn xray_json_candidates(entry: &Value) -> Vec<NodeCandidate> {
                             outbound.insert("flow".to_string(), json!(flow));
                         }
                         if let Some(encoding) = user.get("packetEncoding").and_then(Value::as_str) {
-                            outbound.insert("packet_encoding".to_string(), json!(encoding));
+                            if let Some(encoding) = packet_encoding_for_sing_box(encoding) {
+                                outbound.insert("packet_encoding".to_string(), json!(encoding));
+                            }
                         }
                     }
                     "vmess" => {
@@ -710,7 +749,9 @@ fn xray_json_candidates(entry: &Value) -> Vec<NodeCandidate> {
                             json!(user.get("alterId").and_then(Value::as_u64).unwrap_or(0)),
                         );
                         if let Some(encoding) = user.get("packetEncoding").and_then(Value::as_str) {
-                            outbound.insert("packet_encoding".to_string(), json!(encoding));
+                            if let Some(encoding) = packet_encoding_for_sing_box(encoding) {
+                                outbound.insert("packet_encoding".to_string(), json!(encoding));
+                            }
                         }
                     }
                     _ => continue,
@@ -1037,6 +1078,17 @@ fn split_host_port_or_default_result(
         };
         return Ok((host.to_string(), port));
     }
+    // A bare IPv6 literal has colons but no port. Splitting it on the last
+    // colon would turn `2001:4860:4860::8888` into host `2001:4860:4860:`
+    // plus port 8888, which sing-box rejects at startup.
+    if matches!(
+        authority.parse::<std::net::IpAddr>(),
+        Ok(std::net::IpAddr::V6(_))
+    ) {
+        return default_port
+            .map(|port| (authority.to_string(), port))
+            .ok_or_else(|| format!("Missing port in proxy link: {authority}"));
+    }
     match authority.rsplit_once(':') {
         Some((host, port)) if port.chars().all(|character| character.is_ascii_digit()) => Ok((
             host.to_string(),
@@ -1046,6 +1098,18 @@ fn split_host_port_or_default_result(
         _ => default_port
             .map(|port| (authority.to_string(), port))
             .ok_or_else(|| format!("Missing port in proxy link: {authority}")),
+    }
+}
+
+/// Translates Xray's `packetEncoding` to the values sing-box accepts.
+///
+/// Xray uses `packet` for what sing-box calls `packetaddr`; an empty value
+/// means "do not write the field".
+fn packet_encoding_for_sing_box(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "xudp" => Some("xudp"),
+        "packet" | "packetaddr" => Some("packetaddr"),
+        _ => None,
     }
 }
 
@@ -1095,11 +1159,9 @@ fn vless_outbound(uri: &str) -> Result<Value, String> {
         outbound["flow"] = json!(flow);
     }
     if let Some(encoding) = query(&link.query, "packetencoding") {
-        outbound["packet_encoding"] = json!(if encoding == "xudp" {
-            "xudp"
-        } else {
-            "packetaddr"
-        });
+        if let Some(encoding) = packet_encoding_for_sing_box(encoding) {
+            outbound["packet_encoding"] = json!(encoding);
+        }
     }
     let transport = transport_from_query(&link.query)?;
     insert_tls_from_query(&mut outbound, &link.query, &link.host, false);
@@ -1143,8 +1205,6 @@ fn vmess_outbound(uri: &str) -> Result<Value, String> {
         path.as_deref(),
         host.as_deref(),
         string_field(&payload, "servicename").as_deref(),
-        None,
-        None,
     )?;
     let mut query = HashMap::new();
     if let Some(sni) = string_field(&payload, "sni") {
@@ -1457,8 +1517,6 @@ fn transport_from_query(query: &HashMap<String, String>) -> Result<Option<Value>
         query.get("path").map(String::as_str),
         query.get("host").map(String::as_str),
         query.get("servicename").map(String::as_str),
-        None,
-        None,
     )
 }
 
@@ -1467,10 +1525,7 @@ fn transport_from_parts(
     path: Option<&str>,
     host: Option<&str>,
     service_name: Option<&str>,
-    header_type: Option<&str>,
-    mode: Option<&str>,
 ) -> Result<Option<Value>, String> {
-    let _ = (header_type, mode);
     let network = network.trim().to_ascii_lowercase();
     let transport = match network.as_str() {
         "" | "tcp" | "raw" => return Ok(None),
@@ -1759,8 +1814,6 @@ fn yaml_outbound(map: &serde_yaml::Mapping, protocol: &str) -> Option<Value> {
             path.as_deref(),
             host.as_deref(),
             service_name.as_deref(),
-            None,
-            None,
         )
         .ok()?;
         if let Some(transport) = transport {
@@ -2347,6 +2400,46 @@ ss://YWVzLTEyOC1nY206cGFzcw==@d.example:8388#Node D
         assert_eq!(node["type"], "vmess");
         assert_eq!(node["transport"]["type"], "ws");
         assert_eq!(node["tls"]["enabled"], true);
+    }
+
+    #[test]
+    fn binds_a_bare_ipv6_resolver_without_splitting_it() {
+        assert_eq!(
+            split_host_port_or_default("2001:4860:4860::8888", 53),
+            ("2001:4860:4860::8888".to_string(), 53)
+        );
+        assert_eq!(
+            split_host_port_or_default("[2001:db8::1]:5353", 53),
+            ("2001:db8::1".to_string(), 5353)
+        );
+    }
+
+    #[test]
+    fn packet_encoding_is_translated_for_sing_box() {
+        assert_eq!(packet_encoding_for_sing_box("packet"), Some("packetaddr"));
+        assert_eq!(
+            packet_encoding_for_sing_box("packetaddr"),
+            Some("packetaddr")
+        );
+        assert_eq!(packet_encoding_for_sing_box("xudp"), Some("xudp"));
+        assert_eq!(packet_encoding_for_sing_box(""), None);
+    }
+
+    #[test]
+    fn sniff_override_is_written_into_the_route_action() {
+        let settings = SingBoxSettings {
+            sniffing_enabled: true,
+            sniff_override: true,
+            ..SingBoxSettings::default()
+        };
+        let prepared = prepare_with_settings(NODES, None, 2080, None, None, &settings).unwrap();
+        let sniff = prepared.config["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rule| rule["action"] == "sniff")
+            .expect("sniff rule");
+        assert_eq!(sniff["override_destination"], true);
     }
 
     fn sing_box_settings() -> SingBoxSettings {

@@ -20,7 +20,23 @@ pub fn SubscriptionsPage() -> Element {
     let mut show_import = use_signal(|| false);
     let mut updating_all = use_signal(|| false);
     let mut update_all_errors = use_signal(Vec::<String>::new);
-    let subscriptions = database.subscriptions().unwrap_or_default();
+    let subscriptions = match database.subscriptions() {
+        Ok(subscriptions) => subscriptions,
+        Err(error) => {
+            // Do not render a failed query as the genuine "no subscriptions"
+            // empty state.
+            return rsx! {
+                div { id: "subscribes-view", class: "view-section active",
+                    div { class: "view-header",
+                        h2 { class: "page-title", "{i18n.t(\"Subscriptions\")}" }
+                    }
+                    p { class: "subscription-error", role: "alert",
+                        "{i18n.t(\"Could not load subscriptions\")}: {error}"
+                    }
+                }
+            };
+        }
+    };
 
     rsx! {
         div { id: "subscribes-view", class: "view-section active",

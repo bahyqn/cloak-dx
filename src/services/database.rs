@@ -195,29 +195,44 @@ impl Database {
                      enabled INTEGER NOT NULL DEFAULT 0
                  );",
         )?;
-        for migration in [
-            "ALTER TABLE subscriptions ADD COLUMN upload TEXT NOT NULL DEFAULT '0 B'",
-            "ALTER TABLE subscriptions ADD COLUMN download TEXT NOT NULL DEFAULT '0 B'",
-            "ALTER TABLE subscriptions ADD COLUMN total TEXT NOT NULL DEFAULT '0 B'",
-            "ALTER TABLE subscriptions ADD COLUMN expire_at INTEGER",
-            "ALTER TABLE subscriptions ADD COLUMN reset_at INTEGER",
-            "ALTER TABLE subscriptions ADD COLUMN last_updated TEXT",
-            "ALTER TABLE subscriptions ADD COLUMN node_count INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE subscriptions ADD COLUMN usable_node_count INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE subscriptions ADD COLUMN selected_node_key TEXT",
-            "ALTER TABLE node_test_results ADD COLUMN latency_failed INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE node_test_results ADD COLUMN packet_loss INTEGER",
-            "ALTER TABLE node_test_results ADD COLUMN human_ratio REAL",
-            "ALTER TABLE node_test_results ADD COLUMN bot_ratio REAL",
-            "ALTER TABLE node_test_results ADD COLUMN download_mbps REAL",
-            "ALTER TABLE node_test_results ADD COLUMN upload_mbps REAL",
-        ] {
-            if let Err(error) = connection.execute(migration, []) {
-                if !error.to_string().contains("duplicate column name") {
-                    return Err(error);
-                }
+        // Apply the additive schema changes as one transaction. Checking the
+        // column list instead of matching SQLite's English error text keeps a
+        // retry after a crash idempotent.
+        let migrations = [
+            ("subscriptions", "upload", "TEXT NOT NULL DEFAULT '0 B'"),
+            ("subscriptions", "download", "TEXT NOT NULL DEFAULT '0 B'"),
+            ("subscriptions", "total", "TEXT NOT NULL DEFAULT '0 B'"),
+            ("subscriptions", "expire_at", "INTEGER"),
+            ("subscriptions", "reset_at", "INTEGER"),
+            ("subscriptions", "last_updated", "TEXT"),
+            ("subscriptions", "node_count", "INTEGER NOT NULL DEFAULT 0"),
+            (
+                "subscriptions",
+                "usable_node_count",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
+            ("subscriptions", "selected_node_key", "TEXT"),
+            (
+                "node_test_results",
+                "latency_failed",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
+            ("node_test_results", "packet_loss", "INTEGER"),
+            ("node_test_results", "human_ratio", "REAL"),
+            ("node_test_results", "bot_ratio", "REAL"),
+            ("node_test_results", "download_mbps", "REAL"),
+            ("node_test_results", "upload_mbps", "REAL"),
+        ];
+        let transaction = connection.transaction()?;
+        for (table, column, definition) in migrations {
+            if !table_has_column(&transaction, table, column)? {
+                transaction.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                    [],
+                )?;
             }
         }
+        transaction.commit()?;
         // Results recorded by an older build predate the engine column and can
         // only have come from Xray, which was the only engine it could start.
         migrate_node_test_results_engine(&mut connection)?;
@@ -402,6 +417,10 @@ impl Database {
         // every per-engine selection meaningless.
         if previous_url.as_deref() != Some(url) {
             transaction.execute(
+                "DELETE FROM node_test_results WHERE subscription_id = ?1",
+                [id],
+            )?;
+            transaction.execute(
                 "DELETE FROM engine_node_selection WHERE subscription_id = ?1",
                 [id],
             )?;
@@ -422,34 +441,65 @@ impl Database {
         &self,
         id: i64,
         raw_config: &str,
-        upload: &str,
-        download: &str,
-        total: &str,
+        upload: Option<&str>,
+        download: Option<&str>,
+        total: Option<&str>,
         expire_at: Option<i64>,
         reset_at: Option<i64>,
         node_count: u32,
         usable_node_count: u32,
+        node_keys: &[String],
     ) -> rusqlite::Result<()> {
-        self.connection
-            .lock()
-            .expect("database mutex poisoned")
-            .execute(
-                "UPDATE subscriptions SET raw_config = ?1, upload = ?2, download = ?3,
-                 total = ?4, expire_at = ?5, reset_at = ?6, node_count = ?7,
-                 usable_node_count = ?8, last_updated = CURRENT_TIMESTAMP WHERE id = ?9",
-                params![
-                    raw_config,
-                    upload,
-                    download,
-                    total,
-                    expire_at,
-                    reset_at,
-                    node_count,
-                    usable_node_count,
-                    id
-                ],
+        let mut connection = self.connection.lock().expect("database mutex poisoned");
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            // A response without a `subscription-userinfo` header leaves
+            // the previously stored usage and expiry in place instead of
+            // replacing them with zeroes.
+            "UPDATE subscriptions SET raw_config = ?1,
+             upload = COALESCE(?2, upload),
+             download = COALESCE(?3, download),
+             total = COALESCE(?4, total),
+             expire_at = COALESCE(?5, expire_at),
+             reset_at = COALESCE(?6, reset_at),
+             node_count = ?7,
+             usable_node_count = ?8,
+             last_updated = CURRENT_TIMESTAMP WHERE id = ?9",
+            params![
+                raw_config,
+                upload,
+                download,
+                total,
+                expire_at,
+                reset_at,
+                node_count,
+                usable_node_count,
+                id
+            ],
+        )?;
+        // Results for nodes the provider removed would otherwise stay in the
+        // grid and in the sort order forever.
+        if node_keys.is_empty() {
+            transaction.execute(
+                "DELETE FROM node_test_results WHERE subscription_id = ?1",
+                [id],
             )?;
-        Ok(())
+        } else {
+            let placeholders = std::iter::repeat_n("?", node_keys.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "DELETE FROM node_test_results WHERE subscription_id = ?1 \
+                 AND node_key NOT IN ({placeholders})"
+            );
+            let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(node_keys.len() + 1);
+            values.push(&id);
+            for key in node_keys {
+                values.push(key);
+            }
+            transaction.execute(&sql, values.as_slice())?;
+        }
+        transaction.commit()
     }
 
     /// Removes a subscription and everything stored on its behalf: the fetched
@@ -765,6 +815,26 @@ impl Database {
         Ok(())
     }
 
+    /// Drops a node's persisted throughput after a failed speed test, so the
+    /// card cannot show the previous run's number next to "Failed".
+    pub fn clear_node_speed(
+        &self,
+        subscription_id: i64,
+        engine: &str,
+        node_key: &str,
+    ) -> rusqlite::Result<()> {
+        self.connection
+            .lock()
+            .expect("database mutex poisoned")
+            .execute(
+                "UPDATE node_test_results SET download_mbps = NULL, upload_mbps = NULL,
+                 updated_at = CURRENT_TIMESTAMP
+                 WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3",
+                params![subscription_id, engine, node_key],
+            )?;
+        Ok(())
+    }
+
     /// Replaces the stored speed for a node on one engine.
     ///
     /// The write is skipped when both values are already identical, so a
@@ -981,10 +1051,6 @@ impl Database {
             .find(|group| group.active))
     }
 
-    /// Creates a named group and returns its id.
-    ///
-    /// The first group of a subscription becomes the active one, so a newly
-    /// configured subscription always has a chain the monitor can use.
     /// Creates a named group and returns its id.
     ///
     /// A new group is never active on its own: the user enables it explicitly
@@ -1536,13 +1602,14 @@ mod tests {
             .update_subscription_refresh(
                 subscription.id,
                 "raw subscription response",
-                "1 GB",
-                "2 GB",
-                "10 GB",
+                Some("1 GB"),
+                Some("2 GB"),
+                Some("10 GB"),
                 Some(1_800_000_000),
                 Some(1_700_000_000),
                 7,
                 7,
+                &[],
             )
             .unwrap();
 

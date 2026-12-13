@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::i18n::I18n;
 use crate::services::{
@@ -102,22 +102,35 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
         );
         let database = Arc::clone(&persist_database);
         let proxy_core = Arc::clone(&persist_core);
-        spawn(async move {
-            match proxy_core.apply_settings(&database, &previous, &next) {
-                Ok(message) => {
+        let status_core = Arc::clone(&persist_core);
+        let blocking_previous = previous.clone();
+        let blocking_next = next.clone();
+        spawn_forever(async move {
+            // Saving a setting that requires a restart can wait for the core
+            // to bind its ports; keep that off the render thread.
+            let outcome = tokio::task::spawn_blocking(move || {
+                proxy_core.apply_settings(&database, &blocking_previous, &blocking_next)
+            })
+            .await;
+            match outcome {
+                Ok(Ok(message)) => {
                     settings.set(next);
                     status.set(message);
                 }
-                Err(message) => {
+                Ok(Err(message)) => {
                     // `apply_settings` already restored the previous values on
                     // disk when the restarted core refused the new config.
                     settings.set(previous);
                     status.set(message);
                 }
+                Err(error) => {
+                    settings.set(previous);
+                    status.set(error.to_string());
+                }
             }
             // A restart may have bound a new dynamic port; show it right away
             // instead of waiting for the next poll.
-            core_status.set(proxy_core.status());
+            core_status.set(status_core.status());
             busy.set(false);
         });
     });
@@ -455,7 +468,13 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 let mut next = settings();
                                 match event.value().parse() {
                                     Ok(port) if port != 0 => next.local_socks_port = port,
-                                    _ => return,
+                                    _ => {
+                                        status.set(
+                                            i18n.t("Enter a valid port between 1 and 65535.")
+                                                .to_string(),
+                                        );
+                                        return;
+                                    }
                                 }
                                 persist.call(next);
                             },
@@ -477,7 +496,13 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 let mut next = settings();
                                 match event.value().parse() {
                                     Ok(port) if port != 0 => next.local_http_port = port,
-                                    _ => return,
+                                    _ => {
+                                        status.set(
+                                            i18n.t("Enter a valid port between 1 and 65535.")
+                                                .to_string(),
+                                        );
+                                        return;
+                                    }
                                 }
                                 persist.call(next);
                             },

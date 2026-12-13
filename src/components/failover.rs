@@ -176,7 +176,9 @@ pub fn FailoverPage() -> Element {
                     let proxy_core = Arc::clone(&test_core);
                     // Run exactly what the Dashboard's Test All and the Network
                     // page's Test run, for every node of the group.
-                    spawn(async move {
+                    // Root-scoped so navigating away never drops the probes
+                    // mid-run and leaves their "testing" markers stuck.
+                    spawn_forever(async move {
                         run_group_tests(
                             database,
                             proxy_core,
@@ -1213,6 +1215,7 @@ async fn run_group_tests(
     let status = proxy_core.status();
     let running_here = status.running && status.subscription_id == Some(subscription.id);
     let provider = (network_ui.provider)();
+    let ip_provider = (network_ui.ip_provider)();
     let services = (network_ui.services)();
     for key in &group.nodes {
         if !nodes.iter().any(|node| &subscription_node_key(node) == key) {
@@ -1255,6 +1258,7 @@ async fn run_group_tests(
                 target.clone(),
                 shared,
                 key.clone(),
+                ip_provider,
                 logs,
                 Some(result_persist.clone()),
             ),

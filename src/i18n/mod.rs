@@ -154,6 +154,7 @@ mod tests {
     fn no_catalog_entry_is_empty() {
         for catalog in [
             dashboard::MESSAGES,
+            failover::MESSAGES,
             layout::MESSAGES,
             logs::MESSAGES,
             network::MESSAGES,

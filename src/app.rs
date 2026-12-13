@@ -20,7 +20,7 @@ use crate::{
         app_log::{AppLog, AppLogEntry},
         database::Database,
         failover::run_failover_probes,
-        network_test::DnsLeakProvider,
+        network_test::{self, DnsLeakProvider},
         proxy_core::ProxyCoreService,
         proxy_test::GoogleExitResult,
         service_access::ServiceId,
@@ -101,6 +101,9 @@ pub fn App() -> Element {
     let network_running = use_root_signal(HashMap::<String, HashSet<NetworkCheck>>::new);
     let network_generation = use_root_signal(|| 0_u64);
     let network_provider = use_root_signal(DnsLeakProvider::default);
+    // The exit-IP check site used by the Network page. Persisted like the
+    // speed-test site so the card opens with the last choice.
+    let ip_check_provider = use_root_signal(|| network_test::ip_check_provider(&database));
     // Service Access is shared by the Network card (where the services are
     // picked in a modal) and the dashboard rows, so both views test the same
     // list.
@@ -191,6 +194,7 @@ pub fn App() -> Element {
     });
     use_context_provider(|| NetworkTestUi {
         provider: network_provider,
+        ip_provider: ip_check_provider,
         services,
     });
 
@@ -224,6 +228,7 @@ pub fn App() -> Element {
             },
             data_revision,
             shared_results,
+            network_provider,
         ));
     });
 
@@ -269,6 +274,13 @@ pub fn App() -> Element {
     use_effect(move || {
         let selection = services();
         let _ = settings_database.set_setting("service_access", &ServiceId::serialize(&selection));
+    });
+
+    // Persist the selected exit-IP check site for the next session.
+    let ip_provider_database = Arc::clone(&database);
+    use_effect(move || {
+        let selected = ip_check_provider();
+        let _ = network_test::set_ip_check_provider(&ip_provider_database, selected);
     });
 
     // Persist appearance changes immediately; the picker writes to the same

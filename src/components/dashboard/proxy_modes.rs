@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
     i18n::I18n,
@@ -78,19 +78,31 @@ pub(super) fn ProxyModes() -> Element {
                 busy.set(true);
                 let database = Arc::clone(&database);
                 let proxy_core = Arc::clone(&proxy_core);
-                spawn(async move {
-                    match sing_box_settings::apply_settings(
-                        &proxy_core,
-                        &database,
-                        &previous,
-                        &next,
-                    ) {
-                        Ok(_) => sing_box.set(next),
-                        Err(message) => {
+                spawn_forever(async move {
+                    // Restarting a core can wait seconds; keep it off the UI
+                    // thread.
+                    let blocking_previous = previous.clone();
+                    let blocking_next = next.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        sing_box_settings::apply_settings(
+                            &proxy_core,
+                            &database,
+                            &blocking_previous,
+                            &blocking_next,
+                        )
+                    })
+                    .await;
+                    match outcome {
+                        Ok(Ok(_)) => sing_box.set(next),
+                        Ok(Err(message)) => {
                             // The previous values were written back when the
                             // restart failed, so the switch follows the disk.
                             sing_box.set(previous);
                             settings_error.set(message);
+                        }
+                        Err(error) => {
+                            sing_box.set(previous);
+                            settings_error.set(error.to_string());
                         }
                     }
                     busy.set(false);
@@ -108,12 +120,22 @@ pub(super) fn ProxyModes() -> Element {
                 busy.set(true);
                 let database = Arc::clone(&database);
                 let proxy_core = Arc::clone(&proxy_core);
-                spawn(async move {
-                    match proxy_core.apply_settings(&database, &previous, &next) {
-                        Ok(_) => xray.set(next),
-                        Err(message) => {
+                spawn_forever(async move {
+                    let blocking_previous = previous.clone();
+                    let blocking_next = next.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        proxy_core.apply_settings(&database, &blocking_previous, &blocking_next)
+                    })
+                    .await;
+                    match outcome {
+                        Ok(Ok(_)) => xray.set(next),
+                        Ok(Err(message)) => {
                             xray.set(previous);
                             settings_error.set(message);
+                        }
+                        Err(error) => {
+                            xray.set(previous);
+                            settings_error.set(error.to_string());
                         }
                     }
                     busy.set(false);
@@ -197,13 +219,29 @@ pub(super) fn ProxyModes() -> Element {
                             onchange: move |event| {
                                 let enabled = event.checked();
                                 system_proxy_error.set(String::new());
-                                match toggle_core.set_system_proxy_enabled(enabled) {
-                                    Ok(()) => system_proxy.set(enabled),
-                                    Err(message) => {
-                                        system_proxy.set(toggle_core.system_proxy_enabled());
-                                        system_proxy_error.set(message);
+                                let core = Arc::clone(&toggle_core);
+                                let status_core = Arc::clone(&toggle_core);
+                                // `gsettings` shells out; keep it off the UI
+                                // thread and report the result asynchronously.
+                                spawn_forever(async move {
+                                    let outcome = tokio::task::spawn_blocking(move || {
+                                        core.set_system_proxy_enabled(enabled)
+                                    })
+                                    .await;
+                                    match outcome {
+                                        Ok(Ok(())) => system_proxy.set(enabled),
+                                        Ok(Err(message)) => {
+                                            system_proxy
+                                                .set(status_core.system_proxy_enabled());
+                                            system_proxy_error.set(message);
+                                        }
+                                        Err(error) => {
+                                            system_proxy
+                                                .set(status_core.system_proxy_enabled());
+                                            system_proxy_error.set(error.to_string());
+                                        }
                                     }
-                                }
+                                });
                             },
                         }
                         span { class: "slider" }

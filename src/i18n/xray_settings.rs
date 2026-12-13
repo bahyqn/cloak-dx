@@ -67,6 +67,10 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ),
     ("HTTP port", "HTTP 端口"),
     ("Must differ from the SOCKS port", "必须与 SOCKS 端口不同"),
+    (
+        "Enter a valid port between 1 and 65535.",
+        "请输入 1 到 65535 之间的有效端口。",
+    ),
     // General · Local Network Access
     ("Local Network Access", "局域网访问"),
     ("Allow LAN connections", "允许局域网连接"),

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
     i18n::I18n,
@@ -567,11 +567,22 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                         }
                         delete_busy.set(true);
                         delete_error.set(String::new());
-                        match remove_install(&database_for_delete, &install_for_delete) {
-                            Ok(()) => data_revision.with_mut(|revision| *revision += 1),
-                            Err(error) => delete_error.set(error),
-                        }
-                        delete_busy.set(false);
+                        let database = Arc::clone(&database_for_delete);
+                        let install = install_for_delete.clone();
+                        // Deleting removes the install directory recursively;
+                        // keep that off the UI thread.
+                        spawn_forever(async move {
+                            let outcome = tokio::task::spawn_blocking(move || {
+                                remove_install(&database, &install)
+                            })
+                            .await;
+                            match outcome {
+                                Ok(Ok(())) => data_revision.with_mut(|revision| *revision += 1),
+                                Ok(Err(error)) => delete_error.set(error),
+                                Err(error) => delete_error.set(error.to_string()),
+                            }
+                            delete_busy.set(false);
+                        });
                     },
                     if delete_busy() {
                         i { class: "fa-solid fa-spinner fa-spin" }

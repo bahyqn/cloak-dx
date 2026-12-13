@@ -14,7 +14,7 @@ use crate::{
         test_results::SharedTestResults,
     },
 };
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 #[component]
 pub(super) fn ConnectionCard(
@@ -57,54 +57,78 @@ pub(super) fn ConnectionCard(
         core_busy.set(true);
         core_error.set(String::new());
         let current = core_status();
-        if current.running {
-            proxy_core_for_toggle.stop();
-            app_log.record(
-                LogLevel::Info,
-                "Proxy core",
-                format!(
-                    "{}: {}",
-                    current.engine_name(),
-                    i18n.t("Proxy core stopped.")
-                ),
-            );
-            core_status.set(proxy_core_for_toggle.status());
-        } else {
-            match proxy_core_for_toggle.start_selected_subscription(&database_for_toggle) {
-                Ok(status) => {
-                    if let Some(warning) = status.warning.clone() {
+        let proxy_core = Arc::clone(&proxy_core_for_toggle);
+        let database = Arc::clone(&database_for_toggle);
+        let selected_engine = selected_engine.clone();
+        // Starting or stopping a core waits for a process (up to the port
+        // timeout) and must not block the UI thread or the click that started
+        // it. The busy flag stays set until the blocking work finishes.
+        spawn_forever(async move {
+            if current.running {
+                let core = Arc::clone(&proxy_core);
+                let _ = tokio::task::spawn_blocking(move || core.stop()).await;
+                app_log.record(
+                    LogLevel::Info,
+                    "Proxy core",
+                    format!(
+                        "{}: {}",
+                        current.engine_name(),
+                        i18n.t("Proxy core stopped.")
+                    ),
+                );
+                core_status.set(proxy_core.status());
+            } else {
+                let core = Arc::clone(&proxy_core);
+                let database = Arc::clone(&database);
+                let outcome = tokio::task::spawn_blocking(move || {
+                    core.start_selected_subscription(&database)
+                })
+                .await;
+                match outcome {
+                    Ok(Ok(status)) => {
+                        if let Some(warning) = status.warning.clone() {
+                            app_log.record(
+                                LogLevel::Error,
+                                "Proxy core",
+                                format!("{}: {warning}", status.engine_name()),
+                            );
+                            core_error.set(warning);
+                        } else {
+                            app_log.record(
+                                LogLevel::Success,
+                                "Proxy core",
+                                format!(
+                                    "{}: {}",
+                                    status.engine_name(),
+                                    i18n.t("Proxy core started.")
+                                ),
+                            );
+                        }
+                        core_status.set(status);
+                    }
+                    Ok(Err(error)) => {
+                        let core_name = selected_engine.as_deref().unwrap_or("core");
                         app_log.record(
                             LogLevel::Error,
                             "Proxy core",
-                            format!("{}: {warning}", status.engine_name()),
+                            format!("{core_name}: {error}"),
                         );
-                        core_error.set(warning);
-                    } else {
-                        app_log.record(
-                            LogLevel::Success,
-                            "Proxy core",
-                            format!(
-                                "{}: {}",
-                                status.engine_name(),
-                                i18n.t("Proxy core started.")
-                            ),
-                        );
+                        core_status.set(proxy_core.status());
+                        core_error.set(error);
                     }
-                    core_status.set(status);
-                }
-                Err(error) => {
-                    let core_name = selected_engine.as_deref().unwrap_or("core");
-                    app_log.record(
-                        LogLevel::Error,
-                        "Proxy core",
-                        format!("{core_name}: {error}"),
-                    );
-                    core_status.set(proxy_core_for_toggle.status());
-                    core_error.set(error);
+                    Err(error) => {
+                        app_log.record(
+                            LogLevel::Error,
+                            "Proxy core",
+                            format!("Proxy core task failed: {error}"),
+                        );
+                        core_status.set(proxy_core.status());
+                        core_error.set(error.to_string());
+                    }
                 }
             }
-        }
-        core_busy.set(false);
+            core_busy.set(false);
+        });
     };
     let running = core_status().running;
     let uptime = format_uptime(core_status().uptime_seconds);

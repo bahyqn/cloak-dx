@@ -6,7 +6,7 @@ use crate::{
     components::{
         network::{
             google_ping_outcome, run_dns_test, run_google_test, run_ippure_test, run_service_tests,
-            service_outcome, NetworkTestUi, NodeResultPersistence, ProbeTarget,
+            service_outcome, NetworkTestUi, NodeProbe, NodeResultPersistence, ProbeTarget,
         },
         proxies::{start_test_run, ProxyTestUi, TestKind},
     },
@@ -32,7 +32,11 @@ pub(super) fn ConnectivityTests(
     let app_log = use_context::<AppLog>();
     let test_ui = use_context::<ProxyTestUi>();
     let shared = use_context::<SharedTestResults>();
-    let NetworkTestUi { provider, services } = use_context::<NetworkTestUi>();
+    let NetworkTestUi {
+        provider,
+        ip_provider,
+        services,
+    } = use_context::<NetworkTestUi>();
     let node_key = selected_node.as_ref().map(subscription_node_key);
     // The Dashboard reads the same per-node results the Network page and the
     // failover probes publish, so a test started anywhere fills this card.
@@ -52,10 +56,34 @@ pub(super) fn ConnectivityTests(
         checks.contains(&NetworkCheck::Services) || checks.contains(&NetworkCheck::GooglePing)
     });
     let status = use_core_status(Arc::clone(&proxy_core));
-    let socks_port = if status.running {
-        status.socks_port
-    } else {
-        None
+    let running_here = status.running
+        && subscription
+            .as_ref()
+            .is_some_and(|subscription| status.subscription_id == Some(subscription.id));
+    let running_key = running_here
+        .then(|| {
+            subscription
+                .as_ref()
+                .and_then(|subscription| subscription.selected_node_key.clone())
+        })
+        .flatten();
+    let running_port = running_here.then_some(status.socks_port).flatten();
+    // Never probe through a core that serves another subscription or node:
+    // that would attribute one connection's results to the selected node. The
+    // Network page falls back to a temporary core for the same reason.
+    let probe_target = match (node_key.as_deref(), subscription.as_ref()) {
+        (Some(key), Some(_subscription))
+            if running_port.is_some() && running_key.as_deref() == Some(key) =>
+        {
+            running_port.map(ProbeTarget::Running)
+        }
+        (Some(key), Some(subscription)) => Some(ProbeTarget::Node(Box::new(NodeProbe::new(
+            Arc::clone(&proxy_core),
+            Arc::clone(&database),
+            subscription.clone(),
+            key.to_string(),
+        )))),
+        _ => None,
     };
     let node_name = selected_node
         .as_ref()
@@ -69,11 +97,12 @@ pub(super) fn ConnectivityTests(
     let leak_text = i18n.t(leak_summary);
     let pollution_text = i18n.t(pollution_summary);
     let dns_key = node_key.clone();
+    let dns_target = probe_target.clone();
     let run_dns = move |_| {
-        let (Some(port), Some(key)) = (socks_port, dns_key.clone()) else {
+        let (Some(target), Some(key)) = (dns_target.clone(), dns_key.clone()) else {
             return;
         };
-        run_dns_test(ProbeTarget::Running(port), shared, key, provider(), app_log);
+        run_dns_test(target, shared, key, provider(), app_log);
     };
 
     // Latency and packet loss are measured by the Proxies page; this card
@@ -107,8 +136,7 @@ pub(super) fn ConnectivityTests(
     let live_latency = node_key
         .as_deref()
         .and_then(|node_key| latency_snapshot.get(node_key).cloned());
-    let persisted_failed =
-        persisted_result.is_some_and(|result| result.latency_failed || result.latency_ms.is_none());
+    let persisted_failed = persisted_result.is_some_and(|result| result.latency_failed);
     let latency_failed =
         live_latency.as_deref() == Some("Failed") || (live_latency.is_none() && persisted_failed);
     let latency_text = if latency_running {
@@ -151,13 +179,14 @@ pub(super) fn ConnectivityTests(
         google_ping_outcome(google_ping_result.as_ref(), services_running);
     let selected_services = services();
     let service_snapshot = node_results.services.clone().unwrap_or_default();
-    let can_run_services = socks_port.is_some() && !services_running;
+    let can_run_services = probe_target.is_some() && !services_running;
     let services_key = node_key.clone();
+    let services_target = probe_target.clone();
     let run_services = move |_| {
-        let (Some(port), Some(key)) = (socks_port, services_key.clone()) else {
+        let (Some(target), Some(key)) = (services_target.clone(), services_key.clone()) else {
             return;
         };
-        run_service_tests(ProbeTarget::Running(port), shared, key, services, app_log);
+        run_service_tests(target, shared, key, services, app_log);
     };
 
     let can_test_latency = node_key.is_some() && subscription.is_some() && !latency_running;
@@ -180,9 +209,11 @@ pub(super) fn ConnectivityTests(
         );
     };
 
-    // "Test All" adds the Network probes on top of the latency run. Those need
-    // the running core's SOCKS inbound, so without it only latency is started.
+    // "Test All" adds the Network probes on top of the latency run. They use
+    // the same target the Network page would pick for this node: the running
+    // core when it serves the node, otherwise a temporary core.
     let all_key = node_key.clone();
+    let all_target = probe_target.clone();
     let all_name = selected_node.as_ref().map(|node| node.name.clone());
     let all_subscription = subscription.clone();
     let all_core = Arc::clone(&proxy_core);
@@ -204,31 +235,26 @@ pub(super) fn ConnectivityTests(
             test_ui,
             app_log,
         );
-        let (Some(port), Some(key)) = (socks_port, all_key.clone()) else {
+        let (Some(target), Some(key)) = (all_target.clone(), all_key.clone()) else {
             return;
         };
         run_google_test(
-            ProbeTarget::Running(port),
+            target.clone(),
             shared,
             key.clone(),
             app_log,
             all_result_persist.clone(),
         );
         run_ippure_test(
-            ProbeTarget::Running(port),
+            target.clone(),
             shared,
             key.clone(),
+            ip_provider(),
             app_log,
             all_result_persist.clone(),
         );
-        run_dns_test(
-            ProbeTarget::Running(port),
-            shared,
-            key.clone(),
-            provider(),
-            app_log,
-        );
-        run_service_tests(ProbeTarget::Running(port), shared, key, services, app_log);
+        run_dns_test(target.clone(), shared, key.clone(), provider(), app_log);
+        run_service_tests(target, shared, key, services, app_log);
     };
 
     rsx! {
@@ -276,7 +302,7 @@ pub(super) fn ConnectivityTests(
                 button {
                     id: "dash-test-dns-btn",
                     class: "btn-secondary small",
-                    disabled: socks_port.is_none() || running,
+                    disabled: probe_target.is_none() || running,
                     onclick: run_dns,
                     if running {
                         i { class: "fa-solid fa-rotate fa-spin" }
