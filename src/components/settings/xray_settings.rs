@@ -302,6 +302,29 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                         }
                     }
 
+                    div { class: "setting-divider", "{i18n.t(\"Session\")}" }
+                    div { class: "setting-item",
+                        div { class: "setting-info",
+                            label { "{i18n.t(\"Restart Xray after screen unlock\")}" }
+                            span {
+                                "{i18n.t(\"Restart the running Xray core when the desktop session is unlocked. Enable this if the connection stops working after the Debian/GNOME screen locks.\")}"
+                            }
+                        }
+                        label { class: "toggle-switch small",
+                            input {
+                                r#type: "checkbox",
+                                checked: current.restart_on_unlock,
+                                disabled: busy(),
+                                onchange: move |event| {
+                                    let mut next = settings();
+                                    next.restart_on_unlock = event.checked();
+                                    persist.call(next);
+                                },
+                            }
+                            span { class: "slider" }
+                        }
+                    }
+
                     div { class: "setting-divider", "{i18n.t(\"Logging\")}" }
                     div { class: "setting-item",
                         div { class: "setting-info",

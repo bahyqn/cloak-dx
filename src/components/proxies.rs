@@ -16,9 +16,11 @@ use crate::{
     services::{
         app_log::{AppLog, LogLevel},
         country::country_flag,
-        database::{Database, NodeTestResult, Subscription},
+        database::{Database, NodeTestResult, SpeedQualityRecord, Subscription},
         proxy_core::ProxyCoreService,
-        proxy_test::{self, GoogleExitResult, SpeedTestResult},
+        proxy_test::{
+            self, GoogleExitResult, SpeedTestProvider, SpeedTestQuality, SpeedTestResult,
+        },
         subscription_manager::{
             engine_understands, filter_nodes_for_engine, parse_subscription_nodes,
             refresh_subscription, subscription_node_country_code, subscription_node_key,
@@ -68,6 +70,7 @@ pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi, shared: SharedTestResult
     let mut uploads = ui.uploads;
     let mut human_ratios = ui.human_ratios;
     let mut bot_ratios = ui.bot_ratios;
+    let mut quality_scores = ui.quality_scores;
     let mut exits = ui.exits;
     let mut testing = ui.testing;
     let mut batch_running = ui.batch_running;
@@ -77,6 +80,7 @@ pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi, shared: SharedTestResult
     uploads.set(HashMap::new());
     human_ratios.set(HashMap::new());
     bot_ratios.set(HashMap::new());
+    quality_scores.set(HashMap::new());
     exits.set(HashMap::new());
     testing.set(HashMap::new());
     batch_running.set(None);
@@ -154,6 +158,8 @@ pub struct ProxyTestUi {
     /// IPPure human/bot share, formatted for the card.
     pub human_ratios: Signal<HashMap<String, String>>,
     pub bot_ratios: Signal<HashMap<String, String>>,
+    /// Quality grades from the last speed test, keyed by node.
+    pub quality_scores: Signal<HashMap<String, SpeedTestQuality>>,
     pub exits: Signal<HashMap<String, GoogleExitResult>>,
     pub testing: Signal<HashMap<String, TestKind>>,
     pub batch_running: Signal<Option<TestKind>>,
@@ -311,16 +317,26 @@ pub fn ProxiesPage() -> Element {
                 .map(|ratio| (result.node_key.clone(), format!("{ratio:.1}%")))
         })
         .collect::<HashMap<_, _>>();
-    let persisted_downloads = persisted_results
+    let speed_provider = proxy_test::speed_test_provider(&database);
+    let persisted_speeds = subscription_id
+        .and_then(|subscription_id| {
+            database
+                .node_speed_results(subscription_id, &active_engine)
+                .ok()
+        })
+        .unwrap_or_default();
+    let persisted_downloads = persisted_speeds
         .iter()
+        .filter(|result| result.provider == speed_provider.value())
         .filter_map(|result| {
             result
                 .download_mbps
                 .map(|speed| (result.node_key.clone(), format!("{speed:.2} MB/s")))
         })
         .collect::<HashMap<_, _>>();
-    let persisted_uploads = persisted_results
+    let persisted_uploads = persisted_speeds
         .iter()
+        .filter(|result| result.provider == speed_provider.value())
         .filter_map(|result| {
             result
                 .upload_mbps
@@ -981,10 +997,14 @@ fn clear_previous_results(
         TestKind::Speed => {
             let mut downloads = ui.downloads;
             let mut uploads = ui.uploads;
+            let mut quality_scores = ui.quality_scores;
             downloads
                 .write()
                 .retain(|key, _| !keys.contains(key.as_str()));
             uploads
+                .write()
+                .retain(|key, _| !keys.contains(key.as_str()));
+            quality_scores
                 .write()
                 .retain(|key, _| !keys.contains(key.as_str()));
         }
@@ -1002,16 +1022,26 @@ pub(crate) fn apply_speed_result(
     subscription_id: i64,
     engine: &str,
     key: &str,
+    provider: SpeedTestProvider,
     result: &SpeedTestResult,
 ) {
     let mut downloads = ui.downloads;
     let mut uploads = ui.uploads;
     let mut human_ratios = ui.human_ratios;
     let mut bot_ratios = ui.bot_ratios;
+    let mut quality_scores = ui.quality_scores;
 
     downloads
         .write()
         .insert(key.to_string(), format!("{:.2} MB/s", result.download_mbps));
+    match result.quality {
+        Some(scores) => {
+            quality_scores.write().insert(key.to_string(), scores);
+        }
+        None => {
+            quality_scores.write().remove(key);
+        }
+    }
     if let Some(upload_mbps) = result.upload_mbps {
         uploads
             .write()
@@ -1023,12 +1053,26 @@ pub(crate) fn apply_speed_result(
     // The speed probe also classifies the exit with IPPure; keep both the live
     // card value and the persisted row in sync, including clearing the ratios
     // when the classification did not run.
-    let _ = database.record_node_speed(
+    let _ = database.record_node_speed_result(
         subscription_id,
         engine,
         key,
+        provider.value(),
         Some(result.download_mbps),
         result.upload_mbps,
+        result.quality.map(|quality| match quality {
+            SpeedTestQuality::Cloudflare(quality) => SpeedQualityRecord::Cloudflare {
+                streaming: quality.streaming.index(),
+                gaming: quality.gaming.index(),
+                rtc: quality.rtc.index(),
+            },
+            SpeedTestQuality::Speedtest(quality) => SpeedQualityRecord::Speedtest {
+                browsing: quality.browsing.index(),
+                gaming: quality.gaming.index(),
+                streaming: quality.streaming.index(),
+                video_call: quality.video_call.index(),
+            },
+        }),
     );
     let _ = database.record_node_ippure(
         subscription_id,
@@ -1104,6 +1148,7 @@ fn start_test_run_inner(
     // Tag every result with the engine the tests belong to. Switching cores
     // later then reads only the matching rows instead of mixing measurements.
     let result_engine = service.active_engine(&database);
+    let speed_provider = proxy_test::speed_test_provider(&database);
     // The cards have to go blank before the queue starts handing out nodes,
     // otherwise the grid keeps showing and sorting the previous run's answers
     // next to the new ones.
@@ -1207,6 +1252,7 @@ fn start_test_run_inner(
     let mut packet_losses = ui.packet_losses;
     let mut downloads = ui.downloads;
     let mut uploads = ui.uploads;
+    let mut quality_scores = ui.quality_scores;
     let mut exits = ui.exits;
     let mut testing = ui.testing;
     let mut batch_running = ui.batch_running;
@@ -1306,6 +1352,7 @@ fn start_test_run_inner(
                                     subscription_id,
                                     &result_engine,
                                     &key,
+                                    speed_provider,
                                     &result,
                                 );
                                 if !is_batch {
@@ -1335,12 +1382,14 @@ fn start_test_run_inner(
                                     .write()
                                     .insert(key.clone(), SPEED_FAILED.to_string());
                                 uploads.write().remove(&key);
+                                quality_scores.write().remove(&key);
                                 // The previous persisted numbers would otherwise
                                 // reappear next to the failed live value.
-                                let _ = result_database.clear_node_speed(
+                                let _ = result_database.clear_node_speed_result(
                                     subscription_id,
                                     &result_engine,
                                     &key,
+                                    speed_provider.value(),
                                 );
                                 if !is_batch {
                                     let name = log_node_name(&node_names, &key);

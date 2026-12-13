@@ -1026,6 +1026,8 @@
     /* Each card keeps its own reserved height; only cards that opt into the
        same size line up with each other. */
     align-items: start;
+    /* The DNS card's placement depends on how many columns fit in the grid. */
+    container-type: inline-size;
 }
 
 .network-grid .settings-card {
@@ -1270,8 +1272,90 @@
     color: inherit;
 }
 
+/* DNS Leak placement. The card follows Speed Test in the source order.
+   - 1 column: it occupies the single column.
+   - 2 columns: spanning 2 cells keeps it on its own full row.
+   - 3 columns: spanning 2 cells puts it in columns 2-3, immediately to the
+     right of Speed Test.
+   - 4+ columns: it keeps a full-width row, as before.
+   The thresholds are the card minimum (380px) times the column count plus
+   the 1.5rem (24px) gaps: 2 columns = 784px, 4 columns = 1592px.
+   The base rule is also the fallback for webviews without container queries. */
 .dns-card {
     grid-column: 1 / -1;
+}
+
+@container (min-width: 784px) {
+    .dns-card {
+        grid-column: span 2;
+    }
+}
+
+@container (min-width: 1592px) {
+    .dns-card {
+        grid-column: 1 / -1;
+    }
+}
+
+/* Five or more columns can hold every card in one row. */
+@container (min-width: 1996px) {
+    .dns-card {
+        grid-column: auto;
+    }
+}
+
+/* Cloudflare AIM quality grades under the speed rows. */
+.network-quality {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--glass-border);
+}
+
+.network-quality-title {
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.network-quality-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.network-quality-name {
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+}
+
+.network-quality-rating {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.network-quality-stars {
+    display: inline-flex;
+    gap: 3px;
+    color: var(--warning-color);
+    font-size: 0.8rem;
+}
+
+.network-quality-stars .fa-regular {
+    color: var(--text-secondary);
+    opacity: 0.35;
+}
+
+.network-quality-grade {
+    min-width: 3.4rem;
+    text-align: right;
+    color: var(--text-secondary);
+    font-size: 0.78rem;
 }
 
 .network-hero {

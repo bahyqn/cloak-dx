@@ -8,6 +8,7 @@ pub mod network_test;
 pub mod proxy_core;
 pub mod proxy_test;
 pub mod service_access;
+pub mod session_lock;
 mod sing_box_config;
 pub mod sing_box_settings;
 pub mod subscription_manager;

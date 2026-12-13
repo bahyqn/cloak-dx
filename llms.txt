@@ -5,6 +5,13 @@
 
 ---
 
+## 0. Documentation Language Policy
+
+1. **Default to English**: All documentation must be written in English unless a specific language is explicitly requested.
+2. **Preserve the original language of existing documents**: If a document is not written in English (e.g., `llms-zh-cn.txt`), update it in that document's original language instead of translating it to English.
+
+---
+
 ## 1. UI Transformation & Architecture Rules
 
 1. **Pure Rust DOM Mapping**:

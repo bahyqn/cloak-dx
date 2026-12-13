@@ -19,7 +19,10 @@ use crate::services::{
         IppureResult,
     },
     proxy_core::{ProxyCoreService, TemporaryCore},
-    proxy_test::{self, GoogleExitResult, SpeedTestProvider},
+    proxy_test::{
+        self, CloudflareQualityScores, GoogleExitResult, NetworkQualityGrade, SpeedTestProvider,
+        SpeedTestQuality, SpeedtestQualityScores,
+    },
     service_access::{self, ServiceCheck, ServiceId},
     subscription_manager::{
         filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
@@ -213,15 +216,47 @@ pub fn NetworkPage() -> Element {
         .map(|(_, message)| message)
         .unwrap_or_default();
     let persisted_speed = subscription.as_ref().and_then(|subscription| {
+        let provider = speed_provider().value();
         database
-            .node_test_results(subscription.id, &engine)
+            .node_speed_results(subscription.id, &engine)
             .ok()
-            .and_then(|rows| rows.into_iter().find(|row| row.node_key == selected_key))
+            .and_then(|rows| {
+                rows.into_iter()
+                    .find(|row| row.node_key == selected_key && row.provider == provider)
+            })
     });
     let persisted_download = persisted_speed.as_ref().and_then(|row| row.download_mbps);
     let persisted_upload = persisted_speed.as_ref().and_then(|row| row.upload_mbps);
+    let persisted_cloudflare = persisted_speed
+        .as_ref()
+        .and_then(|row| row.cloudflare_quality())
+        .map(|(streaming, gaming, rtc)| CloudflareQualityScores {
+            streaming: NetworkQualityGrade::from_index(streaming),
+            gaming: NetworkQualityGrade::from_index(gaming),
+            rtc: NetworkQualityGrade::from_index(rtc),
+        });
+    let persisted_speedtest = persisted_speed
+        .as_ref()
+        .and_then(|row| row.speedtest_quality())
+        .map(
+            |(browsing, gaming, streaming, video_call)| SpeedtestQualityScores {
+                browsing: NetworkQualityGrade::from_index(browsing),
+                gaming: NetworkQualityGrade::from_index(gaming),
+                streaming: NetworkQualityGrade::from_index(streaming),
+                video_call: NetworkQualityGrade::from_index(video_call),
+            },
+        );
     let live_download = (test_ui.downloads)().get(&selected_key).cloned();
     let live_upload = (test_ui.uploads)().get(&selected_key).cloned();
+    let live_quality = (test_ui.quality_scores)().get(&selected_key).copied();
+    let cloudflare_quality = match live_quality {
+        Some(SpeedTestQuality::Cloudflare(quality)) => Some(quality),
+        _ => persisted_cloudflare,
+    };
+    let speedtest_quality = match live_quality {
+        Some(SpeedTestQuality::Speedtest(quality)) => Some(quality),
+        _ => persisted_speedtest,
+    };
     let speed_has_live_result = live_download
         .as_deref()
         .is_some_and(|value| value != "Failed");
@@ -332,6 +367,7 @@ pub fn NetworkPage() -> Element {
         let key = speed_start_key.clone();
         let name = speed_start_name.clone();
         let engine = speed_start_engine.clone();
+        let provider = speed_provider();
         let task_cancel = Arc::clone(&cancel);
         let cleanup_key = key.clone();
         spawn_forever(async move {
@@ -366,6 +402,7 @@ pub fn NetworkPage() -> Element {
                         subscription_id,
                         &engine,
                         &cleanup_key,
+                        provider,
                         &result,
                     );
                     let upload = result
@@ -389,7 +426,13 @@ pub fn NetworkPage() -> Element {
                 .write()
                 .insert(cleanup_key.clone(), "Failed".to_string());
             test_ui.uploads.write().remove(&cleanup_key);
-            let _ = result_database.clear_node_speed(subscription_id, &engine, &cleanup_key);
+            test_ui.quality_scores.write().remove(&cleanup_key);
+            let _ = result_database.clear_node_speed_result(
+                subscription_id,
+                &engine,
+                &cleanup_key,
+                provider.value(),
+            );
             app_log.record(LogLevel::Error, "Speed", format!("{name}: {error}"));
         });
     };
@@ -818,6 +861,26 @@ pub fn NetworkPage() -> Element {
                                     "{upload_text}"
                                 }
                             }
+                        }
+                    }
+                    if speed_provider() == SpeedTestProvider::Cloudflare {
+                        div { class: "network-quality",
+                            span { class: "network-quality-title",
+                                "{i18n.t(\"Network quality\")}"
+                            }
+                            {quality_row(i18n, "Streaming", cloudflare_quality.map(|quality| quality.streaming))}
+                            {quality_row(i18n, "Gaming", cloudflare_quality.map(|quality| quality.gaming))}
+                            {quality_row(i18n, "RTC", cloudflare_quality.map(|quality| quality.rtc))}
+                        }
+                    } else if speed_provider() == SpeedTestProvider::Speedtest {
+                        div { class: "network-quality",
+                            span { class: "network-quality-title",
+                                "{i18n.t(\"Network quality\")}"
+                            }
+                            {quality_row(i18n, "Browsing", speedtest_quality.map(|quality| quality.browsing))}
+                            {quality_row(i18n, "Gaming", speedtest_quality.map(|quality| quality.gaming))}
+                            {quality_row(i18n, "Streaming", speedtest_quality.map(|quality| quality.streaming))}
+                            {quality_row(i18n, "Video call", speedtest_quality.map(|quality| quality.video_call))}
                         }
                     }
                 }
@@ -1382,6 +1445,39 @@ fn service_row(
                 title: "{title}",
                 style: "color: {color}",
                 "{status}"
+            }
+        }
+    }
+}
+
+/// One Cloudflare AIM score row: name, five stars and the grade label.
+///
+/// `None` keeps the row visible in its default state (five empty stars and an
+/// em dash) while the node has no stored result for the selected site.
+fn quality_row(i18n: I18n, label: &'static str, grade: Option<NetworkQualityGrade>) -> Element {
+    let stars = grade.map_or(0, NetworkQualityGrade::stars);
+    let color = grade.map_or("var(--text-secondary)", NetworkQualityGrade::color);
+    let grade_label = grade
+        .map(|grade| i18n.t(grade.label()).to_string())
+        .unwrap_or_else(|| "—".to_string());
+    rsx! {
+        div { class: "network-quality-row",
+            span { class: "network-quality-name", "{i18n.t(label)}" }
+            span { class: "network-quality-rating",
+                span {
+                    class: "network-quality-stars",
+                    style: "color: {color}",
+                    for index in 0..5u8 {
+                        i {
+                            class: if index < stars { "fa-solid fa-star" } else { "fa-regular fa-star" },
+                        }
+                    }
+                }
+                span {
+                    class: "network-quality-grade",
+                    style: "color: {color}",
+                    "{grade_label}"
+                }
             }
         }
     }

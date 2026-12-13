@@ -23,6 +23,63 @@ pub struct Subscription {
     pub selected_node_key: Option<String>,
 }
 
+/// One stored speed-test result for a node and a specific test site.
+///
+/// Cloudflare and Speedtest.net results are kept apart, so switching the site
+/// select shows that site's last measurement instead of mixing the two.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeSpeedResult {
+    pub node_key: String,
+    pub provider: String,
+    pub download_mbps: Option<f64>,
+    pub upload_mbps: Option<f64>,
+    /// Cloudflare AIM grades (0 = Bad … 4 = Great).
+    pub quality_streaming: Option<u8>,
+    pub quality_gaming: Option<u8>,
+    pub quality_rtc: Option<u8>,
+    /// Speedtest.net quality grades (0 = Bad … 4 = Great).
+    pub quality_browsing: Option<u8>,
+    pub quality_video_call: Option<u8>,
+}
+
+impl NodeSpeedResult {
+    /// Cloudflare's three AIM grades, when the row stored all of them.
+    pub fn cloudflare_quality(&self) -> Option<(u8, u8, u8)> {
+        Some((
+            self.quality_streaming?,
+            self.quality_gaming?,
+            self.quality_rtc?,
+        ))
+    }
+
+    /// Speedtest.net's four grades, when the row stored all of them.
+    pub fn speedtest_quality(&self) -> Option<(u8, u8, u8, u8)> {
+        Some((
+            self.quality_browsing?,
+            self.quality_gaming?,
+            self.quality_streaming?,
+            self.quality_video_call?,
+        ))
+    }
+}
+
+/// Quality grades written by a speed test, tagged with the site that produced
+/// them so the database can keep the two column sets apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedQualityRecord {
+    Cloudflare {
+        streaming: u8,
+        gaming: u8,
+        rtc: u8,
+    },
+    Speedtest {
+        browsing: u8,
+        gaming: u8,
+        streaming: u8,
+        video_call: u8,
+    },
+}
+
 /// One named failover chain.
 ///
 /// `nodes` is ordered: the first entry is the primary node and the rest are
@@ -167,6 +224,21 @@ impl Database {
                      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                      PRIMARY KEY (subscription_id, engine, node_key)
                  );
+                 CREATE TABLE IF NOT EXISTS node_speed_results (
+                     subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+                     engine TEXT NOT NULL,
+                     node_key TEXT NOT NULL,
+                     provider TEXT NOT NULL,
+                     download_mbps REAL,
+                     upload_mbps REAL,
+                     quality_streaming INTEGER,
+                     quality_gaming INTEGER,
+                     quality_rtc INTEGER,
+                     quality_browsing INTEGER,
+                     quality_video_call INTEGER,
+                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                     PRIMARY KEY (subscription_id, engine, node_key, provider)
+                 );
                  CREATE TABLE IF NOT EXISTS app_settings (
                      key TEXT PRIMARY KEY,
                      value TEXT NOT NULL
@@ -222,6 +294,8 @@ impl Database {
             ("node_test_results", "bot_ratio", "REAL"),
             ("node_test_results", "download_mbps", "REAL"),
             ("node_test_results", "upload_mbps", "REAL"),
+            ("node_speed_results", "quality_browsing", "INTEGER"),
+            ("node_speed_results", "quality_video_call", "INTEGER"),
         ];
         let transaction = connection.transaction()?;
         for (table, column, definition) in migrations {
@@ -239,6 +313,9 @@ impl Database {
         // Builds before named failover groups kept a single chain per
         // subscription. Move it into a group instead of discarding it.
         migrate_failover_chains(&mut connection)?;
+        // Older builds stored one speed per node without naming the site.
+        // Attribute those rows to the currently selected site.
+        migrate_legacy_speeds(&mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -416,10 +493,12 @@ impl Database {
         // Node keys belong to the old subscription content; a new URL makes
         // every per-engine selection meaningless.
         if previous_url.as_deref() != Some(url) {
-            transaction.execute(
-                "DELETE FROM node_test_results WHERE subscription_id = ?1",
-                [id],
-            )?;
+            for table in ["node_test_results", "node_speed_results"] {
+                transaction.execute(
+                    &format!("DELETE FROM {table} WHERE subscription_id = ?1"),
+                    [id],
+                )?;
+            }
             transaction.execute(
                 "DELETE FROM engine_node_selection WHERE subscription_id = ?1",
                 [id],
@@ -480,24 +559,28 @@ impl Database {
         // Results for nodes the provider removed would otherwise stay in the
         // grid and in the sort order forever.
         if node_keys.is_empty() {
-            transaction.execute(
-                "DELETE FROM node_test_results WHERE subscription_id = ?1",
-                [id],
-            )?;
+            for table in ["node_test_results", "node_speed_results"] {
+                transaction.execute(
+                    &format!("DELETE FROM {table} WHERE subscription_id = ?1"),
+                    [id],
+                )?;
+            }
         } else {
             let placeholders = std::iter::repeat_n("?", node_keys.len())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let sql = format!(
-                "DELETE FROM node_test_results WHERE subscription_id = ?1 \
-                 AND node_key NOT IN ({placeholders})"
-            );
-            let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(node_keys.len() + 1);
-            values.push(&id);
-            for key in node_keys {
-                values.push(key);
+            for table in ["node_test_results", "node_speed_results"] {
+                let sql = format!(
+                    "DELETE FROM {table} WHERE subscription_id = ?1 \
+                     AND node_key NOT IN ({placeholders})"
+                );
+                let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(node_keys.len() + 1);
+                values.push(&id);
+                for key in node_keys {
+                    values.push(key);
+                }
+                transaction.execute(&sql, values.as_slice())?;
             }
-            transaction.execute(&sql, values.as_slice())?;
         }
         transaction.commit()
     }
@@ -514,6 +597,10 @@ impl Database {
         let transaction = connection.transaction()?;
         transaction.execute(
             "DELETE FROM node_test_results WHERE subscription_id = ?1",
+            [id],
+        )?;
+        transaction.execute(
+            "DELETE FROM node_speed_results WHERE subscription_id = ?1",
             [id],
         )?;
         transaction.execute(
@@ -696,6 +783,140 @@ impl Database {
         rows.collect()
     }
 
+    /// Loads every site's stored speed result for a subscription on one engine.
+    ///
+    /// Callers filter by `provider`, so Cloudflare and Speedtest.net results
+    /// never mix.
+    pub fn node_speed_results(
+        &self,
+        subscription_id: i64,
+        engine: &str,
+    ) -> rusqlite::Result<Vec<NodeSpeedResult>> {
+        let connection = self.connection.lock().expect("database mutex poisoned");
+        let mut statement = connection.prepare(
+            "SELECT node_key, provider, download_mbps, upload_mbps,
+                    quality_streaming, quality_gaming, quality_rtc,
+                    quality_browsing, quality_video_call
+             FROM node_speed_results
+             WHERE subscription_id = ?1 AND engine = ?2
+             ORDER BY node_key, provider",
+        )?;
+        let rows = statement.query_map(params![subscription_id, engine], |row| {
+            let grade = |index: usize| -> rusqlite::Result<Option<u8>> {
+                Ok(row
+                    .get::<_, Option<i64>>(index)?
+                    .and_then(|value| u8::try_from(value).ok()))
+            };
+            Ok(NodeSpeedResult {
+                node_key: row.get(0)?,
+                provider: row.get(1)?,
+                download_mbps: row.get(2)?,
+                upload_mbps: row.get(3)?,
+                quality_streaming: grade(4)?,
+                quality_gaming: grade(5)?,
+                quality_rtc: grade(6)?,
+                quality_browsing: grade(7)?,
+                quality_video_call: grade(8)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Stores one node's speed result for a specific test site.
+    ///
+    /// A row with no measurement at all is removed instead of kept, so the UI
+    /// falls back to its default state after a failed run.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_node_speed_result(
+        &self,
+        subscription_id: i64,
+        engine: &str,
+        node_key: &str,
+        provider: &str,
+        download_mbps: Option<f64>,
+        upload_mbps: Option<f64>,
+        quality: Option<SpeedQualityRecord>,
+    ) -> rusqlite::Result<()> {
+        if download_mbps.is_none() && upload_mbps.is_none() && quality.is_none() {
+            return self.clear_node_speed_result(subscription_id, engine, node_key, provider);
+        }
+        let (streaming, gaming, rtc, browsing, video_call) = match quality {
+            Some(SpeedQualityRecord::Cloudflare {
+                streaming,
+                gaming,
+                rtc,
+            }) => (Some(streaming), Some(gaming), Some(rtc), None, None),
+            Some(SpeedQualityRecord::Speedtest {
+                browsing,
+                gaming,
+                streaming,
+                video_call,
+            }) => (
+                Some(streaming),
+                Some(gaming),
+                None,
+                Some(browsing),
+                Some(video_call),
+            ),
+            None => (None, None, None, None, None),
+        };
+        self.connection
+            .lock()
+            .expect("database mutex poisoned")
+            .execute(
+                "INSERT INTO node_speed_results
+                     (subscription_id, engine, node_key, provider, download_mbps, upload_mbps,
+                      quality_streaming, quality_gaming, quality_rtc,
+                      quality_browsing, quality_video_call)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(subscription_id, engine, node_key, provider) DO UPDATE SET
+                     download_mbps = excluded.download_mbps,
+                     upload_mbps = excluded.upload_mbps,
+                     quality_streaming = excluded.quality_streaming,
+                     quality_gaming = excluded.quality_gaming,
+                     quality_rtc = excluded.quality_rtc,
+                     quality_browsing = excluded.quality_browsing,
+                     quality_video_call = excluded.quality_video_call,
+                     updated_at = CURRENT_TIMESTAMP",
+                params![
+                    subscription_id,
+                    engine,
+                    node_key,
+                    provider,
+                    download_mbps,
+                    upload_mbps,
+                    streaming,
+                    gaming,
+                    rtc,
+                    browsing,
+                    video_call
+                ],
+            )?;
+        Ok(())
+    }
+
+    /// Removes a node's stored result for one test site.
+    ///
+    /// The other site's row is left untouched, so switching the site select
+    /// still shows its own last measurement.
+    pub fn clear_node_speed_result(
+        &self,
+        subscription_id: i64,
+        engine: &str,
+        node_key: &str,
+        provider: &str,
+    ) -> rusqlite::Result<()> {
+        self.connection
+            .lock()
+            .expect("database mutex poisoned")
+            .execute(
+                "DELETE FROM node_speed_results
+                 WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3 AND provider = ?4",
+                params![subscription_id, engine, node_key, provider],
+            )?;
+        Ok(())
+    }
+
     /// Replaces the stored latency for a node on one engine. Only the latest
     /// test is kept, and passing `None` marks the last test as failed.
     pub fn record_node_latency(
@@ -813,75 +1034,6 @@ impl Database {
                 params![subscription_id, engine, node_key, human_ratio, bot_ratio],
             )?;
         Ok(())
-    }
-
-    /// Drops a node's persisted throughput after a failed speed test, so the
-    /// card cannot show the previous run's number next to "Failed".
-    pub fn clear_node_speed(
-        &self,
-        subscription_id: i64,
-        engine: &str,
-        node_key: &str,
-    ) -> rusqlite::Result<()> {
-        self.connection
-            .lock()
-            .expect("database mutex poisoned")
-            .execute(
-                "UPDATE node_test_results SET download_mbps = NULL, upload_mbps = NULL,
-                 updated_at = CURRENT_TIMESTAMP
-                 WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3",
-                params![subscription_id, engine, node_key],
-            )?;
-        Ok(())
-    }
-
-    /// Replaces the stored speed for a node on one engine.
-    ///
-    /// The write is skipped when both values are already identical, so a
-    /// repeated test does not churn the row. A successful speed test always
-    /// reports a download value; `None` upload just means the upload half
-    /// failed.
-    pub fn record_node_speed(
-        &self,
-        subscription_id: i64,
-        engine: &str,
-        node_key: &str,
-        download_mbps: Option<f64>,
-        upload_mbps: Option<f64>,
-    ) -> rusqlite::Result<bool> {
-        if download_mbps.is_none() && upload_mbps.is_none() {
-            // Nothing measured; do not create an empty row.
-            return Ok(false);
-        }
-        let connection = self.connection.lock().expect("database mutex poisoned");
-        let current: Option<(Option<f64>, Option<f64>)> = connection
-            .query_row(
-                "SELECT download_mbps, upload_mbps FROM node_test_results
-                 WHERE subscription_id = ?1 AND engine = ?2 AND node_key = ?3",
-                params![subscription_id, engine, node_key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if current == Some((download_mbps, upload_mbps)) {
-            return Ok(false);
-        }
-        connection.execute(
-            "INSERT INTO node_test_results
-                     (subscription_id, engine, node_key, download_mbps, upload_mbps)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(subscription_id, engine, node_key) DO UPDATE SET
-                     download_mbps = excluded.download_mbps,
-                     upload_mbps = excluded.upload_mbps,
-                     updated_at = CURRENT_TIMESTAMP",
-            params![
-                subscription_id,
-                engine,
-                node_key,
-                download_mbps,
-                upload_mbps
-            ],
-        )?;
-        Ok(true)
     }
 
     /// Drops every stored test value for the given nodes.
@@ -1287,6 +1439,42 @@ fn migrate_failover_chains(connection: &mut Connection) -> rusqlite::Result<()> 
         }
     }
     transaction.execute("DROP TABLE failover_chain", [])?;
+    transaction.commit()
+}
+
+/// Copies the old per-node speed columns into the provider-aware table.
+///
+/// Older builds stored a single speed pair per node without recording which
+/// test site produced it. The row is attributed to the currently selected site
+/// and only when that node/site pair has no stored result yet, so reopening the
+/// database never duplicates or overwrites newer data.
+fn migrate_legacy_speeds(connection: &mut Connection) -> rusqlite::Result<()> {
+    let transaction = connection.transaction()?;
+    let provider = transaction
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'speed_test_provider'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .filter(|value| value == "cloudflare" || value == "speedtest")
+        .unwrap_or_else(|| "cloudflare".to_string());
+    transaction.execute(
+        "INSERT OR IGNORE INTO node_speed_results
+             (subscription_id, engine, node_key, provider, download_mbps, upload_mbps)
+         SELECT subscription_id, engine, node_key, ?1, download_mbps, upload_mbps
+         FROM node_test_results
+         WHERE download_mbps IS NOT NULL OR upload_mbps IS NOT NULL",
+        params![provider],
+    )?;
+    // The legacy columns are no longer read. Clearing them makes this migration
+    // idempotent: a later start cannot attribute the same data to a newly
+    // selected site.
+    transaction.execute(
+        "UPDATE node_test_results SET download_mbps = NULL, upload_mbps = NULL
+         WHERE download_mbps IS NOT NULL OR upload_mbps IS NOT NULL",
+        [],
+    )?;
     transaction.commit()
 }
 
@@ -1788,31 +1976,72 @@ mod tests {
     }
 
     #[test]
-    fn speed_results_persist_and_skip_unchanged_writes() {
+    fn speed_results_are_stored_separately_per_provider() {
         let database = Database::in_memory().unwrap();
         database
             .add_subscription("Nodes", "https://example.com/nodes", true, "12h", "")
             .unwrap();
         let subscription_id = database.subscriptions().unwrap()[0].id;
 
-        assert!(database
-            .record_node_speed(subscription_id, "xray", "node-a", Some(12.5), Some(3.5))
-            .unwrap());
-        let row = &database.node_test_results(subscription_id, "xray").unwrap()[0];
-        assert_eq!(row.download_mbps, Some(12.5));
-        assert_eq!(row.upload_mbps, Some(3.5));
+        database
+            .record_node_speed_result(
+                subscription_id,
+                "xray",
+                "node-a",
+                "cloudflare",
+                Some(12.5),
+                Some(3.5),
+                Some(SpeedQualityRecord::Cloudflare {
+                    streaming: 4,
+                    gaming: 3,
+                    rtc: 2,
+                }),
+            )
+            .unwrap();
+        database
+            .record_node_speed_result(
+                subscription_id,
+                "xray",
+                "node-a",
+                "speedtest",
+                Some(30.0),
+                Some(5.0),
+                Some(SpeedQualityRecord::Speedtest {
+                    browsing: 3,
+                    gaming: 2,
+                    streaming: 4,
+                    video_call: 1,
+                }),
+            )
+            .unwrap();
 
-        // Identical values do not rewrite the row.
-        assert!(!database
-            .record_node_speed(subscription_id, "xray", "node-a", Some(12.5), Some(3.5))
-            .unwrap());
-        // A new download with a failed upload updates both columns.
-        assert!(database
-            .record_node_speed(subscription_id, "xray", "node-a", Some(20.0), None)
-            .unwrap());
-        let row = &database.node_test_results(subscription_id, "xray").unwrap()[0];
-        assert_eq!(row.download_mbps, Some(20.0));
-        assert_eq!(row.upload_mbps, None);
+        let rows = database
+            .node_speed_results(subscription_id, "xray")
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let cloudflare = rows
+            .iter()
+            .find(|row| row.provider == "cloudflare")
+            .unwrap();
+        assert_eq!(cloudflare.download_mbps, Some(12.5));
+        assert_eq!(cloudflare.upload_mbps, Some(3.5));
+        assert_eq!(cloudflare.cloudflare_quality(), Some((4, 3, 2)));
+        assert_eq!(cloudflare.speedtest_quality(), None);
+        let speedtest = rows.iter().find(|row| row.provider == "speedtest").unwrap();
+        assert_eq!(speedtest.download_mbps, Some(30.0));
+        assert_eq!(speedtest.upload_mbps, Some(5.0));
+        assert_eq!(speedtest.cloudflare_quality(), None);
+        assert_eq!(speedtest.speedtest_quality(), Some((3, 2, 4, 1)));
+
+        // Clearing one site leaves the other site's result in place.
+        database
+            .clear_node_speed_result(subscription_id, "xray", "node-a", "speedtest")
+            .unwrap();
+        let rows = database
+            .node_speed_results(subscription_id, "xray")
+            .unwrap();
+        assert!(rows.iter().any(|row| row.provider == "cloudflare"));
+        assert!(!rows.iter().any(|row| row.provider == "speedtest"));
     }
 
     #[test]

@@ -22,8 +22,9 @@ use crate::{
         failover::run_failover_probes,
         network_test::{self, DnsLeakProvider},
         proxy_core::ProxyCoreService,
-        proxy_test::GoogleExitResult,
+        proxy_test::{GoogleExitResult, SpeedTestQuality},
         service_access::ServiceId,
+        session_lock::run_unlock_restarts,
         subscription_manager::{
             filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
         },
@@ -87,6 +88,7 @@ pub fn App() -> Element {
     let uploads = use_root_signal(HashMap::<String, String>::new);
     let human_ratios = use_root_signal(HashMap::<String, String>::new);
     let bot_ratios = use_root_signal(HashMap::<String, String>::new);
+    let quality_scores = use_root_signal(HashMap::<String, SpeedTestQuality>::new);
     let exits = use_root_signal(HashMap::<String, GoogleExitResult>::new);
     let testing = use_root_signal(HashMap::<String, TestKind>::new);
     let batch_running = use_root_signal(|| None::<TestKind>);
@@ -175,6 +177,7 @@ pub fn App() -> Element {
         uploads,
         human_ratios,
         bot_ratios,
+        quality_scores,
         exits,
         testing,
         batch_running,
@@ -232,6 +235,22 @@ pub fn App() -> Element {
         ));
     });
 
+    // Debian/GNOME can leave a running Xray core with broken TUN/routing state
+    // after the screen is locked. When the user enabled the recovery option,
+    // restart it once the session unlocks. No-op for sing-box.
+    use_hook(|| {
+        let database = Arc::clone(&database);
+        let proxy_core = Arc::clone(&proxy_core);
+        spawn(run_unlock_restarts(
+            database,
+            proxy_core,
+            AppLog {
+                entries: app_log_entries,
+            },
+            data_revision,
+        ));
+    });
+
     // `data_revision` changes whenever the selected subscription or node
     // changes. Results are keyed by node, so only the subscription/engine pair
     // invalidates them; switching nodes keeps each node's last measurements.
@@ -251,6 +270,7 @@ pub fn App() -> Element {
                     uploads,
                     human_ratios,
                     bot_ratios,
+                    quality_scores,
                     exits,
                     testing,
                     batch_running,

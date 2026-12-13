@@ -760,10 +760,10 @@ impl ProxyCoreService {
             return Ok("Saved. The new settings apply the next time a core starts.".to_string());
         }
 
-        // Options such as the node-test concurrency do not appear in the
+        // Options such as the unlock-recovery preference do not appear in the
         // generated config, so saving them must not interrupt the connection.
         if !previous.requires_core_restart(next) {
-            return Ok("Saved. The change applies the next time nodes are tested.".to_string());
+            return Ok("Saved. The change does not require a core restart.".to_string());
         }
 
         match self.reload_running_subscription(database) {

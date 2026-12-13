@@ -5,6 +5,13 @@
 
 ---
 
+## 0. 文档语言规范 (Documentation Language Policy)
+
+1. **默认使用英语**：除特别指定语言外，所有文档一律使用英语撰写。
+2. **保留原文档语言**：对于并非英语撰写的文档（例如 `llms-zh-cn.txt`），应按照该文档原有的语言去更新，而不是翻译成英语。
+
+---
+
 ## 1. UI 转换与架构规范 (UI Transformation & Architecture Rules)
 
 1. **纯 Rust DOM 映射**：

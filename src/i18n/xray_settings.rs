@@ -67,6 +67,12 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ),
     ("HTTP port", "HTTP 端口"),
     ("Must differ from the SOCKS port", "必须与 SOCKS 端口不同"),
+    ("Session", "会话"),
+    ("Restart Xray after screen unlock", "锁屏解锁后重启 Xray"),
+    (
+        "Restart the running Xray core when the desktop session is unlocked. Enable this if the connection stops working after the Debian/GNOME screen locks.",
+        "桌面会话解锁后自动重启正在运行的 Xray 核心。若 Debian/GNOME 锁屏后连接失效，可开启此项。",
+    ),
     (
         "Enter a valid port between 1 and 65535.",
         "请输入 1 到 65535 之间的有效端口。",

@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -38,6 +41,12 @@ const EXIT_INFO_URL: &str = "https://ipwho.is/";
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const DOWNLOAD_URL: &str = "https://speed.cloudflare.com/__down?bytes=26214400";
 const UPLOAD_URL: &str = "https://speed.cloudflare.com/__up";
+/// Cloudflare's own latency probes use a zero-byte download. The same endpoint
+/// is used here for idle and loaded latency samples.
+const CLOUDFLARE_LATENCY_URL: &str = "https://speed.cloudflare.com/__down?bytes=0";
+const CLOUDFLARE_LATENCY_SAMPLES: usize = 10;
+const CLOUDFLARE_LATENCY_SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
+const CLOUDFLARE_LOADED_PROBE_INTERVAL: Duration = Duration::from_millis(100);
 /// Speedtest.net publishes its nearest HTTP test servers as JSON. Each entry
 /// carries the `/speedtest/upload.php` URL whose host also serves the
 /// `/download` and `/upload` endpoints the probe uses.
@@ -172,6 +181,97 @@ pub struct SpeedTestResult {
     /// classification probe succeeded.
     pub human_ratio: Option<f64>,
     pub bot_ratio: Option<f64>,
+    /// Quality grades for the site that produced the measurement.
+    pub quality: Option<SpeedTestQuality>,
+}
+
+/// Cloudflare's five AIM classifications, worst to best.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkQualityGrade {
+    Bad,
+    Poor,
+    Average,
+    Good,
+    Great,
+}
+
+impl NetworkQualityGrade {
+    /// Label used by the UI and the i18n catalog.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bad => "Bad",
+            Self::Poor => "Poor",
+            Self::Average => "Average",
+            Self::Good => "Good",
+            Self::Great => "Great",
+        }
+    }
+
+    /// Filled stars in the 5-star display (Bad = 1, Great = 5).
+    pub fn stars(self) -> u8 {
+        match self {
+            Self::Bad => 1,
+            Self::Poor => 2,
+            Self::Average => 3,
+            Self::Good => 4,
+            Self::Great => 5,
+        }
+    }
+
+    /// Accent colour for the filled stars.
+    pub fn color(self) -> &'static str {
+        match self {
+            Self::Bad | Self::Poor => "var(--danger-color)",
+            Self::Average => "var(--warning-color)",
+            Self::Good | Self::Great => "var(--success-color)",
+        }
+    }
+
+    /// Stable small integer used by SQLite (`0 = Bad`, `4 = Great`).
+    pub fn index(self) -> u8 {
+        match self {
+            Self::Bad => 0,
+            Self::Poor => 1,
+            Self::Average => 2,
+            Self::Good => 3,
+            Self::Great => 4,
+        }
+    }
+
+    pub fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::Bad,
+            1 => Self::Poor,
+            2 => Self::Average,
+            3 => Self::Good,
+            _ => Self::Great,
+        }
+    }
+}
+
+/// Cloudflare AIM scores for the three use cases its speed test reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloudflareQualityScores {
+    pub streaming: NetworkQualityGrade,
+    pub gaming: NetworkQualityGrade,
+    pub rtc: NetworkQualityGrade,
+}
+
+/// Speedtest.net's four quality grades.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeedtestQualityScores {
+    pub browsing: NetworkQualityGrade,
+    pub gaming: NetworkQualityGrade,
+    pub streaming: NetworkQualityGrade,
+    pub video_call: NetworkQualityGrade,
+}
+
+/// Quality grades produced by a speed test, tagged with the site that produced
+/// them so callers never mix the two scoring models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedTestQuality {
+    Cloudflare(CloudflareQualityScores),
+    Speedtest(SpeedtestQualityScores),
 }
 
 /// Where a node's traffic comes out when it talks to Google.
@@ -375,13 +475,54 @@ pub(crate) async fn test_speed_with_cancel(
         return Err(SPEED_TEST_CANCELED.to_string());
     }
 
-    let download_mbps = measure_download(&client, &download_url, cancel).await?;
-    let upload_mbps = measure_upload(&client, &upload_url, provider, cancel)
-        .await
-        .ok();
+    // Both sites' quality scores need idle and loaded latency in addition to
+    // the throughput samples. Idle probes run before the load starts; loaded
+    // probes run while download/upload saturate the connection.
+    let latency_url = match provider {
+        SpeedTestProvider::Cloudflare => CLOUDFLARE_LATENCY_URL.to_string(),
+        SpeedTestProvider::Speedtest => speedtest_latency_url(&download_url)?,
+    };
+    let idle_latency = measure_idle_latency(&client, &latency_url, cancel).await;
+    let (stop, task) = {
+        let stop = Arc::new(AtomicBool::new(false));
+        let probe_client = client.clone();
+        let probe_stop = Arc::clone(&stop);
+        let probe_url = latency_url.clone();
+        (
+            stop,
+            tokio::spawn(async move {
+                measure_loaded_latency(probe_client, probe_url, probe_stop).await
+            }),
+        )
+    };
+
+    let download = measure_download(&client, &download_url, cancel).await;
+    let upload_mbps = if download.is_ok() {
+        measure_upload(&client, &upload_url, provider, cancel)
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let loaded_latency = {
+        stop.store(true, Ordering::SeqCst);
+        task.await.unwrap_or_default()
+    };
+    let download_mbps = download?;
     if cancelled(cancel) {
         return Err(SPEED_TEST_CANCELED.to_string());
     }
+    let quality = match provider {
+        SpeedTestProvider::Cloudflare => {
+            cloudflare_quality_scores(&idle_latency, &loaded_latency, download_mbps)
+                .map(SpeedTestQuality::Cloudflare)
+        }
+        SpeedTestProvider::Speedtest => {
+            speedtest_quality_scores(&idle_latency, &loaded_latency, download_mbps, upload_mbps)
+                .map(SpeedTestQuality::Speedtest)
+        }
+    };
+
     // The same temporary core answers IPPure, so the card's human/bot shares
     // cost no extra core start. Running it after the throughput samples keeps
     // the classification traffic from skewing them.
@@ -392,6 +533,7 @@ pub(crate) async fn test_speed_with_cancel(
         upload_mbps,
         human_ratio: ippure.as_ref().and_then(|result| result.human_ratio),
         bot_ratio: ippure.as_ref().and_then(|result| result.bot_ratio),
+        quality,
     })
 }
 
@@ -443,6 +585,237 @@ async fn measure_download(
         return Err("The speed test download returned no data.".to_string());
     }
     Ok(downloaded as f64 / 1_048_576.0 / elapsed)
+}
+
+/// Idle latency samples from a zero-byte download probe.
+async fn measure_idle_latency(
+    client: &Client,
+    latency_url: &str,
+    cancel: Option<&AtomicBool>,
+) -> Vec<f64> {
+    let mut samples = Vec::with_capacity(CLOUDFLARE_LATENCY_SAMPLES);
+    for _ in 0..CLOUDFLARE_LATENCY_SAMPLES {
+        if cancelled(cancel) {
+            break;
+        }
+        if let Some(sample) = probe_latency_url(client, latency_url).await {
+            samples.push(sample);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    samples
+}
+
+/// Latency samples taken while the bandwidth probes are running.
+async fn measure_loaded_latency(
+    client: Client,
+    latency_url: String,
+    stop: Arc<AtomicBool>,
+) -> Vec<f64> {
+    let mut samples = Vec::new();
+    while !stop.load(Ordering::SeqCst) {
+        if let Some(sample) = probe_latency_url(&client, &latency_url).await {
+            samples.push(sample);
+        }
+        tokio::time::sleep(CLOUDFLARE_LOADED_PROBE_INTERVAL).await;
+    }
+    samples
+}
+
+async fn probe_latency_url(client: &Client, url: &str) -> Option<f64> {
+    let started = Instant::now();
+    let response = client
+        .get(url)
+        .timeout(CLOUDFLARE_LATENCY_SAMPLE_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let _ = response.bytes().await.ok()?;
+    Some(started.elapsed().as_secs_f64() * 1000.0)
+}
+
+/// The tiny download URL on the selected Speedtest.net server, used for
+/// latency probes. One byte is enough to measure the round trip and is more
+/// widely accepted than a zero-byte request.
+fn speedtest_latency_url(download_url: &str) -> Result<String, String> {
+    let mut url = reqwest::Url::parse(download_url).map_err(|error| error.to_string())?;
+    url.set_query(Some("size=1"));
+    Ok(url.to_string())
+}
+
+/// Computes Cloudflare's AIM scores from the probes collected during a
+/// Cloudflare speed test.
+///
+/// The metric thresholds and point values match Cloudflare's speedtest
+/// library. Packet loss is not measured over plain HTTP; Cloudflare's own
+/// default for a missing packet-loss measurement is 0 points, which is used
+/// here too. If latency probes did not produce usable samples, no score is
+/// returned instead of inventing one.
+fn cloudflare_quality_scores(
+    idle_latency: &[f64],
+    loaded_latency: &[f64],
+    download_mbps: f64,
+) -> Option<CloudflareQualityScores> {
+    if idle_latency.len() < 2 || loaded_latency.is_empty() {
+        return None;
+    }
+    let latency = percentile_median(idle_latency);
+    let loaded = percentile_median(loaded_latency);
+    let loaded_increase = (loaded - latency).max(0.0);
+    let jitter = mean_absolute_jitter(idle_latency);
+    let download_bps = download_mbps * 1_048_576.0 * 8.0;
+
+    let latency_points = aim_metric_points(
+        latency,
+        &[10.0, 20.0, 50.0, 100.0, 500.0],
+        &[20, 10, 5, 0, -10, -20],
+    );
+    let loaded_points = aim_metric_points(
+        loaded_increase,
+        &[10.0, 20.0, 50.0, 100.0, 500.0],
+        &[20, 10, 5, 0, -10, -20],
+    );
+    let jitter_points =
+        aim_metric_points(jitter, &[10.0, 20.0, 100.0, 500.0], &[10, 5, 0, -10, -20]);
+    let download_points =
+        aim_metric_points(download_bps, &[1e6, 10e6, 50e6, 100e6], &[0, 5, 10, 20, 30]);
+    // No packet-loss measurement: Cloudflare adds 0 points for it.
+    let packet_loss_points = 0;
+
+    let streaming = aim_grade(
+        latency_points + packet_loss_points + download_points + loaded_points,
+        &[15, 20, 40, 60],
+    );
+    let gaming = aim_grade(
+        latency_points + packet_loss_points + loaded_points,
+        &[5, 15, 25, 30],
+    );
+    let rtc = aim_grade(
+        latency_points + jitter_points + packet_loss_points + loaded_points,
+        &[5, 15, 25, 40],
+    );
+
+    Some(CloudflareQualityScores {
+        streaming,
+        gaming,
+        rtc,
+    })
+}
+
+/// Computes Speedtest.net's four quality grades from the probes collected during
+/// a Speedtest.net run.
+///
+/// Speedtest does not publish an open scoring algorithm like Cloudflare's AIM,
+/// so the four categories use the same latency/jitter/loaded-latency/download/
+/// upload point values as AIM and reasonable summing thresholds documented in
+/// DESIGN.md. Packet loss is not measured over HTTP and contributes 0 points; a
+/// missing upload also contributes 0 points to the video-call score.
+fn speedtest_quality_scores(
+    idle_latency: &[f64],
+    loaded_latency: &[f64],
+    download_mbps: f64,
+    upload_mbps: Option<f64>,
+) -> Option<SpeedtestQualityScores> {
+    if idle_latency.len() < 2 || loaded_latency.is_empty() {
+        return None;
+    }
+    let latency = percentile_median(idle_latency);
+    let loaded = percentile_median(loaded_latency);
+    let loaded_increase = (loaded - latency).max(0.0);
+    let jitter = mean_absolute_jitter(idle_latency);
+    let download_bps = download_mbps * 1_048_576.0 * 8.0;
+    let upload_bps = upload_mbps.map(|mbps| mbps * 1_048_576.0 * 8.0);
+
+    let latency_points = aim_metric_points(
+        latency,
+        &[10.0, 20.0, 50.0, 100.0, 500.0],
+        &[20, 10, 5, 0, -10, -20],
+    );
+    let loaded_points = aim_metric_points(
+        loaded_increase,
+        &[10.0, 20.0, 50.0, 100.0, 500.0],
+        &[20, 10, 5, 0, -10, -20],
+    );
+    let jitter_points =
+        aim_metric_points(jitter, &[10.0, 20.0, 100.0, 500.0], &[10, 5, 0, -10, -20]);
+    let bandwidth_points =
+        |bps: f64| aim_metric_points(bps, &[1e6, 10e6, 50e6, 100e6], &[0, 5, 10, 20, 30]);
+    let download_points = bandwidth_points(download_bps);
+    let upload_points = upload_bps.map(bandwidth_points).unwrap_or(0);
+    let packet_loss_points = 0;
+
+    let browsing = aim_grade(
+        latency_points + jitter_points + packet_loss_points + download_points + loaded_points,
+        &[20, 35, 50, 70],
+    );
+    let gaming = aim_grade(
+        latency_points + jitter_points + packet_loss_points + loaded_points,
+        &[10, 20, 35, 45],
+    );
+    let streaming = aim_grade(
+        download_points + latency_points + packet_loss_points + loaded_points,
+        &[15, 30, 50, 65],
+    );
+    let video_call = aim_grade(
+        upload_points + latency_points + jitter_points + packet_loss_points + loaded_points,
+        &[20, 35, 50, 70],
+    );
+
+    Some(SpeedtestQualityScores {
+        browsing,
+        gaming,
+        streaming,
+        video_call,
+    })
+}
+
+/// Cloudflare's `scaleThreshold`: advance past every threshold the value
+/// reaches and return the corresponding point value.
+fn aim_metric_points(value: f64, thresholds: &[f64], points: &[i32]) -> i32 {
+    let mut index = 0;
+    for threshold in thresholds {
+        if value >= *threshold {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    points[index.min(points.len() - 1)]
+}
+
+fn aim_grade(points: i32, thresholds: &[i32]) -> NetworkQualityGrade {
+    match thresholds
+        .iter()
+        .take_while(|threshold| points >= **threshold)
+        .count()
+    {
+        0 => NetworkQualityGrade::Bad,
+        1 => NetworkQualityGrade::Poor,
+        2 => NetworkQualityGrade::Average,
+        3 => NetworkQualityGrade::Good,
+        _ => NetworkQualityGrade::Great,
+    }
+}
+
+fn percentile_median(samples: &[f64]) -> f64 {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|left, right| left.total_cmp(right));
+    let index = ((sorted.len() - 1) as f64 * 0.5).round() as usize;
+    sorted[index]
+}
+
+fn mean_absolute_jitter(samples: &[f64]) -> f64 {
+    if samples.len() < 2 {
+        return 0.0;
+    }
+    let total: f64 = samples
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .sum();
+    total / (samples.len() - 1) as f64
 }
 
 async fn measure_upload(
@@ -1727,5 +2100,64 @@ mod tests {
             format!("http://speedtest.example.com:8080/download?size={SPEEDTEST_DOWNLOAD_BYTES}")
         );
         assert_eq!(upload, "http://speedtest.example.com:8080/upload");
+    }
+
+    #[test]
+    fn aim_metric_points_follow_cloudflare_thresholds() {
+        let latency = &[10.0, 20.0, 50.0, 100.0, 500.0];
+        let latency_points = &[20, 10, 5, 0, -10, -20];
+        assert_eq!(aim_metric_points(5.0, latency, latency_points), 20);
+        assert_eq!(aim_metric_points(10.0, latency, latency_points), 10);
+        assert_eq!(aim_metric_points(50.0, latency, latency_points), 0);
+        assert_eq!(aim_metric_points(500.0, latency, latency_points), -20);
+
+        // 50 MiB/s is ~419 Mbps, above Cloudflare's 100 Mbps top tier.
+        let download_bps = 50.0 * 1_048_576.0 * 8.0;
+        assert_eq!(
+            aim_metric_points(download_bps, &[1e6, 10e6, 50e6, 100e6], &[0, 5, 10, 20, 30]),
+            30
+        );
+    }
+
+    #[test]
+    fn cloudflare_quality_scores_match_the_aim_rubric() {
+        let fast =
+            cloudflare_quality_scores(&[5.0, 6.0, 5.0], &[8.0, 9.0, 8.0], 50.0).expect("scores");
+        assert_eq!(fast.streaming, NetworkQualityGrade::Great);
+        assert_eq!(fast.gaming, NetworkQualityGrade::Great);
+        assert_eq!(fast.rtc, NetworkQualityGrade::Great);
+
+        let slow = cloudflare_quality_scores(&[80.0, 82.0, 79.0], &[200.0, 210.0, 190.0], 0.5)
+            .expect("scores");
+        assert_eq!(slow.streaming, NetworkQualityGrade::Bad);
+        assert_eq!(slow.gaming, NetworkQualityGrade::Bad);
+        assert_eq!(slow.rtc, NetworkQualityGrade::Bad);
+    }
+
+    #[test]
+    fn speedtest_quality_scores_cover_four_categories() {
+        let fast = speedtest_quality_scores(&[5.0, 6.0, 5.0], &[8.0, 9.0, 8.0], 50.0, Some(20.0))
+            .expect("scores");
+        assert_eq!(fast.browsing, NetworkQualityGrade::Great);
+        assert_eq!(fast.gaming, NetworkQualityGrade::Great);
+        assert_eq!(fast.streaming, NetworkQualityGrade::Great);
+        assert_eq!(fast.video_call, NetworkQualityGrade::Great);
+
+        let slow =
+            speedtest_quality_scores(&[80.0, 82.0, 79.0], &[200.0, 210.0, 190.0], 0.5, Some(0.2))
+                .expect("scores");
+        assert_eq!(slow.browsing, NetworkQualityGrade::Bad);
+        assert_eq!(slow.gaming, NetworkQualityGrade::Bad);
+        assert_eq!(slow.streaming, NetworkQualityGrade::Bad);
+        assert_eq!(slow.video_call, NetworkQualityGrade::Bad);
+    }
+
+    #[test]
+    fn quality_grades_map_to_five_stars() {
+        assert_eq!(NetworkQualityGrade::Bad.stars(), 1);
+        assert_eq!(NetworkQualityGrade::Poor.stars(), 2);
+        assert_eq!(NetworkQualityGrade::Average.stars(), 3);
+        assert_eq!(NetworkQualityGrade::Good.stars(), 4);
+        assert_eq!(NetworkQualityGrade::Great.stars(), 5);
     }
 }

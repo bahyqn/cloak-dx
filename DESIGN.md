@@ -467,6 +467,7 @@ The Network page inspects the node chosen in its header selector. When that node
 - The Service Access card has a **Choose** button next to its test button; it opens the service picker modal described in 3.4, so the watched services are edited in one place instead of through a row of selects.
 - While any check is running for the selected node, the top button shows a spinning icon and the node selector is disabled.
 - The Google Exit, Service Access and IP check areas reserve the height of their populated layout through `min-height` in `assets/themes/default.css`: Google Exit and Service Access share one height (`15rem`) and IP check has its own, taller one (`20rem`) for its score, meter and badges. The empty and loading states therefore already occupy the final footprint, so the layout does not jump when results arrive; the cards also carry a small inner padding.
+- The cards use a `repeat(auto-fit, minmax(380px, 1fr))` grid. When the grid has **three columns**, the DNS Leak card follows Speed Test and spans the next row's remaining two columns, so it sits immediately to the right of Speed Test. With two columns it spans the full row; with four or more it keeps its own full-width row. The placement is expressed with container queries on `.network-grid`, with the full-width `grid-column: 1 / -1` as the fallback.
 - Results survive navigation and node switches because they are stored per node at the app scope. A probe started on this page is never canceled by leaving it.
 - Selecting a node shows that node's last measurements; no clearing happens on selection.
 
@@ -714,7 +715,15 @@ Why `gstatic` 204: it is much faster than the Google home page, which may exceed
    - `network_test::test_ippure(socks_port)` resolves the exit IP, its ASN and the ASN's human/bot traffic split;
    - it runs after the throughput samples so its traffic cannot skew them;
    - a failure leaves `human_ratio` / `bot_ratio` empty and does not fail the speed test.
-8. The temporary core is cleaned up after `Drop`.
+8. Quality grades (both sites, best effort):
+   - before the throughput phase, sends 10 zero-byte probes, 50 ms apart, for idle latency and jitter (mean absolute consecutive difference);
+   - while download/upload run, side probes every 100 ms measure loaded latency; `loadedLatencyIncrease = max(0, median(loaded) - median(idle))`;
+   - Cloudflare probes `https://speed.cloudflare.com/__down?bytes=0`; Speedtest.net probes `size=0` on the selected server's `/download` endpoint;
+   - **Cloudflare** applies its AIM thresholds and point values to produce **streaming**, **gaming** and **RTC** grades;
+   - **Speedtest.net** produces four grades — **Browsing**, **Gaming**, **Streaming** and **Video call** — using the same latency/jitter/loaded-latency/download/upload point values. Because Ookla does not publish an open scoring algorithm, the sum thresholds are: Browsing `[20,35,50,70]`, Gaming `[10,20,35,45]`, Streaming `[15,30,50,65]`, Video call `[20,35,50,70]` (Bad/Poor/Average/Good/Great);
+   - packet loss is not measured over HTTP and contributes 0 points; a missing upload also contributes 0 to the video-call score;
+   - the grades live in `SpeedTestResult.quality` as a site-tagged enum, and the Network Speed Test card renders three (Cloudflare) or four (Speedtest.net) 5-star rows.
+9. The temporary core is cleaned up after `Drop`.
 
 Design intent:
 
@@ -745,7 +754,8 @@ This setting does **not** enter the generated core config, so saving it does not
   - If the same test succeeds for Google Exit, it separately updates `exit_ip` / `exit_country_code` / `exit_country` / `exit_region`.
 - Manual “Test Google exit” updates only the exit fields and leaves latency unchanged.
 - Rows are keyed by `(subscription_id, engine, node_key)`. `engine` is the running core, or the core selected in Settings when nothing is running; rows written by an older build predate the column and are attributed to `xray`. Switching engines therefore reads only that engine's history, drops the in-memory values measured with the previous core, and cancels running tests.
-- Download/upload speeds are persisted in `node_test_results.download_mbps` / `upload_mbps` (MiB/s), so they survive a restart. `record_node_speed` compares the stored row first and skips the write when both values are identical; a failed upload is stored as NULL. The same speed test also persists the IPPure human/bot ratios in `node_test_results.human_ratio` / `bot_ratio`; a probe without a classification clears them instead of leaving stale values.
+- Download/upload speeds (MiB/s) and the site's quality grades are persisted in `node_speed_results`, keyed by `(subscription_id, engine, node_key, provider)`. Cloudflare and Speedtest.net therefore keep separate rows for the same node, and selecting a site shows that site's last stored result. Cloudflare stores `quality_streaming/gaming/rtc`; Speedtest.net stores `quality_browsing/gaming/streaming/video_call`. The legacy `node_test_results.download_mbps` / `upload_mbps` columns are migrated once to the currently selected site and cleared, so the migration is idempotent. A failed speed test deletes only that site's row, letting the UI fall back to its default quality rows. The same speed test also persists the IPPure human/bot ratios in `node_test_results.human_ratio` / `bot_ratio`; a probe without a classification clears them instead of leaving stale values.
+- The Network Speed Test card always shows the **Network quality** rows for the selected site: three for Cloudflare (Streaming/Gaming/RTC) and four for Speedtest.net (Browsing/Gaming/Streaming/Video call). A node without stored data shows five empty stars and `—`; a stored or live result replaces them, so the card opens with a default state and renders measurements as soon as they exist.
 - Google exit writes use the same change detection: `record_node_google_exit` skips an identical exit IP/country/region row. Proxies latency/exit tests, Network/Dashboard tests and the failover probes all persist the exit through it.
 - `latency_failed` is the only failure marker. A row can also exist for an exit-only or IPPure-only measurement, which leaves `latency_ms` NULL without saying the node is unreachable; such rows render `-- ms`, not `Failed`.
 - The Proxies page reads the database’s latency, exit and IPPure human/bot results on startup, so after restarting the app the previous latency / packet loss / exit / human / bot results are still visible.
@@ -1002,6 +1012,7 @@ xray_tun_stack
 xray_lan_enabled
 xray_lan_username
 xray_lan_password
+xray_restart_on_unlock
 ```
 
 ### 6.3 General
@@ -1018,8 +1029,11 @@ xray_lan_password
 | HTTP port               | `2081`    | Local HTTP inbound `port`                 | Must differ from SOCKS                                                      |
 | Allow LAN               | Off       | Appends `0.0.0.0` LAN SOCKS/HTTP inbounds | Default ports 2090/2091                                                     |
 | LAN username / password | Empty     | LAN inbound `accounts`                    | Both must be non-empty to enable auth; setting only one disables auth       |
+| Restart after unlock    | Off       | **Not written**                           | Linux/GNOME only. Restarts a running Xray core after the session unlocks     |
 
 The LAN ports are display-only in the Xray panel. Once **Allow LAN** is on, the **LAN proxy ports** row renders two read-only chips, `<LAN IP>:<SOCKS port>` and `<LAN IP>:<HTTP port>`, using the ports the running core actually bound and falling back to the 2090/2091 defaults while it is stopped. Both chips share the width of the wider one instead of each hugging its own label, so the two values line up. When the machine's LAN address cannot be detected, the chip shows “LAN IP” and a hint asks for its network IP instead.
+
+**Restart after unlock** (default off) is stored as `xray_restart_on_unlock`. The app-side watcher in `src/services/session_lock.rs` polls the session's `LockedHint` through `loginctl show-session <id> -p LockedHint --value`, falling back to GNOME ScreenSaver's `GetActive` D-Bus method. On a locked → unlocked transition, if the option is on and the running engine is Xray, it reloads the core with the same subscription and node (`reload_running_subscription`), so the TUN device, routes and listeners are rebuilt. It never starts a stopped core and never touches sing-box. The option is not part of the generated config, so toggling it does not restart the core.
 
 Mux generation format:
 
@@ -1380,7 +1394,7 @@ Settings → General → **Preferences** holds one switch, **Update through the 
 | Fragment                                         | Yes        | Yes                                  |                                                                                                                         |
 | TUN permission                                   | No         | No                                   | Directly modifies binary capabilities                                                                                   |
 | System proxy toggle                              | No         | No                                   | Updates GNOME settings immediately                                                                                      |
-| Theme / language / Service Access / IP check site / Hide Timeout | Yes        | No                                   | UI preferences                                                                                                          |
+| Theme / language / Service Access / IP check site / Hide Timeout / Restart after unlock | Yes        | No                                   | UI preferences                                                                                                          |
 | Subscription update via proxy                    | Yes        | No                                   | Only changes the download route; auto refresh never restarts the core                                                   |
 
 When the core is not running: all settings are saved only; no core startup occurs.
@@ -1394,7 +1408,7 @@ sing-box follows the same rule with one difference: there is no test-concurrency
 1. **Only one main core can run at a time.** Starting a new subscription stops the old core first.
 2. **`tun_stack` is saved but not written to the Xray config.** Xray TUN currently uses the built-in network stack.
 3. **Full Xray JSON subscriptions do not support hot-switching.** Clicking a node card restarts the core, but the config contents do not change.
-4. **Speed-test results are persisted.** Download / upload (MiB/s) and the IPPure human/bot ratios are stored in `node_test_results`; a failed run clears the stored throughput instead of leaving the previous value.
+4. **Speed-test results are persisted per site.** Download / upload (MiB/s) and Cloudflare's AIM grades live in `node_speed_results`, keyed by node, engine and provider; a failed run removes only that provider's row. The IPPure human/bot ratios stay in `node_test_results`.
 5. **System proxy support is Linux + GNOME only.**
 6. **Geo rules depend on manually downloaded geodata.** When the relevant files are missing (`geosite.dat` / `geoip.dat` for Xray, `geosite-cn.srs` and friends for sing-box), those rules are skipped instead of erroring.
 7. **TUN capability is tied to the specific binary file.** After updating the core, the permission must be re-granted.
@@ -1420,6 +1434,7 @@ sing-box follows the same rule with one difference: there is no test-concurrency
 | Automatic subscription refresh, due check, failure backoff                              | `src/services/subscription_updater.rs`                                               |
 | Core download, version list, geo data                                                   | `src/services/core_manager.rs`, `src/services/geo_assets.rs`                         |
 | GNOME system proxy                                                                      | `src/services/system_proxy.rs`                                                       |
+| Screen-lock recovery watcher                                                            | `src/services/session_lock.rs`                                                       |
 | Latency / speed / Google exit                                                           | `src/services/proxy_test.rs`                                                         |
 | DNS Leak, IPPure, IP check-site provider                                                | `src/services/network_test.rs`                                                       |
 | Service Access                                                                          | `src/services/service_access.rs`                                                     |

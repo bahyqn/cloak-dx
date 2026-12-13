@@ -79,6 +79,18 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "Download and upload are measured through the selected node with the same probe the Subscribes node cards use.",
         "下行和上行速度通过所选节点测量，与订阅页面节点卡片使用同一个测速流程。",
     ),
+    // Cloudflare AIM network quality
+    ("Network quality", "网络质量"),
+    ("Browsing", "浏览"),
+    ("Streaming", "流媒体"),
+    ("Gaming", "游戏"),
+    ("Video call", "视频通话"),
+    ("RTC", "实时通话"),
+    ("Bad", "差"),
+    ("Poor", "较差"),
+    ("Average", "一般"),
+    ("Good", "良好"),
+    ("Great", "优秀"),
     // DNS leak card
     ("DNS Leak", "DNS 泄漏"),
     ("DNS leak check provider", "DNS 泄漏检测提供商"),
