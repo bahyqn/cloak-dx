@@ -1,0 +1,39 @@
+name: Release Notes
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to (re)generate release notes for"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create or update release with generated Markdown notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Ask GitHub to generate Markdown release notes for this tag.
+          notes="$(gh api "repos/$GH_REPO/releases/generate-notes" \
+            -f tag_name="$TAG" --jq '.body')"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG"
+            gh release edit "$TAG" --notes "$notes"
+          else
+            echo "Creating release $TAG"
+            gh release create "$TAG" --title "$TAG" --notes "$notes"
+          fi
