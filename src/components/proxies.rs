@@ -17,6 +17,7 @@ use crate::{
         app_log::{AppLog, LogLevel},
         country::country_flag,
         database::{Database, NodeTestResult, SpeedQualityRecord, Subscription},
+        network_test,
         proxy_core::ProxyCoreService,
         proxy_test::{
             self, GoogleExitResult, SpeedTestProvider, SpeedTestQuality, SpeedTestResult,
@@ -179,6 +180,7 @@ struct NodeCardData {
     bot_ratio: String,
     country_code: Option<String>,
     google_exit: Option<GoogleExitResult>,
+    risk_score: Option<u32>,
     failed: bool,
     testing_latency: bool,
     testing_speed: bool,
@@ -317,6 +319,14 @@ pub fn ProxiesPage() -> Element {
                 .map(|ratio| (result.node_key.clone(), format!("{ratio:.1}%")))
         })
         .collect::<HashMap<_, _>>();
+    let persisted_risks = persisted_results
+        .iter()
+        .filter_map(|result| {
+            result
+                .risk_score
+                .map(|score| (result.node_key.clone(), score))
+        })
+        .collect::<HashMap<_, _>>();
     let speed_provider = proxy_test::speed_test_provider(&database);
     let persisted_speeds = subscription_id
         .and_then(|subscription_id| {
@@ -350,6 +360,7 @@ pub fn ProxiesPage() -> Element {
     let human_snapshot = (test_ui.human_ratios)();
     let bot_snapshot = (test_ui.bot_ratios)();
     let exit_snapshot = (test_ui.exits)();
+    let network_snapshot = (shared_results.network)();
     let testing_snapshot = (test_ui.testing)();
     let mut node_cards = nodes
         .iter()
@@ -361,6 +372,18 @@ pub fn ProxiesPage() -> Element {
                 .get(&node_key)
                 .cloned()
                 .or_else(|| persisted_exits.get(&node_key).cloned());
+            // The IP check's risk score is shown next to the exit IP. Every
+            // IPPure probe persists before it publishes, so the stored row is
+            // the newest value across the Proxies, Network, Dashboard and
+            // failover paths; the live result is a fallback when no row was
+            // written.
+            let risk_score = persisted_risks.get(&node_key).copied().or_else(|| {
+                network_snapshot
+                    .get(&node_key)
+                    .and_then(|results| results.ippure.as_ref())
+                    .and_then(|result| result.as_ref().ok())
+                    .and_then(|ippure| ippure.risk_score)
+            });
             let latency = latency_display(
                 latency_snapshot.get(&node_key).cloned(),
                 persisted_failures.contains(&node_key),
@@ -394,6 +417,7 @@ pub fn ProxiesPage() -> Element {
                     .unwrap_or_else(|| "--".to_string()),
                 country_code,
                 google_exit,
+                risk_score,
                 testing_latency: testing_snapshot.get(&node_key) == Some(&TestKind::Latency),
                 testing_speed: testing_snapshot.get(&node_key) == Some(&TestKind::Speed),
                 testing_exit: testing_snapshot.get(&node_key) == Some(&TestKind::Exit),
@@ -871,6 +895,7 @@ pub fn ProxiesPage() -> Element {
                             bot_ratio: card.bot_ratio,
                             country_code: card.country_code,
                             google_exit: card.google_exit,
+                            risk_score: card.risk_score,
                             testing_latency: card.testing_latency,
                             testing_speed: card.testing_speed,
                             testing_exit: card.testing_exit,
@@ -1080,6 +1105,7 @@ pub(crate) fn apply_speed_result(
         key,
         result.human_ratio,
         result.bot_ratio,
+        result.risk_score,
     );
     match result.human_ratio {
         Some(ratio) => {
@@ -1552,6 +1578,7 @@ fn SubscriptionNodeCard(
     bot_ratio: String,
     country_code: Option<String>,
     google_exit: Option<GoogleExitResult>,
+    risk_score: Option<u32>,
     testing_latency: bool,
     testing_speed: bool,
     testing_exit: bool,
@@ -1595,6 +1622,11 @@ fn SubscriptionNodeCard(
         .as_ref()
         .map(|exit| exit.ip.clone())
         .unwrap_or_else(|| "—".to_string());
+    // The IP check's risk coefficient, shown between the row label and the IP.
+    let risk = risk_score.map(|score| {
+        let (label, color) = network_test::risk_level(score);
+        (score, i18n.t(label).to_string(), color)
+    });
     let latency_label = if latency == LATENCY_FAILED {
         i18n.t("Failed")
     } else {
@@ -1947,6 +1979,15 @@ fn SubscriptionNodeCard(
             }
             div { class: "node-details",
                 span { class: "cert-tag", "{i18n.t(\"Google exit IP\")}" }
+                if let Some((score, label, color)) = risk {
+                    span {
+                        class: "risk-tag",
+                        style: "color: {color}",
+                        title: format!("{}: {score} · {label}", i18n.t("Risk score")),
+                        i { class: "fa-solid fa-shield-halved" }
+                        "{score}"
+                    }
+                }
                 span { class: "ip-tag", title: "{exit_ip}", "{exit_ip}" }
             }
         }
@@ -2187,6 +2228,7 @@ mod tests {
                 country: None,
                 region: None,
             }),
+            risk_score: None,
             testing_latency: false,
             testing_speed: false,
             testing_exit: false,

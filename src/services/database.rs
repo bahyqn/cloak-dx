@@ -130,6 +130,8 @@ pub struct NodeTestResult {
     /// IPPure's share of traffic classified as human / bot for the exit.
     pub human_ratio: Option<f64>,
     pub bot_ratio: Option<f64>,
+    /// IPPure's risk coefficient for the exit, 0-100.
+    pub risk_score: Option<u32>,
     /// Last successful speed test, in MiB/s.
     pub download_mbps: Option<f64>,
     pub upload_mbps: Option<f64>,
@@ -219,6 +221,7 @@ impl Database {
                      exit_region TEXT,
                      human_ratio REAL,
                      bot_ratio REAL,
+                     risk_score INTEGER,
                      download_mbps REAL,
                      upload_mbps REAL,
                      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -292,6 +295,7 @@ impl Database {
             ("node_test_results", "packet_loss", "INTEGER"),
             ("node_test_results", "human_ratio", "REAL"),
             ("node_test_results", "bot_ratio", "REAL"),
+            ("node_test_results", "risk_score", "INTEGER"),
             ("node_test_results", "download_mbps", "REAL"),
             ("node_test_results", "upload_mbps", "REAL"),
             ("node_speed_results", "quality_browsing", "INTEGER"),
@@ -755,7 +759,8 @@ impl Database {
         let connection = self.connection.lock().expect("database mutex poisoned");
         let mut statement = connection.prepare(
             "SELECT node_key, latency_ms, latency_failed, packet_loss, exit_ip, exit_country_code,
-                    exit_country, exit_region, human_ratio, bot_ratio, download_mbps, upload_mbps
+                    exit_country, exit_region, human_ratio, bot_ratio, risk_score, download_mbps,
+                    upload_mbps
              FROM node_test_results WHERE subscription_id = ?1 AND engine = ?2 ORDER BY node_key",
         )?;
         let rows = statement.query_map(params![subscription_id, engine], |row| {
@@ -776,8 +781,11 @@ impl Database {
                 exit_region: row.get(7)?,
                 human_ratio: row.get(8)?,
                 bot_ratio: row.get(9)?,
-                download_mbps: row.get(10)?,
-                upload_mbps: row.get(11)?,
+                risk_score: row
+                    .get::<_, Option<i64>>(10)?
+                    .and_then(|value| u32::try_from(value).ok()),
+                download_mbps: row.get(11)?,
+                upload_mbps: row.get(12)?,
             })
         })?;
         rows.collect()
@@ -1009,9 +1017,9 @@ impl Database {
         Ok(true)
     }
 
-    /// Replaces the stored IPPure human/bot shares for a node without touching
+    /// Replaces the stored IPPure classification for a node without touching
     /// its other measurements. A probe that could not classify the exit clears
-    /// the previous ratios instead of leaving stale values on the card.
+    /// the previous values instead of leaving stale data on the card.
     pub fn record_node_ippure(
         &self,
         subscription_id: i64,
@@ -1019,19 +1027,28 @@ impl Database {
         node_key: &str,
         human_ratio: Option<f64>,
         bot_ratio: Option<f64>,
+        risk_score: Option<u32>,
     ) -> rusqlite::Result<()> {
         self.connection
             .lock()
             .expect("database mutex poisoned")
             .execute(
                 "INSERT INTO node_test_results
-                     (subscription_id, engine, node_key, human_ratio, bot_ratio)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                     (subscription_id, engine, node_key, human_ratio, bot_ratio, risk_score)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(subscription_id, engine, node_key) DO UPDATE SET
                      human_ratio = excluded.human_ratio,
                      bot_ratio = excluded.bot_ratio,
+                     risk_score = excluded.risk_score,
                      updated_at = CURRENT_TIMESTAMP",
-                params![subscription_id, engine, node_key, human_ratio, bot_ratio],
+                params![
+                    subscription_id,
+                    engine,
+                    node_key,
+                    human_ratio,
+                    bot_ratio,
+                    risk_score
+                ],
             )?;
         Ok(())
     }
@@ -1354,6 +1371,7 @@ fn migrate_node_test_results_engine(connection: &mut Connection) -> rusqlite::Re
              exit_region TEXT,
              human_ratio REAL,
              bot_ratio REAL,
+             risk_score INTEGER,
              download_mbps REAL,
              upload_mbps REAL,
              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1362,11 +1380,11 @@ fn migrate_node_test_results_engine(connection: &mut Connection) -> rusqlite::Re
          INSERT INTO node_test_results_with_engine
              (subscription_id, engine, node_key, latency_ms, latency_failed, packet_loss,
               exit_ip, exit_country_code, exit_country, exit_region, human_ratio, bot_ratio,
-              download_mbps, upload_mbps, updated_at)
+              risk_score, download_mbps, upload_mbps, updated_at)
          SELECT subscription_id, 'xray', node_key, latency_ms,
                 CASE WHEN latency_ms IS NULL THEN 1 ELSE latency_failed END,
                 packet_loss, exit_ip, exit_country_code, exit_country, exit_region,
-                human_ratio, bot_ratio, download_mbps, upload_mbps, updated_at
+                human_ratio, bot_ratio, risk_score, download_mbps, upload_mbps, updated_at
          FROM node_test_results;
          DROP TABLE node_test_results;
          ALTER TABLE node_test_results_with_engine RENAME TO node_test_results;",
@@ -1945,34 +1963,51 @@ mod tests {
             .record_node_latency(subscription_id, "xray", "node-a", Some(120), Some(0))
             .unwrap();
         database
-            .record_node_ippure(subscription_id, "xray", "node-a", Some(95.5), Some(4.5))
+            .record_node_ippure(
+                subscription_id,
+                "xray",
+                "node-a",
+                Some(95.5),
+                Some(4.5),
+                Some(12),
+            )
             .unwrap();
 
         let row = &database.node_test_results(subscription_id, "xray").unwrap()[0];
         assert_eq!(row.latency_ms, Some(120));
         assert_eq!(row.human_ratio, Some(95.5));
         assert_eq!(row.bot_ratio, Some(4.5));
+        assert_eq!(row.risk_score, Some(12));
 
         // A probe without a classification clears the ratios but keeps the
         // latency measured by the same run.
         database
-            .record_node_ippure(subscription_id, "xray", "node-a", None, None)
+            .record_node_ippure(subscription_id, "xray", "node-a", None, None, None)
             .unwrap();
         let row = &database.node_test_results(subscription_id, "xray").unwrap()[0];
         assert_eq!(row.latency_ms, Some(120));
         assert_eq!(row.human_ratio, None);
         assert_eq!(row.bot_ratio, None);
+        assert_eq!(row.risk_score, None);
 
         // A speed test on a node that never ran the latency probe creates a
         // row without a latency; that is not a latency failure.
         database
-            .record_node_ippure(subscription_id, "xray", "node-b", Some(60.0), Some(40.0))
+            .record_node_ippure(
+                subscription_id,
+                "xray",
+                "node-b",
+                Some(60.0),
+                Some(40.0),
+                Some(31),
+            )
             .unwrap();
         let rows = database.node_test_results(subscription_id, "xray").unwrap();
         let only_ippure = rows.iter().find(|row| row.node_key == "node-b").unwrap();
         assert_eq!(only_ippure.latency_ms, None);
         assert!(!only_ippure.latency_failed);
         assert_eq!(only_ippure.human_ratio, Some(60.0));
+        assert_eq!(only_ippure.risk_score, Some(31));
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //!
 //! A subscription can have several named failover groups. The node selected on
 //! the Proxies page is always the primary; the other nodes in the group are
-//! backups. Every node in the active group is periodically checked (latency,
-//! Google exit, Google ping, IPPure location/human ratio and DNS leak) and the
+//! backups. Every node in the active group is periodically checked with the
+//! same suite as the Network page's Test button (latency, Google exit, Google
+//! ping, IPPure location/human ratio, DNS leak and Service Access) and the
 //! results decide whether the primary is healthy enough to keep, or which
 //! backup should replace it.
 //!
@@ -40,7 +41,7 @@ use super::{
     network_test::{self, DnsLeakProvider, DnsLeakResult, DnsLeakVerdict, IppureResult},
     proxy_core::ProxyCoreService,
     proxy_test::{self, GoogleExitResult},
-    service_access,
+    service_access::{self, ServiceCheck, ServiceId},
     subscription_manager::{
         filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
     },
@@ -84,6 +85,9 @@ pub struct NodeProbe {
     pub bot_ratio: Option<f64>,
     /// DNS leak verdict; `None` when the check itself failed.
     pub dns_verdict: Option<DnsLeakVerdict>,
+    /// Service Access results, keyed by service; `None` when the check was not
+    /// selected.
+    pub services: Option<HashMap<ServiceId, Result<ServiceCheck, String>>>,
     // The full results are kept so they can be published to the shared store.
     pub google_exit: Option<GoogleExitResult>,
     pub ippure: Option<IppureResult>,
@@ -159,15 +163,17 @@ pub enum NodeCheck {
     GoogleConnectivity,
     Ippure,
     Dns,
+    Services,
 }
 
 impl NodeCheck {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Latency,
         Self::GoogleExit,
         Self::GoogleConnectivity,
         Self::Ippure,
         Self::Dns,
+        Self::Services,
     ];
 
     pub fn key(self) -> &'static str {
@@ -177,6 +183,7 @@ impl NodeCheck {
             Self::GoogleConnectivity => "google_connectivity",
             Self::Ippure => "ippure",
             Self::Dns => "dns",
+            Self::Services => "services",
         }
     }
 
@@ -187,6 +194,7 @@ impl NodeCheck {
             Self::GoogleConnectivity => "Google connectivity",
             Self::Ippure => "IPPure",
             Self::Dns => "DNS leak",
+            Self::Services => "Service Access",
         }
     }
 
@@ -197,6 +205,7 @@ impl NodeCheck {
             "google_connectivity" => Some(Self::GoogleConnectivity),
             "ippure" => Some(Self::Ippure),
             "dns" => Some(Self::Dns),
+            "services" | "service_access" => Some(Self::Services),
             _ => None,
         }
     }
@@ -208,13 +217,14 @@ impl NodeCheck {
             Self::GoogleConnectivity => 2,
             Self::Ippure => 3,
             Self::Dns => 4,
+            Self::Services => 5,
         }
     }
 }
 
 /// Multi-selection of the checks the periodic node test runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TestSelection([bool; 5]);
+pub struct TestSelection([bool; 6]);
 
 impl Default for TestSelection {
     fn default() -> Self {
@@ -223,8 +233,8 @@ impl Default for TestSelection {
 }
 
 impl TestSelection {
-    pub const ALL: Self = Self([true; 5]);
-    pub const NONE: Self = Self([false; 5]);
+    pub const ALL: Self = Self([true; 6]);
+    pub const NONE: Self = Self([false; 6]);
 
     pub fn contains(self, check: NodeCheck) -> bool {
         self.0[check.index()]
@@ -321,6 +331,7 @@ pub async fn run_failover_probes(
     mut data_revision: Signal<u64>,
     shared: SharedTestResults,
     dns_provider: Signal<DnsLeakProvider>,
+    services: Signal<Vec<ServiceId>>,
 ) {
     tokio::time::sleep(NODE_TEST_START_DELAY).await;
     let mut signature: Option<(i64, i64, Vec<String>, TestSelection)> = None;
@@ -358,6 +369,7 @@ pub async fn run_failover_probes(
                         selection,
                         shared,
                         (dns_provider)(),
+                        (services)(),
                     )
                     .await;
                     // Failover needs every measurement; a partial selection is
@@ -392,6 +404,7 @@ pub async fn run_failover_probes(
                         &mut data_revision,
                         shared,
                         dns_provider,
+                        services,
                         failures,
                     )
                     .await;
@@ -485,6 +498,7 @@ fn sync_failover_target(
 ///
 /// A dead node must not wait for the next measurement cycle, so two failed
 /// probes force a fresh full check and a failover decision.
+#[allow(clippy::too_many_arguments)]
 async fn connectivity_check(
     database: &Arc<Database>,
     proxy_core: &Arc<ProxyCoreService>,
@@ -492,6 +506,7 @@ async fn connectivity_check(
     data_revision: &mut Signal<u64>,
     shared: SharedTestResults,
     dns_provider: Signal<DnsLeakProvider>,
+    services: Signal<Vec<ServiceId>>,
     failures: u32,
 ) -> u32 {
     let Some(subscription) = database.selected_subscription().ok().flatten() else {
@@ -526,6 +541,7 @@ async fn connectivity_check(
                     TestSelection::ALL,
                     shared,
                     (dns_provider)(),
+                    (services)(),
                 )
                 .await;
                 // The running connection is confirmed dead, so move off the
@@ -781,6 +797,12 @@ fn publish_node_results(
                 None => Err("DNS leak check failed.".to_string()),
             });
         }
+        if selection.contains(NodeCheck::Services) {
+            results.services = match &probe.services {
+                Some(services) => Some(services.clone()),
+                None => Some(HashMap::new()),
+            };
+        }
     });
 }
 
@@ -789,6 +811,7 @@ fn publish_node_failure(
     key: &str,
     error: &str,
     selection: TestSelection,
+    services: &[ServiceId],
     shared: SharedTestResults,
 ) {
     if selection.contains(NodeCheck::Latency) {
@@ -818,6 +841,16 @@ fn publish_node_failure(
         if selection.contains(NodeCheck::Dns) {
             results.dns = Some(Err(error.to_string()));
         }
+        if selection.contains(NodeCheck::Services) {
+            // Mirror the Network page: a failed probe is recorded under every
+            // watched service so the rows show the failure instead of a blank.
+            results.services = Some(
+                services
+                    .iter()
+                    .map(|service| (*service, Err(error.to_string())))
+                    .collect(),
+            );
+        }
     });
 }
 
@@ -828,6 +861,7 @@ fn network_check(check: NodeCheck) -> NetworkCheck {
         NodeCheck::GoogleConnectivity => NetworkCheck::GooglePing,
         NodeCheck::Ippure => NetworkCheck::Ippure,
         NodeCheck::Dns => NetworkCheck::Dns,
+        NodeCheck::Services => NetworkCheck::Services,
     }
 }
 
@@ -961,6 +995,7 @@ fn probe_node(
     port: u16,
     selection: TestSelection,
     dns_provider: DnsLeakProvider,
+    services: Vec<ServiceId>,
 ) -> NodeProbe {
     let run_latency = selection.contains(NodeCheck::Latency);
     // The latency probe also reports the Google exit, so a separate exit probe
@@ -969,8 +1004,9 @@ fn probe_node(
     let run_ping = selection.contains(NodeCheck::GoogleConnectivity);
     let run_ippure = selection.contains(NodeCheck::Ippure);
     let run_dns = selection.contains(NodeCheck::Dns);
+    let run_services = selection.contains(NodeCheck::Services);
 
-    let (latency, exit, ping, ippure, dns) = runtime.block_on(async move {
+    let (latency, exit, ping, ippure, dns, service_checks) = runtime.block_on(async move {
         let latency = async {
             if !run_latency {
                 return None;
@@ -1001,7 +1037,29 @@ fn probe_node(
             }
             network_test::test_dns_leak(port, dns_provider).await.ok()
         };
-        tokio::join!(latency, exit, ping, ippure, dns)
+        // Same as the Network page's Service Access button: every watched
+        // service is probed concurrently through the node.
+        let services = async move {
+            if !run_services {
+                return None;
+            }
+            let handles = services
+                .into_iter()
+                .map(|service| {
+                    tokio::spawn(async move {
+                        (service, service_access::test_service(port, service).await)
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut checks = HashMap::new();
+            for handle in handles {
+                if let Ok((service, outcome)) = handle.await {
+                    checks.insert(service, outcome);
+                }
+            }
+            Some(checks)
+        };
+        tokio::join!(latency, exit, ping, ippure, dns, services)
     });
 
     let mut probe = NodeProbe::default();
@@ -1029,6 +1087,7 @@ fn probe_node(
         probe.dns_verdict = Some(data.verdict(probe.exit_country.as_deref()));
         probe.dns = Some(data);
     }
+    probe.services = service_checks;
     probe
 }
 
@@ -1045,6 +1104,7 @@ async fn test_nodes(
     selection: TestSelection,
     shared: SharedTestResults,
     dns_provider: DnsLeakProvider,
+    services: Vec<ServiceId>,
 ) -> HashMap<String, NodeProbe> {
     let mut results = HashMap::new();
     if selection.is_empty() {
@@ -1080,6 +1140,7 @@ async fn test_nodes(
     // running the whole group after the store was reset.
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = Arc::clone(&cancelled);
+    let worker_services = services.clone();
     let worker = tokio::task::spawn_blocking(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1093,9 +1154,15 @@ async fn test_nodes(
             }
             let outcome = match service.start_temporary_core(&database, &subscription, &key) {
                 Ok(core) => {
-                    let probe = core
-                        .socks_port()
-                        .map(|port| probe_node(&runtime, port, selection, dns_provider));
+                    let probe = core.socks_port().map(|port| {
+                        probe_node(
+                            &runtime,
+                            port,
+                            selection,
+                            dns_provider,
+                            worker_services.clone(),
+                        )
+                    });
                     // Keep the temporary core alive until the checks finish.
                     drop(core);
                     probe.ok_or_else(|| "The test core did not expose a SOCKS inbound.".to_string())
@@ -1118,15 +1185,17 @@ async fn test_nodes(
             Ok(probe) => {
                 publish_node_results(&key, &probe, selection, shared);
                 if selection.contains(NodeCheck::Ippure) {
-                    let (human, bot) = probe.ippure.as_ref().map_or((None, None), |ippure| {
-                        (ippure.human_ratio, ippure.bot_ratio)
-                    });
+                    let (human, bot, risk) =
+                        probe.ippure.as_ref().map_or((None, None, None), |ippure| {
+                            (ippure.human_ratio, ippure.bot_ratio, ippure.risk_score)
+                        });
                     let _ = persist_database.record_node_ippure(
                         subscription_id,
                         &engine,
                         &key,
                         human,
                         bot,
+                        risk,
                     );
                 }
                 if let Some(exit) = probe.google_exit.as_ref() {
@@ -1143,12 +1212,13 @@ async fn test_nodes(
                 results.insert(key.clone(), probe);
             }
             Err(error) => {
-                publish_node_failure(&key, &error, selection, shared);
+                publish_node_failure(&key, &error, selection, &services, shared);
                 if selection.contains(NodeCheck::Ippure) {
                     let _ = persist_database.record_node_ippure(
                         subscription_id,
                         &engine,
                         &key,
+                        None,
                         None,
                         None,
                     );
@@ -1223,6 +1293,7 @@ mod tests {
             human_ratio: Some(human),
             bot_ratio: Some(100.0 - human),
             dns_verdict: Some(DnsLeakVerdict::Protected),
+            services: None,
             google_exit: None,
             ippure: None,
             dns: None,

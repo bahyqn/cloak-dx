@@ -181,6 +181,8 @@ pub struct SpeedTestResult {
     /// classification probe succeeded.
     pub human_ratio: Option<f64>,
     pub bot_ratio: Option<f64>,
+    /// IPPure's risk coefficient for the exit, 0-100.
+    pub risk_score: Option<u32>,
     /// Quality grades for the site that produced the measurement.
     pub quality: Option<SpeedTestQuality>,
 }
@@ -533,6 +535,7 @@ pub(crate) async fn test_speed_with_cancel(
         upload_mbps,
         human_ratio: ippure.as_ref().and_then(|result| result.human_ratio),
         bot_ratio: ippure.as_ref().and_then(|result| result.bot_ratio),
+        risk_score: ippure.as_ref().and_then(|result| result.risk_score),
         quality,
     })
 }

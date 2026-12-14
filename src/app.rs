@@ -232,6 +232,7 @@ pub fn App() -> Element {
             data_revision,
             shared_results,
             network_provider,
+            services,
         ));
     });
 

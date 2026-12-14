@@ -1136,9 +1136,9 @@ pub(crate) fn publish_ippure(
     shared: SharedTestResults,
     persist: Option<&NodeResultPersistence>,
 ) {
-    let (human, bot) = match result {
-        Ok(ippure) => (ippure.human_ratio, ippure.bot_ratio),
-        Err(_) => (None, None),
+    let (human, bot, risk) = match result {
+        Ok(ippure) => (ippure.human_ratio, ippure.bot_ratio, ippure.risk_score),
+        Err(_) => (None, None, None),
     };
     let mut human_ratios = shared.human_ratios;
     let mut bot_ratios = shared.bot_ratios;
@@ -1169,6 +1169,7 @@ pub(crate) fn publish_ippure(
             node_key,
             human,
             bot,
+            risk,
         );
     }
 }
