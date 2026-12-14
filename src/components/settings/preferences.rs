@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::{
+    components::select::{Select, SelectOption},
     i18n::{I18n, Language},
     services::{
         database::Database,
@@ -86,17 +87,16 @@ pub(super) fn PreferencesSettings() -> Element {
                     label { "{i18n.t(\"Theme\")}" }
                     span { "{i18n.t(\"Colour scheme for the app window\")}" }
                 }
-                select {
+                Select {
                     class: "setting-select",
-                    value: "{theme().key()}",
-                    onchange: move |event| theme.set(Theme::from_key(&event.value())),
-                    for theme_option in Theme::ALL {
-                        option {
-                            value: "{theme_option.key()}",
-                            selected: theme() == theme_option,
-                            "{i18n.t(theme_option.label())}"
-                        }
-                    }
+                    value: theme().key().to_string(),
+                    options: Theme::ALL
+                        .iter()
+                        .map(|theme_option| {
+                            SelectOption::new(theme_option.key(), i18n.t(theme_option.label()))
+                        })
+                        .collect::<Vec<_>>(),
+                    onchange: move |value: String| theme.set(Theme::from_key(&value)),
                 }
             }
             div { class: "setting-item",
@@ -104,17 +104,14 @@ pub(super) fn PreferencesSettings() -> Element {
                     label { "{i18n.t(\"Language\")}" }
                     span { "{i18n.t(\"Language of the interface\")}" }
                 }
-                select {
+                Select {
                     class: "setting-select",
-                    value: "{i18n.language().key()}",
-                    onchange: move |event| i18n.set_language(Language::from_key(&event.value())),
-                    for language in Language::ALL {
-                        option {
-                            value: "{language.key()}",
-                            selected: i18n.language() == language,
-                            "{language.label()}"
-                        }
-                    }
+                    value: i18n.language().key().to_string(),
+                    options: Language::ALL
+                        .iter()
+                        .map(|language| SelectOption::new(language.key(), language.label()))
+                        .collect::<Vec<_>>(),
+                    onchange: move |value: String| i18n.set_language(Language::from_key(&value)),
                 }
             }
 

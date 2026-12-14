@@ -9,6 +9,7 @@ use std::{
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::components::proxies::{apply_speed_result, ProxyTestUi, TestKind};
+use crate::components::select::{Select, SelectOption};
 use crate::i18n::I18n;
 use crate::services::{
     app_log::{AppLog, LogLevel},
@@ -510,29 +511,32 @@ pub fn NetworkPage() -> Element {
                 h2 { class: "page-title", "{i18n.t(\"Network\")}" }
                 div { class: "settings-header-actions",
                     div { class: "network-node-picker",
-                        select {
+                        Select {
                             id: "network-node-select",
                             class: "proxy-sort-select network-node-select",
                             title: i18n.t("Node to test"),
-                            "aria-label": i18n.t("Node to test"),
+                            aria_label: i18n.t("Node to test"),
                             disabled: nodes.is_empty() || any_running || speed_busy,
-                            value: "{selected_key}",
-                            onchange: move |event| {
+                            value: selected_key.clone(),
+                            placeholder: i18n.t("No active node").to_string(),
+                            options: if nodes.is_empty() {
+                                vec![SelectOption::new("", i18n.t("No active node"))]
+                            } else {
+                                nodes
+                                    .iter()
+                                    .map(|node| {
+                                        SelectOption::new(
+                                            subscription_node_key(node),
+                                            node.name.clone(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            },
+                            onchange: move |value: String| {
                                 // Results stay keyed by node, so switching the
                                 // selector shows that node's last measurements.
-                                picked_node.set(event.value());
+                                picked_node.set(value);
                             },
-                            if nodes.is_empty() {
-                                option { value: "", selected: true, "{i18n.t(\"No active node\")}" }
-                            } else {
-                                for node in nodes.iter() {
-                                    option {
-                                        value: "{subscription_node_key(node)}",
-                                        selected: subscription_node_key(node) == selected_key,
-                                        "{node.name}"
-                                    }
-                                }
-                            }
                         }
                         p { class: "settings-hint network-running-node",
                             i { class: "fa-solid fa-satellite-dish" }
@@ -700,14 +704,18 @@ pub fn NetworkPage() -> Element {
                             "{i18n.t(\"IP Check\")}"
                         }
                         div { class: "network-card-actions",
-                            select {
+                            Select {
                                 class: "dns-provider-select",
-                                title: "{i18n.t(\"IP check site\")}",
-                                "aria-label": "{i18n.t(\"IP check site\")}",
-                                value: ip_provider().value(),
+                                title: i18n.t("IP check site"),
+                                aria_label: i18n.t("IP check site"),
+                                value: ip_provider().value().to_string(),
                                 disabled: ippure_running,
-                                onchange: move |event| {
-                                    let next = IpCheckProvider::from_value(&event.value());
+                                options: IpCheckProvider::ALL
+                                    .iter()
+                                    .map(|site| SelectOption::new(site.value(), site.label()))
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
+                                    let next = IpCheckProvider::from_value(&value);
                                     if next != ip_provider() {
                                         ip_provider.set(next);
                                         // The stored result was measured with
@@ -719,13 +727,6 @@ pub fn NetworkPage() -> Element {
                                         }
                                     }
                                 },
-                                for site in IpCheckProvider::ALL {
-                                    option {
-                                        value: site.value(),
-                                        selected: ip_provider() == site,
-                                        "{site.label()}"
-                                    }
-                                }
                             }
                             button {
                                 class: "btn-secondary small",
@@ -767,14 +768,18 @@ pub fn NetworkPage() -> Element {
                             "{i18n.t(\"Speed Test\")}"
                         }
                         div { class: "network-card-actions speed-card-actions",
-                            select {
+                            Select {
                                 class: "dns-provider-select",
-                                title: "{i18n.t(\"Speed test site\")}",
-                                "aria-label": "{i18n.t(\"Speed test site\")}",
-                                value: speed_provider().value(),
+                                title: i18n.t("Speed test site"),
+                                aria_label: i18n.t("Speed test site"),
+                                value: speed_provider().value().to_string(),
                                 disabled: speed_busy,
-                                onchange: move |event| {
-                                    let next = SpeedTestProvider::from_value(&event.value());
+                                options: SpeedTestProvider::ALL
+                                    .iter()
+                                    .map(|site| SelectOption::new(site.value(), site.label()))
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
+                                    let next = SpeedTestProvider::from_value(&value);
                                     if next != speed_provider() {
                                         speed_provider.set(next);
                                         let _ = proxy_test::set_speed_test_provider(
@@ -783,13 +788,6 @@ pub fn NetworkPage() -> Element {
                                         );
                                     }
                                 },
-                                for site in SpeedTestProvider::ALL {
-                                    option {
-                                        value: site.value(),
-                                        selected: speed_provider() == site,
-                                        "{site.label()}"
-                                    }
-                                }
                             }
                             div { class: "speed-card-buttons",
                                 button {
@@ -892,14 +890,24 @@ pub fn NetworkPage() -> Element {
                             "{i18n.t(\"DNS Leak\")}"
                         }
                         div { class: "network-card-actions",
-                            select {
+                            Select {
                                 class: "dns-provider-select",
-                                title: "{i18n.t(\"DNS leak check provider\")}",
-                                "aria-label": "{i18n.t(\"DNS leak check provider\")}",
-                                value: provider().value(),
+                                title: i18n.t("DNS leak check provider"),
+                                aria_label: i18n.t("DNS leak check provider"),
+                                value: provider().value().to_string(),
                                 disabled: dns_running,
-                                onchange: move |event| {
-                                    let next = DnsLeakProvider::from_value(&event.value());
+                                options: vec![
+                                    SelectOption::new(
+                                        DnsLeakProvider::Ipleak.value(),
+                                        "https://ipleak.net/",
+                                    ),
+                                    SelectOption::new(
+                                        DnsLeakProvider::BrowserLeaks.value(),
+                                        "https://browserleaks.com/dns",
+                                    ),
+                                ],
+                                onchange: move |value: String| {
+                                    let next = DnsLeakProvider::from_value(&value);
                                     if next != provider() {
                                         provider.set(next);
                                         // The stored verdict was measured with
@@ -911,16 +919,6 @@ pub fn NetworkPage() -> Element {
                                         }
                                     }
                                 },
-                                option {
-                                    value: DnsLeakProvider::Ipleak.value(),
-                                    selected: provider() == DnsLeakProvider::Ipleak,
-                                    "https://ipleak.net/"
-                                }
-                                option {
-                                    value: DnsLeakProvider::BrowserLeaks.value(),
-                                    selected: provider() == DnsLeakProvider::BrowserLeaks,
-                                    "https://browserleaks.com/dns"
-                                }
                             }
                             button {
                                 class: "btn-secondary small",

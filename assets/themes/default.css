@@ -2520,3 +2520,219 @@ button.status-indicator:hover .status-power {
     gap: 8px;
     flex-shrink: 0;
 }
+
+/* ---------------------------------------------------------------- Dropdown */
+
+/* Custom single-choice dropdown (`components::select::Select`). The trigger
+   reuses the old native-select classes for sizing and padding, but draws its
+   own caret and option list so no OS widget leaks into the theme. */
+.app-select {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    vertical-align: middle;
+}
+
+.app-select-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding-right: 12px;
+    text-align: left;
+    background-image: none;
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    cursor: pointer;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.app-select-trigger:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.app-select-label {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.app-select-caret {
+    flex: 0 0 auto;
+    margin-left: auto;
+    font-size: 0.62rem;
+    color: var(--text-secondary);
+    transition: transform 0.2s ease;
+}
+
+.app-select.open .app-select-caret {
+    transform: rotate(180deg);
+}
+
+.app-select.open .app-select-trigger,
+.app-select-trigger:focus-visible {
+    border-color: var(--accent-color);
+    box-shadow: 0 0 10px var(--accent-glow);
+    outline: none;
+}
+
+.app-select-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+}
+
+.app-select-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 910;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-sizing: border-box;
+    width: max-content;
+    min-width: 100%;
+    max-width: min(460px, 80vw);
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 6px;
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    background: var(--app-select-menu-bg);
+    box-shadow: var(--app-select-shadow);
+    backdrop-filter: blur(12px);
+}
+
+/* The menu stays hidden for the one frame it takes to measure whether it fits
+   below the trigger, so it never appears on the wrong side first. */
+.app-select-menu.is-measuring {
+    visibility: hidden;
+}
+
+/* Near the bottom of the window the list flips above the trigger. */
+.app-select-menu.drop-up {
+    top: auto;
+    bottom: calc(100% + 6px);
+}
+
+.app-select-menu:not(.is-measuring) {
+    animation: app-select-in 0.14s ease-out;
+}
+
+.app-select-menu.drop-up:not(.is-measuring) {
+    animation-name: app-select-in-up;
+}
+
+@keyframes app-select-in {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes app-select-in-up {
+    from {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.app-select-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-family);
+    font-size: 0.85rem;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.app-select-option:hover {
+    background: var(--app-select-hover-bg);
+}
+
+.app-select-option.selected {
+    background: var(--app-select-selected-bg);
+    color: var(--accent-color);
+}
+
+.app-select-option-label {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.app-select-option.selected .app-select-option-label {
+    font-weight: 600;
+}
+
+.app-select-check {
+    flex: 0 0 auto;
+    margin-left: auto;
+    font-size: 0.7rem;
+    color: var(--accent-color);
+}
+
+/* The failover add-row selector takes the remaining width next to its button. */
+.failover-add-row > .app-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 520px;
+}
+
+.failover-add-row > .app-select .app-select-trigger {
+    width: 100%;
+}
+
+/* The Network header node picker keeps the same width window as before. */
+.network-node-picker > .app-select {
+    min-width: 220px;
+    max-width: 360px;
+}
+
+.network-node-picker > .app-select .app-select-trigger {
+    width: 100%;
+}
+
+/* Card action selects stay inside the card even with long provider labels. */
+.network-card-actions > .app-select {
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* A fixed backdrop only covers the window when its ancestors stop creating a
+   containing block. Settings cards use `backdrop-filter` and setting rows
+   translate on hover, so neutralise both while their dropdown is open and
+   lift the card above its siblings. */
+.card:has(.app-select.open) {
+    position: relative;
+    z-index: 920;
+    backdrop-filter: none;
+}
+
+.setting-item:has(.app-select.open) {
+    transform: none;
+}

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
+    components::select::{Select, SelectOption},
     i18n::I18n,
     services::{
         database::Database,
@@ -198,21 +199,18 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                             label { "{i18n.t(\"Log level\")}" }
                             span { "{i18n.t(\"Verbosity written to the core log\")}" }
                         }
-                        select {
+                        Select {
                             class: "setting-select",
-                            value: "{current.log_level}",
-                            onchange: move |event| {
+                            value: current.log_level.clone(),
+                            options: LOG_LEVELS
+                                .iter()
+                                .map(|level| SelectOption::new(*level, *level))
+                                .collect::<Vec<_>>(),
+                            onchange: move |value: String| {
                                 let mut next = settings();
-                                next.log_level = event.value();
+                                next.log_level = value;
                                 persist.call(next);
                             },
-                            for level in LOG_LEVELS {
-                                option {
-                                    value: "{level}",
-                                    selected: current.log_level == *level,
-                                    "{level}"
-                                }
-                            }
                         }
                     }
                     div { class: "setting-item",
@@ -419,21 +417,20 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                             label { "{i18n.t(\"Routing mode\")}" }
                             span { "{i18n.t(\"Rule follows the routing rules below, Global proxies every connection, Direct disables the proxy\")}" }
                         }
-                        select {
+                        Select {
                             class: "setting-select",
-                            value: "{current.routing_mode}",
-                            onchange: move |event| {
+                            value: current.routing_mode.clone(),
+                            options: ROUTING_MODES
+                                .iter()
+                                .map(|mode| {
+                                    SelectOption::new(*mode, i18n.t(routing_mode_label(mode)))
+                                })
+                                .collect::<Vec<_>>(),
+                            onchange: move |value: String| {
                                 let mut next = settings();
-                                next.routing_mode = event.value();
+                                next.routing_mode = value;
                                 persist.call(next);
                             },
-                            for mode in ROUTING_MODES {
-                                option {
-                                    value: "{mode}",
-                                    selected: current.routing_mode == *mode,
-                                    "{i18n.t(routing_mode_label(mode))}"
-                                }
-                            }
                         }
                     }
 
@@ -542,21 +539,23 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                             label { "{i18n.t(\"DNS strategy\")}" }
                             span { "{i18n.t(\"Which address family sing-box prefers when a domain has both A and AAAA records\")}" }
                         }
-                        select {
+                        Select {
                             class: "setting-select",
-                            value: "{current.dns_strategy}",
-                            onchange: move |event| {
+                            value: current.dns_strategy.clone(),
+                            options: DNS_STRATEGIES
+                                .iter()
+                                .map(|strategy| {
+                                    SelectOption::new(
+                                        *strategy,
+                                        i18n.t(dns_strategy_label(strategy)),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                            onchange: move |value: String| {
                                 let mut next = settings();
-                                next.dns_strategy = event.value();
+                                next.dns_strategy = value;
                                 persist.call(next);
                             },
-                            for strategy in DNS_STRATEGIES {
-                                option {
-                                    value: "{strategy}",
-                                    selected: current.dns_strategy == *strategy,
-                                    "{i18n.t(dns_strategy_label(strategy))}"
-                                }
-                            }
                         }
                     }
 
@@ -741,24 +740,20 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                 label { "MTU" }
                                 span { "{i18n.t(\"Maximum packet size on the interface\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.tun_mtu}",
-                                onchange: move |event| {
+                                value: current.tun_mtu.to_string(),
+                                options: TUN_MTU_OPTIONS
+                                    .iter()
+                                    .map(|mtu| SelectOption::new(mtu.to_string(), mtu.to_string()))
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.tun_mtu = event
-                                        .value()
+                                    next.tun_mtu = value
                                         .parse()
                                         .unwrap_or_else(|_| settings().tun_mtu);
                                     persist.call(next);
                                 },
-                                for mtu in TUN_MTU_OPTIONS {
-                                    option {
-                                        value: "{mtu}",
-                                        selected: current.tun_mtu == *mtu,
-                                        "{mtu}"
-                                    }
-                                }
                             }
                         }
                         div { class: "setting-item",
@@ -783,21 +778,20 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                 label { "{i18n.t(\"Stack\")}" }
                                 span { "{i18n.t(\"Network stack implementation\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.tun_stack}",
-                                onchange: move |event| {
+                                value: current.tun_stack.clone(),
+                                options: TUN_STACKS
+                                    .iter()
+                                    .map(|stack| {
+                                        SelectOption::new(*stack, i18n.t(stack_label(stack)))
+                                    })
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.tun_stack = event.value();
+                                    next.tun_stack = value;
                                     persist.call(next);
                                 },
-                                for stack in TUN_STACKS {
-                                    option {
-                                        value: "{stack}",
-                                        selected: current.tun_stack == *stack,
-                                        "{i18n.t(stack_label(stack))}"
-                                    }
-                                }
                             }
                         }
                         div { class: "setting-item",
@@ -923,21 +917,23 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                 label { "{i18n.t(\"Protocol\")}" }
                                 span { "{i18n.t(\"Multiplex protocol used with the server\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.mux_protocol}",
-                                onchange: move |event| {
+                                value: current.mux_protocol.clone(),
+                                options: MULTIPLEX_PROTOCOLS
+                                    .iter()
+                                    .map(|protocol| {
+                                        SelectOption::new(
+                                            *protocol,
+                                            i18n.t(multiplex_protocol_label(protocol)),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.mux_protocol = event.value();
+                                    next.mux_protocol = value;
                                     persist.call(next);
                                 },
-                                for protocol in MULTIPLEX_PROTOCOLS {
-                                    option {
-                                        value: "{protocol}",
-                                        selected: current.mux_protocol == *protocol,
-                                        "{i18n.t(multiplex_protocol_label(protocol))}"
-                                    }
-                                }
                             }
                         }
                         div { class: "setting-item",
@@ -945,24 +941,25 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                 label { "{i18n.t(\"Max connections\")}" }
                                 span { "{i18n.t(\"Maximum number of multiplexed connections kept open\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.mux_max_connections}",
-                                onchange: move |event| {
+                                value: current.mux_max_connections.to_string(),
+                                options: MUX_MAX_CONNECTIONS_OPTIONS
+                                    .iter()
+                                    .map(|connections| {
+                                        SelectOption::new(
+                                            connections.to_string(),
+                                            connections.to_string(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.mux_max_connections = event
-                                        .value()
+                                    next.mux_max_connections = value
                                         .parse()
                                         .unwrap_or_else(|_| settings().mux_max_connections);
                                     persist.call(next);
                                 },
-                                for connections in MUX_MAX_CONNECTIONS_OPTIONS {
-                                    option {
-                                        value: "{connections}",
-                                        selected: current.mux_max_connections == *connections,
-                                        "{connections}"
-                                    }
-                                }
                             }
                         }
                         div { class: "setting-item",

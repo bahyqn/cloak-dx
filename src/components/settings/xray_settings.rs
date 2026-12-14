@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
+use crate::components::select::{Select, SelectOption};
 use crate::i18n::I18n;
 use crate::services::{
     database::Database,
@@ -331,22 +332,19 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                             label { "{i18n.t(\"Log level\")}" }
                             span { "{i18n.t(\"Verbosity written to the core log\")}" }
                         }
-                        select {
+                        Select {
                             class: "setting-select",
-                            value: "{current.log_level}",
+                            value: current.log_level.clone(),
                             disabled: busy(),
-                            onchange: move |event| {
+                            options: LOG_LEVELS
+                                .iter()
+                                .map(|level| SelectOption::new(*level, *level))
+                                .collect::<Vec<_>>(),
+                            onchange: move |value: String| {
                                 let mut next = settings();
-                                next.log_level = event.value();
+                                next.log_level = value;
                                 persist.call(next);
                             },
-                            for level in LOG_LEVELS {
-                                option {
-                                    value: "{level}",
-                                    selected: current.log_level == *level,
-                                    "{level}"
-                                }
-                            }
                         }
                     }
 
@@ -376,30 +374,26 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 label { "{i18n.t(\"Mux concurrency\")}" }
                                 span { "{i18n.t(\"Maximum simultaneous multiplexed streams\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.mux_concurrency}",
+                                value: current.mux_concurrency.to_string(),
                                 disabled: busy(),
-                                onchange: move |event| {
+                                options: MUX_CONCURRENCY_OPTIONS
+                                    .iter()
+                                    .map(|concurrency| {
+                                        SelectOption::new(
+                                            concurrency.to_string(),
+                                            concurrency.to_string(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.mux_concurrency = event
-                                        .value()
+                                    next.mux_concurrency = value
                                         .parse()
                                         .unwrap_or_else(|_| settings().mux_concurrency);
                                     persist.call(next);
                                 },
-                                // Dioxus applies the select's `value` before
-                                // its options are mounted, so on the first
-                                // render no option would match. Marking the
-                                // stored choice keeps it selected when the
-                                // panel opens and after a restart.
-                                for concurrency in MUX_CONCURRENCY_OPTIONS {
-                                    option {
-                                        value: "{concurrency}",
-                                        selected: current.mux_concurrency == *concurrency,
-                                        "{concurrency}"
-                                    }
-                                }
                             }
                         }
                         div { class: "setting-item",
@@ -407,25 +401,26 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 label { "{i18n.t(\"XUDP concurrency\")}" }
                                 span { "{i18n.t(\"UDP sessions multiplexed over one connection. 0 disables XUDP.\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.mux_xudp_concurrency}",
+                                value: current.mux_xudp_concurrency.to_string(),
                                 disabled: busy(),
-                                onchange: move |event| {
+                                options: MUX_XUDP_CONCURRENCY_OPTIONS
+                                    .iter()
+                                    .map(|concurrency| {
+                                        SelectOption::new(
+                                            concurrency.to_string(),
+                                            concurrency.to_string(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.mux_xudp_concurrency = event
-                                        .value()
+                                    next.mux_xudp_concurrency = value
                                         .parse()
                                         .unwrap_or_else(|_| settings().mux_xudp_concurrency);
                                     persist.call(next);
                                 },
-                                for concurrency in MUX_XUDP_CONCURRENCY_OPTIONS {
-                                    option {
-                                        value: "{concurrency}",
-                                        selected: current.mux_xudp_concurrency == *concurrency,
-                                        "{concurrency}"
-                                    }
-                                }
                             }
                         }
                         if current.mux_xudp_concurrency > 0 {
@@ -434,22 +429,24 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                     label { "{i18n.t(\"QUIC (UDP 443) via mux\")}" }
                                     span { "{i18n.t(\"Reject asks apps to fall back to TCP, allow tunnels QUIC, skip bypasses mux for it\")}" }
                                 }
-                                select {
+                                Select {
                                     class: "setting-select",
-                                    value: "{current.mux_proxy_udp443}",
+                                    value: current.mux_proxy_udp443.clone(),
                                     disabled: busy(),
-                                    onchange: move |event| {
+                                    options: MUX_PROXY_UDP443_OPTIONS
+                                        .iter()
+                                        .map(|policy| {
+                                            SelectOption::new(
+                                                *policy,
+                                                i18n.t(mux_udp443_label(policy)),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>(),
+                                    onchange: move |value: String| {
                                         let mut next = settings();
-                                        next.mux_proxy_udp443 = event.value();
+                                        next.mux_proxy_udp443 = value;
                                         persist.call(next);
                                     },
-                                    for policy in MUX_PROXY_UDP443_OPTIONS {
-                                        option {
-                                            value: "{policy}",
-                                            selected: current.mux_proxy_udp443 == *policy,
-                                            "{i18n.t(mux_udp443_label(policy))}"
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -775,22 +772,19 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                             label { "{i18n.t(\"Domain strategy\")}" }
                             span { "{i18n.t(\"When Xray resolves a destination while routing\")}" }
                         }
-                        select {
+                        Select {
                             class: "setting-select",
-                            value: "{current.domain_strategy}",
+                            value: current.domain_strategy.clone(),
                             disabled: busy(),
-                            onchange: move |event| {
+                            options: DOMAIN_STRATEGIES
+                                .iter()
+                                .map(|strategy| SelectOption::new(*strategy, *strategy))
+                                .collect::<Vec<_>>(),
+                            onchange: move |value: String| {
                                 let mut next = settings();
-                                next.domain_strategy = event.value();
+                                next.domain_strategy = value;
                                 persist.call(next);
                             },
-                            for strategy in DOMAIN_STRATEGIES {
-                                option {
-                                    value: "{strategy}",
-                                    selected: current.domain_strategy == *strategy,
-                                    "{strategy}"
-                                }
-                            }
                         }
                     }
                     p { class: "settings-hint",
@@ -926,25 +920,23 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 label { "{i18n.t(\"Pool size\")}" }
                                 span { "{i18n.t(\"Maximum number of cached fake mappings\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.fake_dns_pool_size}",
+                                value: current.fake_dns_pool_size.to_string(),
                                 disabled: busy(),
-                                onchange: move |event| {
+                                options: FAKE_DNS_POOL_SIZE_OPTIONS
+                                    .iter()
+                                    .map(|size| {
+                                        SelectOption::new(size.to_string(), size.to_string())
+                                    })
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.fake_dns_pool_size = event
-                                        .value()
+                                    next.fake_dns_pool_size = value
                                         .parse()
                                         .unwrap_or_else(|_| settings().fake_dns_pool_size);
                                     persist.call(next);
                                 },
-                                for size in FAKE_DNS_POOL_SIZE_OPTIONS {
-                                    option {
-                                        value: "{size}",
-                                        selected: current.fake_dns_pool_size == *size,
-                                        "{size}"
-                                    }
-                                }
                             }
                         }
                         p { class: "settings-hint",
@@ -1068,25 +1060,21 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 label { "MTU" }
                                 span { "{i18n.t(\"Maximum packet size on the interface\")}" }
                             }
-                            select {
+                            Select {
                                 class: "setting-select",
-                                value: "{current.tun_mtu}",
+                                value: current.tun_mtu.to_string(),
                                 disabled: busy(),
-                                onchange: move |event| {
+                                options: TUN_MTU_OPTIONS
+                                    .iter()
+                                    .map(|mtu| SelectOption::new(mtu.to_string(), mtu.to_string()))
+                                    .collect::<Vec<_>>(),
+                                onchange: move |value: String| {
                                     let mut next = settings();
-                                    next.tun_mtu = event
-                                        .value()
+                                    next.tun_mtu = value
                                         .parse()
                                         .unwrap_or_else(|_| settings().tun_mtu);
                                     persist.call(next);
                                 },
-                                for mtu in TUN_MTU_OPTIONS {
-                                    option {
-                                        value: "{mtu}",
-                                        selected: current.tun_mtu == *mtu,
-                                        "{mtu}"
-                                    }
-                                }
                             }
                         }
                         div { class: "setting-item",
@@ -1367,22 +1355,24 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                             label { "{i18n.t(\"TCP congestion control\")}" }
                             span { "{i18n.t(\"Linux only. BBR is usually the best choice on modern kernels.\")}" }
                         }
-                        select {
+                        Select {
                             class: "setting-select",
-                            value: "{current.sockopt_tcpcongestion}",
+                            value: current.sockopt_tcpcongestion.clone(),
                             disabled: busy(),
-                            onchange: move |event| {
+                            options: TCP_CONGESTION_OPTIONS
+                                .iter()
+                                .map(|congestion| {
+                                    SelectOption::new(
+                                        *congestion,
+                                        i18n.t(congestion_label(congestion)),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                            onchange: move |value: String| {
                                 let mut next = settings();
-                                next.sockopt_tcpcongestion = event.value();
+                                next.sockopt_tcpcongestion = value;
                                 persist.call(next);
                             },
-                            for congestion in TCP_CONGESTION_OPTIONS {
-                                option {
-                                    value: "{congestion}",
-                                    selected: current.sockopt_tcpcongestion == *congestion,
-                                    "{i18n.t(congestion_label(congestion))}"
-                                }
-                            }
                         }
                     }
 

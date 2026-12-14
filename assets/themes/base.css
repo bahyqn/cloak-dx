@@ -11,6 +11,11 @@
     --warning-color: #f59e0b;
     --danger-color: #ef4444;
     --font-family: "Inter", sans-serif;
+    /* Shared dropdown palette; the GNOME theme overrides these. */
+    --app-select-menu-bg: #1a1a1a;
+    --app-select-hover-bg: rgba(255, 255, 255, 0.08);
+    --app-select-selected-bg: rgba(59, 130, 246, 0.18);
+    --app-select-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
 }
 
 * {

@@ -19,6 +19,7 @@ use crate::components::{
         NodeResultPersistence, ProbeTarget,
     },
     proxies::{start_test_run_with_i18n, ProxyTestUi, TestKind},
+    select::{Select, SelectOption},
 };
 use crate::i18n::I18n;
 use crate::services::{
@@ -767,20 +768,22 @@ pub fn FailoverPage() -> Element {
                                 }
                             } else {
                                 i { class: "fa-solid fa-plus failover-add-icon" }
-                                select {
+                                Select {
                                     id: "failover-node-select",
                                     class: "proxy-sort-select failover-node-select",
                                     title: i18n.t("Node to add to the failover chain"),
-                                    "aria-label": i18n.t("Node to add to the failover chain"),
-                                    value: "{add_key}",
-                                    onchange: move |event| picked.set(event.value()),
-                                    for node in available.iter() {
-                                        option {
-                                            value: "{subscription_node_key(node)}",
-                                            selected: subscription_node_key(node) == add_key,
-                                            "{node.name}"
-                                        }
-                                    }
+                                    aria_label: i18n.t("Node to add to the failover chain"),
+                                    value: add_key.clone(),
+                                    options: available
+                                        .iter()
+                                        .map(|node| {
+                                            SelectOption::new(
+                                                subscription_node_key(node),
+                                                node.name.clone(),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>(),
+                                    onchange: move |value: String| picked.set(value),
                                 }
                                 button {
                                     class: "btn-secondary",

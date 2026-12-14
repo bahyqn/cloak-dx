@@ -12,6 +12,7 @@ use std::{
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
+    components::select::{Select, SelectOption},
     i18n::I18n,
     services::{
         app_log::{AppLog, LogLevel},
@@ -674,47 +675,37 @@ pub fn ProxiesPage() -> Element {
                 h2 { class: "page-title", "{i18n.t(\"Proxy Nodes\")}" }
                 div { class: "toolbar",
                     if !engine_choices.is_empty() {
-                        select {
+                        Select {
                             id: "proxy-engine-select",
                             class: "proxy-sort-select",
                             title: i18n.t("Switch proxy core"),
-                            "aria-label": i18n.t("Switch proxy core"),
+                            aria_label: i18n.t("Switch proxy core"),
                             disabled: engine_busy(),
-                            value: "{engine_value}",
-                            onchange: move |event| switch_engine(event.value()),
-                            for (engine, _channel, version) in engine_choices.iter() {
-                                option {
-                                    value: "{engine}",
-                                    selected: engine == &engine_value,
-                                    "{engine_option_label(engine)} · {version}"
-                                }
-                            }
+                            value: engine_value.clone(),
+                            options: engine_choices
+                                .iter()
+                                .map(|(engine, _channel, version)| {
+                                    SelectOption::new(
+                                        engine.clone(),
+                                        format!("{} · {version}", engine_option_label(engine)),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                            onchange: move |engine: String| switch_engine(engine),
                         }
                     }
-                    select {
+                    Select {
                         id: "proxy-sort-select",
                         class: "proxy-sort-select",
                         title: i18n.t("Sort by address & Google exit, latency, or download speed"),
-                        "aria-label": i18n.t("Sort nodes"),
-                        value: sort_mode().value(),
-                        onchange: move |event| {
-                            sort_mode.set(SortMode::from_value(&event.value()));
-                        },
-                        option {
-                            value: SortMode::Region.value(),
-                            selected: sort_mode() == SortMode::Region,
-                            "{i18n.t(\"Address & exit\")}"
-                        }
-                        option {
-                            value: SortMode::Latency.value(),
-                            selected: sort_mode() == SortMode::Latency,
-                            "{i18n.t(\"Latency\")}"
-                        }
-                        option {
-                            value: SortMode::Download.value(),
-                            selected: sort_mode() == SortMode::Download,
-                            "{i18n.t(\"Download speed\")}"
-                        }
+                        aria_label: i18n.t("Sort nodes"),
+                        value: sort_mode().value().to_string(),
+                        options: vec![
+                            SelectOption::new(SortMode::Region.value(), i18n.t("Address & exit")),
+                            SelectOption::new(SortMode::Latency.value(), i18n.t("Latency")),
+                            SelectOption::new(SortMode::Download.value(), i18n.t("Download speed")),
+                        ],
+                        onchange: move |value: String| sort_mode.set(SortMode::from_value(&value)),
                     }
                     button {
                         id: "locate-node-btn",

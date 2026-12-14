@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
+    components::select::{Select, SelectOption},
     i18n::I18n,
     services::{
         app_log::{AppLog, LogLevel},
@@ -221,11 +222,14 @@ pub(super) fn CoreManagement() -> Element {
                     label { "{i18n.t(\"Core\")}" }
                     span { "{i18n.t(\"Select which core release to install\")}" }
                 }
-                select {
+                Select {
                     class: "setting-select",
-                    value: "{engine}",
-                    onchange: move |event| {
-                        let value = event.value();
+                    value: engine(),
+                    options: vec![
+                        SelectOption::new("xray", "Xray-core"),
+                        SelectOption::new("sing-box", "sing-box"),
+                    ],
+                    onchange: move |value: String| {
                         engine.set(value.clone());
                         selected_version.set(String::new());
                         let engine_id = if value == "xray" { "xray" } else { "sing-box" };
@@ -237,8 +241,6 @@ pub(super) fn CoreManagement() -> Element {
                                     .unwrap_or_default(),
                             );
                     },
-                    option { value: "xray", "Xray-core" }
-                    option { value: "sing-box", "sing-box" }
                 }
             }
             div { class: "setting-item",
@@ -246,11 +248,14 @@ pub(super) fn CoreManagement() -> Element {
                     label { "{i18n.t(\"Release channel\")}" }
                     span { "{i18n.t(\"Main is stable; preview tracks prereleases\")}" }
                 }
-                select {
+                Select {
                     class: "setting-select",
-                    value: "{channel}",
-                    onchange: move |event| {
-                        let value = event.value();
+                    value: channel(),
+                    options: vec![
+                        SelectOption::new("main", i18n.t("Main (stable)")),
+                        SelectOption::new("preview", "Preview"),
+                    ],
+                    onchange: move |value: String| {
                         channel.set(value.clone());
                         selected_version.set(String::new());
                         let engine_id = if engine() == "xray" { "xray" } else { "sing-box" };
@@ -262,8 +267,6 @@ pub(super) fn CoreManagement() -> Element {
                                     .unwrap_or_default(),
                             );
                     },
-                    option { value: "main", "{i18n.t(\"Main (stable)\")}" }
-                    option { value: "preview", "Preview" }
                 }
             }
             div { class: "setting-item",
@@ -284,15 +287,23 @@ pub(super) fn CoreManagement() -> Element {
                     }
                 }
                 if !release_list.is_empty() {
-                    select {
+                    Select {
                         class: "setting-select",
-                        value: if selected_version().is_empty() { release_list[0].version.clone() } else { selected_version() },
-                        onchange: move |event| selected_version.set(event.value()),
-                        for release in &release_list {
-                            option { value: "{release.version}",
-                                "{release.version} · {release.published_at}"
-                            }
-                        }
+                        value: if selected_version().is_empty() {
+                            release_list[0].version.clone()
+                        } else {
+                            selected_version()
+                        },
+                        options: release_list
+                            .iter()
+                            .map(|release| {
+                                SelectOption::new(
+                                    release.version.clone(),
+                                    format!("{} · {}", release.version, release.published_at),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                        onchange: move |value: String| selected_version.set(value),
                     }
                 } else if release_busy() {
                     span { class: "core-status-message", "{i18n.t(\"Refreshing versions...\")}" }
