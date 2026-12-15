@@ -18,7 +18,12 @@ jobs:
   release-notes:
     runs-on: ubuntu-latest
     steps:
-      - name: Create or update release with generated Markdown notes
+      - name: Checkout the tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Create or update release from CHANGELOG.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -26,9 +31,30 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Ask GitHub to generate Markdown release notes for this tag.
-          notes="$(gh api "repos/$GH_REPO/releases/generate-notes" \
-            -f tag_name="$TAG" --jq '.body')"
+          # The release body comes only from CHANGELOG.md.
+          version="${TAG#v}"      # v1.2.0 -> 1.2.0
+          version="${version#.}"  # v.1.1.1 -> 1.1.1
+
+          if [[ -z "$version" ]]; then
+            echo "::error::Could not derive a version from tag '$TAG'."
+            exit 1
+          fi
+
+          if [[ ! -f CHANGELOG.md ]]; then
+            echo "::error::CHANGELOG.md not found at the tagged commit. Release notes are generated only from the changelog."
+            exit 1
+          fi
+
+          notes="$(awk -v version="$version" '
+            index($0, "## [" version "]") == 1 { found = 1 }
+            found && /^## \[/ && index($0, "## [" version "]") != 1 { exit }
+            found { print }
+          ' CHANGELOG.md)"
+
+          if [[ -z "${notes//[[:space:]]/}" ]]; then
+            echo "::error::No changelog entry for version $version in CHANGELOG.md. Add it before releasing."
+            exit 1
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Updating existing release $TAG"

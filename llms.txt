@@ -8,7 +8,19 @@
 ## 0. Documentation Language Policy
 
 1. **Default to English**: All documentation must be written in English unless a specific language is explicitly requested.
-2. **Preserve the original language of existing documents**: If a document is not written in English (e.g., `llms-zh-cn.txt`), update it in that document's original language instead of translating it to English.
+2. **Preserve the original language of existing documents**: If a document is not written in English, update it in that document's original language instead of translating it to English.
+
+---
+
+## 0.1 About Docs
+
+1. **All design docs live under `docs/`**: Every document describing the project's design must be stored under the `docs/` directory. Design documents must not live at the repository root or inside source directories.
+2. **Directory layout**:
+   - System-level design documents: `docs/design/`
+   - Service design documents: `docs/design/services/` (one document per service, e.g. `docs/design/services/proxy-core.md`)
+   - Page/UI design documents: `docs/design/pages/` (one document per page)
+3. **Page docs describe pages only**: A page document must reference only the services it actually uses and the specific service capabilities it consumes; it must not restate service internals. If a page does not depend on any service, describe the page's own logic directly. This keeps page design separate from functional design.
+4. **Docs must stay in sync with code**: Any code change that affects behavior, architecture, module boundaries, or a documented flow must update the corresponding documents under `docs/` in the same change. Stale documentation is treated as a defect.
 
 ---
 
