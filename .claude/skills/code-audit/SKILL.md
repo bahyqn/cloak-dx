@@ -1,6 +1,6 @@
 ---
 name: code-audit
-description: Audit and optimize this project's architecture without breaking functionality. Read llms.txt and DESIGN.md first, map the architecture, identify optimizations, then refactor exactly one module at a time with full tests and clippy clean after every module before starting the next. Use when the user asks for a code audit, architecture optimization, structural refactor, or cleanup of this project.
+description: Audit and optimize this project's architecture without breaking functionality. Read llms.txt and the design docs under docs/design/ first, map the architecture, identify optimizations, then refactor exactly one module at a time with full tests and clippy clean after every module before starting the next. Use when the user asks for a code audit, architecture optimization, structural refactor, or cleanup of this project.
 allowed-tools: Bash, Read, Edit, Write
 ---
 
@@ -10,6 +10,7 @@ This is a behavior-preserving refactoring workflow. The goal is a cleaner archit
 
 ## Non-negotiable rules
 
+0. **Ask before starting.** Before executing any phase of this skill, ask the user whether to delete all contents of `AUDIT.md` first, and wait for an explicit answer. If they say yes, clear the file before Phase 1; if they say no, keep it as the previous-audit reference in Phase 1.
 1. **Understand before changing.** Never edit code before Phase 2 is complete.
 2. **Preserve behavior.** Refactor only. No new features, no changed defaults, no altered UI behavior, no changed public contracts unless the user explicitly asks for it. Anything that would change observable behavior is a finding to report, not a change to make silently.
 3. **One module at a time.** A module must build, pass clippy, and pass the full test suite before the next module is touched. A module may take several small steps; each step must leave the tree compiling.
@@ -25,10 +26,10 @@ This is a behavior-preserving refactoring workflow. The goal is a cleaner archit
 Read these in full, in this order:
 
 1. `llms.txt` — engineering rules and refactoring constraints (single source of truth for UI/theme/data-decoupling rules).
-2. `DESIGN.md` — the actual implemented behavior. It is long (~1500 lines); read all of it in chunks. Pay special attention to:
-   - §0 overview, process model, data directory, page structure
+2. `docs/design/` — the actual implemented behavior, split into system docs, service docs (`docs/design/services/`) and page docs (`docs/design/pages/`). Read `docs/design/README.md` for the index, then the system docs, the service docs, and the page docs. Pay special attention to:
+   - the overview, process model, data directory, and page structure
    - per-feature flows (core lifecycle, hot switching, network tests, speed tests, settings)
-   - §9 "Key code index" module ownership table
+   - the "Key code index" module ownership table
 3. `AGENTS.md` — Dioxus 0.7 conventions.
 4. `AUDIT.md`, if present — previous audit decisions and items already resolved; do not redo or contradict them without reason.
 5. `.github/copilot-instructions.md` — additional architecture rules.
@@ -172,7 +173,7 @@ cargo build
 git diff --stat
 ```
 
-Also verify: test count vs baseline, no ignored tests, no unintended modules changed, and that `DESIGN.md`/`llms.txt` still describe reality (update them in the owning module if structure or behavior documentation changed; docs stay in English per `llms.txt` §0).
+Also verify: test count vs baseline, no ignored tests, no unintended modules changed, and that the design docs under `docs/design/` and `llms.txt` still describe reality (update the owning document if structure or behavior documentation changed; docs stay in English per `llms.txt` §0).
 
 Summarize per-module results in chat only. Do not write a report file yet.
 

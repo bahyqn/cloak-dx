@@ -714,8 +714,9 @@ fn cloudflare_quality_scores(
 /// Speedtest does not publish an open scoring algorithm like Cloudflare's AIM,
 /// so the four categories use the same latency/jitter/loaded-latency/download/
 /// upload point values as AIM and reasonable summing thresholds documented in
-/// DESIGN.md. Packet loss is not measured over HTTP and contributes 0 points; a
-/// missing upload also contributes 0 points to the video-call score.
+/// docs/design/services/proxy-test.md. Packet loss is not measured over HTTP and
+/// contributes 0 points; a missing upload also contributes 0 points to the
+/// video-call score.
 fn speedtest_quality_scores(
     idle_latency: &[f64],
     loaded_latency: &[f64],

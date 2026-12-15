@@ -33,7 +33,7 @@ Status legend:
 
 - **Implemented**: Both speed-test sites collect 10 zero-byte latency probes before download/upload and sample loaded latency every 100 ms during load.
 - **Cloudflare**: computes **Streaming / Gaming / RTC** ratings using the official AIM thresholds and points.
-- **Speedtest.net**: computes **Browsing / Gaming / Streaming / Video call** ratings; since Ookla does not publish its scoring algorithm, it uses the same metric points as AIM, with reasonable aggregate thresholds documented in DESIGN.md.
+- **Speedtest.net**: computes **Browsing / Gaming / Streaming / Video call** ratings; since Ookla does not publish its scoring algorithm, it uses the same metric points as AIM, with reasonable aggregate thresholds documented in `docs/design/services/proxy-test.md`.
 - The Speed Test card displays the current site's rating on a **5-star** scale (Bad = 1 star … Great = 5 stars), colored by grade; switching sites shows that site's rating.
 - Packet loss cannot be measured over HTTP and is treated as 0 points; if Speedtest.net upload fails, the Video call upload component scores 0.
 - **Persistence**: download/upload and ratings are written to `node_speed_results`, keyed by `(subscription_id, engine, node_key, provider)`. Cloudflare uses `quality_streaming/gaming/rtc`; Speedtest.net uses `quality_browsing/gaming/streaming/video_call`; a failed test only deletes rows for the current provider. The legacy `node_test_results.download_mbps/upload_mbps` are migrated to the currently selected provider and cleared.

@@ -141,7 +141,7 @@ Rules:
 - Every bullet must be traceable to a commit or a diff hunk. No speculation, no marketing language.
 - Record the **full** release SHA in `Release commit` and `Previous release commit`; short SHAs are fine inside the `Commits` list.
 - Use today's date (`date +%F`) for the entry.
-- This remains the only changelog file; do not touch `AUDIT.md`, `DESIGN.md`, or `docs/`.
+- This remains the only changelog file; do not touch `AUDIT.md` or the design docs under `docs/`.
 
 ## 5. Verify and report
 
