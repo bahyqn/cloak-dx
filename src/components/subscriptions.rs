@@ -30,8 +30,10 @@ pub fn SubscriptionsPage() -> Element {
                     div { class: "view-header",
                         h2 { class: "page-title", "{i18n.t(\"Subscriptions\")}" }
                     }
-                    p { class: "subscription-error", role: "alert",
-                        "{i18n.t(\"Could not load subscriptions\")}: {error}"
+                    div { class: "view-body",
+                        p { class: "subscription-error", role: "alert",
+                            "{i18n.t(\"Could not load subscriptions\")}: {error}"
+                        }
                     }
                 }
             };
@@ -100,27 +102,29 @@ pub fn SubscriptionsPage() -> Element {
                     }
                 }
             }
-            if !update_all_errors().is_empty() {
-                p { class: "subscription-error", role: "alert",
-                    "{i18n.t(\"Refresh failed\")}: {update_all_errors().join(\"; \")}"
-                }
-            }
-            div { class: "sub-grid", id: "sub-list",
-                if subscriptions.is_empty() {
-                    div {
-                        class: "empty-state",
-                        id: "sub-empty-state",
-                        style: "grid-column: 1 / -1;",
-                        "{i18n.t(\"No subscriptions added.\")}"
-                    }
-                } else {
-                    for subscription in subscriptions {
-                        SubscriptionCard { key: "{subscription.id}", subscription }
+            div { class: "view-body",
+                if !update_all_errors().is_empty() {
+                    p { class: "subscription-error", role: "alert",
+                        "{i18n.t(\"Refresh failed\")}: {update_all_errors().join(\"; \")}"
                     }
                 }
-            }
-            if show_import() {
-                SubscriptionDialog { on_close: move |_| show_import.set(false) }
+                div { class: "sub-grid", id: "sub-list",
+                    if subscriptions.is_empty() {
+                        div {
+                            class: "empty-state",
+                            id: "sub-empty-state",
+                            style: "grid-column: 1 / -1;",
+                            "{i18n.t(\"No subscriptions added.\")}"
+                        }
+                    } else {
+                        for subscription in subscriptions {
+                            SubscriptionCard { key: "{subscription.id}", subscription }
+                        }
+                    }
+                }
+                if show_import() {
+                    SubscriptionDialog { on_close: move |_| show_import.set(false) }
+                }
             }
         }
     }

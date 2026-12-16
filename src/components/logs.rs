@@ -88,6 +88,7 @@ pub fn LogsPage() -> Element {
                     "{i18n.t(\"Proxy Core\")}"
                 }
             }
+            div { class: "view-body",
             if tab() == LogTab::Application {
                 div { class: "s-tab-content active",
                     div { class: "log-console",
@@ -136,6 +137,7 @@ pub fn LogsPage() -> Element {
                         }
                     }
                 }
+            }
             }
         }
     }

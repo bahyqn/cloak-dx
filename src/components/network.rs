@@ -579,6 +579,7 @@ pub fn NetworkPage() -> Element {
                     }
                 }
             }
+            div { class: "view-body",
 
             if nodes.is_empty() {
                 div { class: "network-banner",
@@ -1138,6 +1139,7 @@ pub fn NetworkPage() -> Element {
                         }
                     }
                 }
+            }
             }
         }
     }

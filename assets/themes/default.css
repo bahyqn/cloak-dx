@@ -62,6 +62,15 @@
     align-items: stretch;
 }
 
+/* The dashboard is sized to fill the fixed window; the shared body's tiny
+   vertical padding was enough to tip it into showing a scrollbar. Drop that
+   padding and keep this one page from scrolling so the cards sit flush. */
+#dashboard-view .view-body {
+    padding-top: 0;
+    padding-bottom: 0;
+    overflow-y: hidden;
+}
+
 .dashboard-main-column {
     grid-column: 1 / 2;
     display: flex;
@@ -152,7 +161,13 @@
     border-radius: 999px;
     background: var(--glass-bg);
     color: var(--text-primary);
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
     font-size: 0.75rem;
     letter-spacing: 0.02em;
     white-space: nowrap;
@@ -265,7 +280,13 @@
 
 .lan-port-value code {
     color: var(--text-primary);
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
 }
 
 .core-management-grid {
@@ -353,7 +374,7 @@
     min-height: 0;
     overflow-y: auto;
     /* Keep the cards clear of the scrollbar. */
-    padding-right: 0.5rem;
+    padding-right: 0.75rem;
 }
 
 /* Rows whose control needs the full card width (bypass list, DNS presets). */
@@ -381,7 +402,13 @@
     border: 1px solid var(--glass-border);
     border-radius: 10px;
     overflow: hidden;
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
     font-size: 0.9rem;
     line-height: 1.5;
 }
@@ -452,7 +479,13 @@
     background: rgba(0, 0, 0, 0.25);
     color: var(--text-secondary);
     font-size: 0.75rem;
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
 }
 
 .setting-item-stacked .setting-input {
@@ -464,7 +497,13 @@
     min-height: 112px;
     resize: vertical;
     line-height: 1.5;
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
 }
 
 .dns-presets {
@@ -686,42 +725,7 @@
     border-radius: 4px;
 }
 
-.proxies-main-content {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    width: 0;
-    height: 100vh;
-    max-height: 100vh;
-    min-height: 0;
-    box-sizing: border-box;
-    overflow: hidden;
-    /* The node list scrolls inside this column, so its scrollbar sits at the
-       window edge instead of being pushed inward by the app-wide padding. */
-    padding-right: 0.5rem;
-}
-
-.proxies-page {
-    display: flex !important;
-    flex-direction: column;
-    flex: 1 1 auto;
-    height: 100%;
-    max-height: 100%;
-    min-height: 0;
-    /* overflow: hidden; */
-}
-
-.proxies-page .view-header {
-    flex: 0 0 auto;
-}
-
 .proxies-page .node-grid {
-    flex: 1 1 0;
-    height: auto;
-    max-height: none;
-    min-height: 0;
-    overflow-y: scroll;
-    overflow-x: hidden;
     align-content: start;
     grid-auto-rows: max-content;
     /* Fixed card width: growing the window adds columns instead of shrinking
@@ -729,16 +733,8 @@
        default window shows two per row, wider windows add columns. */
     grid-template-columns: repeat(auto-fill, 330px);
     justify-content: start;
-    overscroll-behavior-y: contain;
-    scrollbar-gutter: stable;
-    scroll-behavior: smooth;
-    /* Keep the cards off the scrollbar without pushing the scrollbar itself
-       back into the window. */
-    padding-right: 0.75rem;
-    /* This is the scrolling clip container. Hover lifts the card by 4px and
-       its shadow spreads around it, so the grid keeps padding above and
-       below: the first and last rows stay fully visible instead of being
-       clipped by the scrollport. */
+    /* The shared `.view-body` scrolls; the grid only keeps padding above and
+       below so hover lift and shadows stay inside the scrollport. */
     padding-top: 1rem;
     padding-bottom: 2.75rem;
 }
@@ -757,7 +753,9 @@
    the selected card's outline. */
 .proxies-page .node-card:hover {
     border-color: var(--accent-color);
-    box-shadow: 0 0 0 1px var(--accent-color), 0 10px 30px rgba(0, 0, 0, 0.2);
+    box-shadow:
+        0 0 0 1px var(--accent-color),
+        0 10px 30px rgba(0, 0, 0, 0.2);
 }
 
 .google-exit-region {
@@ -895,6 +893,26 @@
     margin-bottom: 20px;
 }
 
+/* Let the console fill the page body so it sits just above the bottom edge
+   instead of stopping at a fixed height. */
+.logs-page .view-body {
+    display: flex;
+    flex-direction: column;
+}
+
+.logs-page .s-tab-content.active {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.logs-page .log-console {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+}
+
 .log-console {
     display: flex;
     flex-direction: column;
@@ -908,7 +926,13 @@
     border-radius: 16px;
     background: rgba(0, 0, 0, 0.32);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
 }
 
 .log-row {
@@ -1021,6 +1045,16 @@
 }
 
 /* Network View */
+.network-page {
+    display: flex !important;
+    flex-direction: column;
+    flex: 1 1 auto;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    /* overflow: hidden; */
+}
+
 .network-page .settings-header {
     margin-bottom: 20px;
 }
@@ -1116,6 +1150,8 @@
     align-items: start;
     /* The DNS card's placement depends on how many columns fit in the grid. */
     container-type: inline-size;
+    overflow-y: scroll;
+    height: fit-content;
 }
 
 .network-grid .settings-card {
@@ -1548,7 +1584,13 @@
 }
 
 .network-mono {
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
     font-size: 0.78rem;
 }
 
@@ -1787,7 +1829,13 @@
 
 .dns-resolver-ip {
     color: var(--text-primary);
-    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(
+        --default-mono-font-family,
+        ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        monospace
+    );
     font-size: 0.8rem;
     overflow-wrap: anywhere;
     user-select: text;
@@ -1941,7 +1989,7 @@ button.status-indicator:hover .status-power {
 
 .failover-subtitle {
     margin: 0;
-    max-width: 640px;
+    max-width: fit-content;
     color: var(--text-secondary);
     font-size: 0.9rem;
 }
@@ -2261,7 +2309,9 @@ button.status-indicator:hover .status-power {
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 0.15s ease, opacity 0.15s ease;
+    transition:
+        background 0.15s ease,
+        opacity 0.15s ease;
 }
 
 .failover-group-create:hover:not(:disabled) {
@@ -2296,7 +2346,10 @@ button.status-indicator:hover .status-power {
     background: transparent;
     color: var(--text-secondary);
     font-size: 0.85rem;
-    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    transition:
+        background 0.15s ease,
+        border-color 0.15s ease,
+        color 0.15s ease;
 }
 
 .failover-group-tab:hover {
@@ -2358,7 +2411,9 @@ button.status-indicator:hover .status-power {
     padding: 10px 12px;
     border: 1px solid transparent;
     border-radius: 12px;
-    transition: border-color 0.15s ease, background 0.15s ease;
+    transition:
+        border-color 0.15s ease,
+        background 0.15s ease;
 }
 
 /* The active group is the one automatic failover follows; the highlighted

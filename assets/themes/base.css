@@ -239,8 +239,16 @@ body {
 /* Main Content */
 .main-content {
     flex: 1;
-    padding: 2rem;
-    overflow-y: auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    /* Every page scrolls in its own `.view-body`, not here, so the scrollbar
+       sits at the window edge instead of being pushed inward by the padding. */
+    padding: 2rem 0.5rem 2rem 2rem;
+    /* Do not clip: the body's scrollport is deliberately larger than this box
+       so overflowing UI around its edges stays visible. */
+    overflow: visible;
     position: relative;
 }
 
@@ -252,13 +260,48 @@ body {
 }
 
 /* Views Logic */
+/* Every page rendered into the sidebar's main area shares this scaffold: a
+   flex column whose header (and tab bar) stay put while the body scrolls. */
 .view-section {
-    display: none;
     animation: fadeIn 0.3s ease;
+
+    display: flex;
+    flex-direction: column;
+    /* Basis 0 keeps the view exactly as tall as the space left in
+       `.main-content`; a `height: 100%` here risked adding the header's height
+       on top of the body and turning short pages (Dashboard) into scrollers. */
+    flex: 1 1 0;
+    min-height: 0;
+    /* Let UI that spills past the body's edges (tooltips, dropdowns, focus
+       rings) show instead of being cut off. */
+    overflow: visible;
 }
 
-.view-section.active {
-    display: block;
+/* Headers and tab bars keep their natural height; the body takes the rest.
+   The right padding keeps the header content off the window edge and aligned
+   with the scrolling body, which sits one scrollbar width further in. */
+.view-section > .view-header,
+.view-section > .settings-header,
+.view-section > .settings-tabs-nav,
+.view-section > .page-title {
+    flex: 0 0 auto;
+    padding-right: 0.75rem;
+}
+
+/* Common scrolling page body. Its scrollbar sits near the window edge like
+   the Proxies node list, thanks to `.main-content`'s small right padding. */
+.view-body {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    /* Horizontal overflow stays reachable rather than being clipped. */
+    overflow-x: auto;
+    overscroll-behavior-y: contain;
+    scroll-behavior: smooth;
+    /* A little slack on the top/bottom so a slightly overflowing hover ring or
+       shadow is not clipped at the body's edges; the right padding keeps the
+       content clear of the scrollbar. */
+    padding: 0.25rem 0.75rem;
 }
 
 @keyframes fadeIn {
@@ -1694,7 +1737,7 @@ body {
 }
 
 .sub-card-actions .btn-icon {
-    background: rgba(0,0,0,0.2);
+    background: rgba(0, 0, 0, 0.2);
     padding: 6px 10px;
     font-size: 0.85rem;
 }
@@ -1860,8 +1903,12 @@ body {
     color: var(--text-primary);
 }
 
-.traffic-val.up { color: var(--success-color); }
-.traffic-val.down { color: var(--accent-color); }
+.traffic-val.up {
+    color: var(--success-color);
+}
+.traffic-val.down {
+    color: var(--accent-color);
+}
 
 .sub-dates {
     display: flex;
@@ -1885,4 +1932,3 @@ body {
     color: var(--text-primary);
     font-weight: 500;
 }
-

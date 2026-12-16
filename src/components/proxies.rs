@@ -719,14 +719,14 @@ pub fn ProxiesPage() -> Element {
                         onclick: move |_| {
                             document::eval(
                                 "const card = document.querySelector('#node-grid .node-card.active');\n\
-                                 if (card) {\n\
-                                     card.scrollIntoView({ block: 'center', behavior: 'smooth' });\n\
-                                     card.animate(\n\
-                                         [{ boxShadow: '0 0 0 4px rgba(59, 130, 246, 0.75)' },\n\
-                                          { boxShadow: '0 0 0 0 rgba(59, 130, 246, 0)' }],\n\
-                                         { duration: 700, iterations: 2 },\n\
-                                     );\n\
-                                 }",
+                                                     if (card) {\n\
+                                                         card.scrollIntoView({ block: 'center', behavior: 'smooth' });\n\
+                                                         card.animate(\n\
+                                                             [{ boxShadow: '0 0 0 4px rgba(59, 130, 246, 0.75)' },\n\
+                                                              { boxShadow: '0 0 0 0 rgba(59, 130, 246, 0)' }],\n\
+                                                             { duration: 700, iterations: 2 },\n\
+                                                         );\n\
+                                                     }",
                             );
                         },
                         i { class: "fa-solid fa-crosshairs" }
@@ -816,10 +816,8 @@ pub fn ProxiesPage() -> Element {
                                 onchange: move |event| {
                                     let enabled = event.checked();
                                     hide_timeout.set(enabled);
-                                    let _ = hide_timeout_database.set_setting(
-                                        HIDE_TIMEOUT_SETTING,
-                                        if enabled { "1" } else { "0" },
-                                    );
+                                    let _ = hide_timeout_database
+                                        .set_setting(HIDE_TIMEOUT_SETTING, if enabled { "1" } else { "0" });
                                 },
                             }
                             span { class: "slider" }
@@ -834,10 +832,8 @@ pub fn ProxiesPage() -> Element {
                                 onchange: move |event| {
                                     let enabled = event.checked();
                                     hide_without_exit.set(enabled);
-                                    let _ = hide_without_exit_database.set_setting(
-                                        HIDE_WITHOUT_EXIT_SETTING,
-                                        if enabled { "1" } else { "0" },
-                                    );
+                                    let _ = hide_without_exit_database
+                                        .set_setting(HIDE_WITHOUT_EXIT_SETTING, if enabled { "1" } else { "0" });
                                 },
                             }
                             span { class: "slider" }
@@ -849,50 +845,54 @@ pub fn ProxiesPage() -> Element {
                     }
                 }
             }
-            if selected.is_none() {
-                div { class: "empty-state", "{i18n.t(\"No subscription selected. Select one in Subscribes.\")}" }
-            } else if nodes.is_empty() {
-                div { class: "empty-state",
-                    "{i18n.t(\"The selected subscription has no parsed nodes. Refresh it from Subscribes first.\")}"
-                }
-            } else if node_cards.is_empty() {
-                if current_sort_mode == SortMode::Region {
-                    if batch_running().is_some() {
-                        div { class: "empty-state",
-                            "{i18n.t(\"Waiting for Google exit results...\")}"
+            div { class: "view-body",
+                if selected.is_none() {
+                    div { class: "empty-state",
+                        "{i18n.t(\"No subscription selected. Select one in Subscribes.\")}"
+                    }
+                } else if nodes.is_empty() {
+                    div { class: "empty-state",
+                        "{i18n.t(\"The selected subscription has no parsed nodes. Refresh it from Subscribes first.\")}"
+                    }
+                } else if node_cards.is_empty() {
+                    if current_sort_mode == SortMode::Region {
+                        if batch_running().is_some() {
+                            div { class: "empty-state",
+                                "{i18n.t(\"Waiting for Google exit results...\")}"
+                            }
+                        } else {
+                            div { class: "empty-state",
+                                "{i18n.t(\"All nodes are without exit data. Turn off Hide without exit to show them.\")}"
+                            }
                         }
                     } else {
                         div { class: "empty-state",
-                            "{i18n.t(\"All nodes are without exit data. Turn off Hide without exit to show them.\")}"
+                            "{i18n.t(\"All nodes failed their last test. Turn off Hide Timeout to show them.\")}"
                         }
                     }
                 } else {
-                    div { class: "empty-state",
-                        "{i18n.t(\"All nodes failed their last test. Turn off Hide Timeout to show them.\")}"
-                    }
-                }
-            } else {
-                div { class: "node-grid", id: "node-grid",
-                    for card in node_cards {
-                        SubscriptionNodeCard {
-                            key: "{subscription_node_key(&card.node)}",
-                            node: card.node,
-                            selected: card.selected,
-                            subscription_id,
-                            latency: card.latency,
-                            download_speed: card.download_speed,
-                            upload_speed: card.upload_speed,
-                            human_ratio: card.human_ratio,
-                            bot_ratio: card.bot_ratio,
-                            country_code: card.country_code,
-                            google_exit: card.google_exit,
-                            risk_score: card.risk_score,
-                            testing_latency: card.testing_latency,
-                            testing_speed: card.testing_speed,
-                            testing_exit: card.testing_exit,
-                            on_test_latency: on_node_latency,
-                            on_test_speed: on_node_speed,
-                            on_test_exit: on_node_exit,
+                    div { class: "node-grid", id: "node-grid",
+                        for card in node_cards {
+                            SubscriptionNodeCard {
+                                key: "{subscription_node_key(&card.node)}",
+                                node: card.node,
+                                selected: card.selected,
+                                subscription_id,
+                                latency: card.latency,
+                                download_speed: card.download_speed,
+                                upload_speed: card.upload_speed,
+                                human_ratio: card.human_ratio,
+                                bot_ratio: card.bot_ratio,
+                                country_code: card.country_code,
+                                google_exit: card.google_exit,
+                                risk_score: card.risk_score,
+                                testing_latency: card.testing_latency,
+                                testing_speed: card.testing_speed,
+                                testing_exit: card.testing_exit,
+                                on_test_latency: on_node_latency,
+                                on_test_speed: on_node_speed,
+                                on_test_exit: on_node_exit,
+                            }
                         }
                     }
                 }
@@ -1688,13 +1688,14 @@ fn SubscriptionNodeCard(
                                 // waits for the core, so keep it off the UI
                                 // thread.
                                 let result = tokio::task::spawn_blocking(move || {
-                                    switch_core.switch_to_node(
-                                        &switch_database,
-                                        subscription_id,
-                                        &switch_key,
-                                    )
-                                })
-                                .await;
+                                        switch_core
+                                            .switch_to_node(
+                                                &switch_database,
+                                                subscription_id,
+                                                &switch_key,
+                                            )
+                                    })
+                                    .await;
                                 match result {
                                     Ok(Ok((status, restarted))) => {
                                         // A restart can land on another node
@@ -1706,18 +1707,10 @@ fn SubscriptionNodeCard(
                                         // the clicked node highlighted while
                                         // different traffic is served.
                                         if let Some(warning) = status.warning.clone() {
-                                            refresh_revision
-                                                .with_mut(|revision| *revision += 1);
-                                            app_log.record(
-                                                LogLevel::Error,
-                                                "Node switch",
-                                                warning.clone(),
-                                            );
-                                            show_proxy_toast(
-                                                toast_message,
-                                                toast_generation,
-                                                warning,
-                                            );
+                                            refresh_revision.with_mut(|revision| *revision += 1);
+                                            app_log
+                                                .record(LogLevel::Error, "Node switch", warning.clone());
+                                            show_proxy_toast(toast_message, toast_generation, warning);
                                             return;
                                         }
                                         let method = if restarted {
@@ -1725,18 +1718,19 @@ fn SubscriptionNodeCard(
                                         } else {
                                             "live switch"
                                         };
-                                        app_log.record(
-                                            LogLevel::Success,
-                                            "Node switch",
-                                            format!(
-                                                "Switched to {switch_log_name} ({method})."
-                                            ),
-                                        );
+                                        app_log
+                                            .record(
+                                                LogLevel::Success,
+                                                "Node switch",
+                                                format!("Switched to {switch_log_name} ({method})."),
+                                            );
                                         show_proxy_toast(
                                             toast_message,
                                             toast_generation,
                                             if restarted {
-                                                i18n.t("Node switched. This subscription format restarts the core.")
+                                                i18n.t(
+                                                    "Node switched. This subscription format restarts the core.",
+                                                )
                                             } else {
                                                 i18n.t("Node switched.")
                                             },
@@ -1748,8 +1742,10 @@ fn SubscriptionNodeCard(
                                         // exactly like a successful switch.
                                         if !restarted {
                                             if let Some(socks_port) = status.socks_port {
-                                                if let Err(error) =
-                                                    proxy_test::probe_switched_node(socks_port).await
+                                                if let Err(error) = proxy_test::probe_switched_node(
+                                                        socks_port,
+                                                    )
+                                                    .await
                                                 {
                                                     // Another node may have been
                                                     // selected while the probe
@@ -1762,30 +1758,25 @@ fn SubscriptionNodeCard(
                                                         .and_then(|subscriptions| {
                                                             subscriptions
                                                                 .into_iter()
-                                                                .find(|subscription| {
-                                                                    subscription.id
-                                                                        == subscription_id
-                                                                })
+                                                                .find(|subscription| { subscription.id == subscription_id })
                                                         })
-                                                        .and_then(|subscription| {
-                                                            subscription.selected_node_key
-                                                        })
-                                                        .as_deref()
-                                                        == Some(switch_verify_key.as_str());
+                                                        .and_then(|subscription| { subscription.selected_node_key })
+                                                        .as_deref() == Some(switch_verify_key.as_str());
                                                     if still_selected {
-                                                        app_log.record(
-                                                            LogLevel::Error,
-                                                            "Node switch",
-                                                            format!(
-                                                                "Switched to {switch_log_name}, but the node did not answer: {error}"
-                                                            ),
-                                                        );
+                                                        app_log
+                                                            .record(
+                                                                LogLevel::Error,
+                                                                "Node switch",
+                                                                format!(
+                                                                    "Switched to {switch_log_name}, but the node did not answer: {error}",
+                                                                ),
+                                                            );
                                                         show_proxy_toast(
                                                             toast_message,
                                                             toast_generation,
                                                             format!(
                                                                 "{switch_log_name}: {}",
-                                                                i18n.t("The node does not answer. Choose another node.")
+                                                                i18n.t("The node does not answer. Choose another node."),
                                                             ),
                                                         );
                                                     }
@@ -1796,69 +1787,54 @@ fn SubscriptionNodeCard(
                                     Ok(Err(error)) => {
                                         if let Some(previous_key) = rollback_key.as_deref() {
                                             if rollback_database
-                                                .select_subscription_node(
-                                                    subscription_id,
-                                                    previous_key,
-                                                )
+                                                .select_subscription_node(subscription_id, previous_key)
                                                 .is_ok()
                                             {
-                                                refresh_revision
-                                                    .with_mut(|revision| *revision += 1);
+                                                refresh_revision.with_mut(|revision| *revision += 1);
                                             }
                                         }
-                                        app_log.record(
-                                            LogLevel::Error,
-                                            "Node switch",
-                                            format!(
-                                                "Could not switch to {switch_log_name}: {error}"
-                                            ),
-                                        );
+                                        app_log
+                                            .record(
+                                                LogLevel::Error,
+                                                "Node switch",
+                                                format!("Could not switch to {switch_log_name}: {error}"),
+                                            );
                                         show_proxy_toast(
                                             toast_message,
                                             toast_generation,
-                                            format!(
-                                                "{}: {error}",
-                                                i18n.t("Could not switch node")
-                                            ),
+                                            format!("{}: {error}", i18n.t("Could not switch node")),
                                         );
                                     }
                                     Err(error) => {
                                         if let Some(previous_key) = rollback_key.as_deref() {
                                             if rollback_database
-                                                .select_subscription_node(
-                                                    subscription_id,
-                                                    previous_key,
-                                                )
+                                                .select_subscription_node(subscription_id, previous_key)
                                                 .is_ok()
                                             {
-                                                refresh_revision
-                                                    .with_mut(|revision| *revision += 1);
+                                                refresh_revision.with_mut(|revision| *revision += 1);
                                             }
                                         }
-                                        app_log.record(
-                                            LogLevel::Error,
-                                            "Node switch",
-                                            format!(
-                                                "Could not switch to {switch_log_name}: {error}"
-                                            ),
-                                        );
+                                        app_log
+                                            .record(
+                                                LogLevel::Error,
+                                                "Node switch",
+                                                format!("Could not switch to {switch_log_name}: {error}"),
+                                            );
                                         show_proxy_toast(
                                             toast_message,
                                             toast_generation,
-                                            format!(
-                                                "{}: {error}",
-                                                i18n.t("Could not switch node")
-                                            ),
+                                            format!("{}: {error}", i18n.t("Could not switch node")),
                                         );
                                     }
                                 }
                             });
                         } else {
-                            app_log.record(
-                                LogLevel::Info,
-                                "Node switch",
-                                format!("Selected {switch_name}."),
-                            );
+                            app_log
+                                .record(
+                                    LogLevel::Info,
+                                    "Node switch",
+                                    format!("Selected {switch_name}."),
+                                );
                         }
                     }
                 }
@@ -1921,7 +1897,11 @@ fn SubscriptionNodeCard(
                     }
                     div { class: "meta-item",
                         i { class: "fa-solid fa-location-dot" }
-                        span { class: "meta-value", title: "{i18n.t(\"Exit region\")}: {exit_region}", "{exit_region}" }
+                        span {
+                            class: "meta-value",
+                            title: "{i18n.t(\"Exit region\")}: {exit_region}",
+                            "{exit_region}"
+                        }
                     }
                 }
             }

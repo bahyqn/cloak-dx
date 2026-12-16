@@ -23,13 +23,15 @@ pub fn Dashboard(
     rsx! {
         div { id: "dashboard-view", class: "view-section active",
             h2 { class: "page-title", "{i18n.t(\"Dashboard\")}" }
-            div { class: "dashboard-grid",
-                div { class: "dashboard-main-column",
-                    ConnectionCard { selected_node: selected_node.clone(), subscription: subscription.clone() }
-                    NetworkActivity {}
-                    ProxyModes {}
+            div { class: "view-body",
+                div { class: "dashboard-grid",
+                    div { class: "dashboard-main-column",
+                        ConnectionCard { selected_node: selected_node.clone(), subscription: subscription.clone() }
+                        NetworkActivity {}
+                        ProxyModes {}
+                    }
+                    ConnectivityTests { selected_node, subscription }
                 }
-                ConnectivityTests { selected_node, subscription }
             }
         }
     }
