@@ -271,7 +271,6 @@ pub(super) fn ProxyModes() -> Element {
                 // the page.
                 div {
                     class: if lan_enabled { "mode-lan-address" } else { "mode-lan-address is-placeholder" },
-                    span { class: "mode-lan-label", "{i18n.t(\"LAN address\")}" }
                     div { class: "lan-port-values",
                         if sing_box_engine {
                             span { class: "lan-port-value",

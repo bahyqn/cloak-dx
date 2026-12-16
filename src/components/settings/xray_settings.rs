@@ -8,9 +8,10 @@ use crate::services::{
     database::Database,
     proxy_core::{last_dynamic_xray_ports, local_lan_ipv4, ProxyCoreService},
     xray_settings::{
-        XraySettings, DEFAULT_LAN_HTTP_PORT, DEFAULT_LAN_SOCKS_PORT, DOMAIN_STRATEGIES,
-        FAKE_DNS_POOL_SIZE_OPTIONS, LOG_LEVELS, MUX_CONCURRENCY_OPTIONS, MUX_PROXY_UDP443_OPTIONS,
-        MUX_XUDP_CONCURRENCY_OPTIONS, REMOTE_DNS_PRESETS, TCP_CONGESTION_OPTIONS, TUN_MTU_OPTIONS,
+        validate_bypass_list, validate_outbound_rules, XraySettings, DEFAULT_LAN_HTTP_PORT,
+        DEFAULT_LAN_SOCKS_PORT, DOMAIN_STRATEGIES, FAKE_DNS_POOL_SIZE_OPTIONS, LOG_LEVELS,
+        MUX_CONCURRENCY_OPTIONS, MUX_PROXY_UDP443_OPTIONS, MUX_XUDP_CONCURRENCY_OPTIONS,
+        REMOTE_DNS_PRESETS, TCP_CONGESTION_OPTIONS, TUN_MTU_OPTIONS,
     },
 };
 
@@ -62,6 +63,12 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
     let mut settings = use_signal(|| XraySettings::load(&database));
     let mut status = use_signal(String::new);
     let mut busy = use_signal(|| false);
+    let mut add_bypass_rule_open = use_signal(|| false);
+    let mut bypass_rule_input = use_signal(String::new);
+    let mut bypass_rule_error = use_signal(String::new);
+    let mut add_outbound_rule_open = use_signal(|| false);
+    let mut outbound_rule_input = use_signal(String::new);
+    let mut outbound_rule_error = use_signal(String::new);
     let mut fake_dns_authorized_state =
         use_signal(crate::services::proxy_core::fake_dns_authorized);
     let arch_linux = crate::services::proxy_core::is_arch_linux();
@@ -186,6 +193,16 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
         XraySettingsSection::Tun => "fa-solid fa-network-wired",
         XraySettingsSection::Advanced => "fa-solid fa-gears",
     };
+    // The modal's gutter shows one number per visual line, including a
+    // trailing empty line after the final newline, color-coded by validity.
+    let bypass_rule_value = bypass_rule_input();
+    let bypass_rule_statuses = rule_line_statuses(&bypass_rule_value, |line| {
+        validate_bypass_list(line).is_ok()
+    });
+    let outbound_rule_value = outbound_rule_input();
+    let outbound_rule_statuses = rule_line_statuses(&outbound_rule_value, |line| {
+        validate_outbound_rules(line).is_ok()
+    });
 
     rsx! {
         section { class: "card settings-card",
@@ -720,50 +737,376 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
 
                     div { class: "setting-divider", "{i18n.t(\"Custom bypass\")}" }
                     div { class: "setting-item setting-item-stacked",
-                        div { class: "setting-info",
-                            label { "{i18n.t(\"Bypass list\")}" }
-                            span { "{i18n.t(\"Domains and IPs that connect directly, one entry per line\")}" }
+                        div { class: "setting-item-header",
+                            div { class: "setting-info",
+                                label { "{i18n.t(\"Bypass list\")}" }
+                                span { "{i18n.t(\"Domains and IPs that connect directly, one entry per line\")}" }
+                            }
+                            button {
+                                class: "btn-secondary small",
+                                r#type: "button",
+                                id: "add-bypass-rule-btn",
+                                disabled: busy(),
+                                onclick: move |_| {
+                                    bypass_rule_input.set(settings().bypass_list);
+                                    bypass_rule_error.set(String::new());
+                                    add_bypass_rule_open.set(true);
+                                },
+                                i { class: "fa-solid fa-plus" }
+                                "{i18n.t(\"Add rule\")}"
+                            }
                         }
                         textarea {
                             class: "setting-input setting-textarea",
                             rows: 5,
                             placeholder: "example.com\n*.example.org\n10.0.0.0/8\ngeoip:cn",
+                            readonly: true,
+                            "aria-readonly": "true",
                             disabled: busy(),
-                            onchange: move |event| {
-                                let mut next = settings();
-                                next.bypass_list = event.value();
-                                persist.call(next);
-                            },
-                            "{current.bypass_list}"
+                            value: "",
                         }
                     }
                     p { class: "settings-hint",
                         i { class: "fa-solid fa-circle-info" }
                         {i18n.t("Accepts domains (example.com, *.example.com), IPs and CIDRs (10.0.0.0/8, 2001:db8::/32), and Xray prefixes such as domain:, full:, keyword:, regexp:, geosite: and geoip:. Lines starting with # are ignored.")}
                     }
+                    div { class: "settings-hint",
+                        i { class: "fa-solid fa-lightbulb" }
+                        span { "{i18n.t(\"Examples\")}" }
+                    }
+                    div { class: "settings-examples",
+                        code { "example.com" }
+                        code { "*.example.org" }
+                        code { "domain:example.io" }
+                        code { "full:www.example.net" }
+                        code { "keyword:google" }
+                        code { "regexp:^ads\\." }
+                        code { "geosite:netflix" }
+                        code { "geoip:cn" }
+                        code { "8.8.8.8" }
+                        code { "10.0.0.0/8" }
+                        code { "192.168.0.0/16" }
+                        code { "2001:db8::/32" }
+                    }
+
+                    if add_bypass_rule_open() {
+                        div {
+                            class: "modal-overlay active",
+                            id: "add-bypass-rule-modal",
+                            role: "dialog",
+                            "aria-modal": "true",
+                            div { class: "modal",
+                                div { class: "modal-header",
+                                    h3 { "{i18n.t(\"Bypass list\")}" }
+                                    button {
+                                        class: "modal-close",
+                                        id: "close-bypass-rule-modal-btn",
+                                        "aria-label": "{i18n.t(\"Close dialog\")}",
+                                        onclick: move |_| add_bypass_rule_open.set(false),
+                                        i { class: "fa-solid fa-xmark" }
+                                    }
+                                }
+                                div { class: "modal-body",
+                                    div { class: "form-group",
+                                        label { class: "form-label", "{i18n.t(\"Rules\")}" }
+                                        div { class: "line-numbered-textarea",
+                                            div {
+                                                class: "line-numbers",
+                                                id: "bypass-rule-line-numbers",
+                                                "aria-hidden": "true",
+                                                for (index, status) in
+                                                    bypass_rule_statuses.iter().enumerate()
+                                                {
+                                                    span {
+                                                        class: line_status_class(*status),
+                                                        "{index + 1}"
+                                                    }
+                                                }
+                                            }
+                                            textarea {
+                                                id: "bypass-rule-input",
+                                                class: "line-numbered-input",
+                                                rows: 6,
+                                                placeholder: "example.com\n*.example.org\n10.0.0.0/8\ngeoip:cn",
+                                                spellcheck: "false",
+                                                autocomplete: "off",
+                                                disabled: busy(),
+                                                value: "{bypass_rule_input()}",
+                                                oninput: move |event| {
+                                                    bypass_rule_input.set(event.value());
+                                                    bypass_rule_error.set(String::new());
+                                                },
+                                                onscroll: move |_| {
+                                                    document::eval(
+                                                        "const t = document.getElementById('bypass-rule-input');\n\
+                                                         const g = document.getElementById('bypass-rule-line-numbers');\n\
+                                                         if (t && g) g.scrollTop = t.scrollTop;",
+                                                    );
+                                                },
+                                            }
+                                        }
+                                        span { class: "settings-hint",
+                                            {i18n.t("One rule per line. A domain, IP, CIDR, or Xray prefix such as domain:, geosite:, or geoip:. Lines starting with # are ignored.")}
+                                        }
+                                    }
+                                    if !bypass_rule_error().is_empty() {
+                                        p {
+                                            class: "core-status-message error",
+                                            role: "alert",
+                                            "{bypass_rule_error()}"
+                                        }
+                                    }
+                                }
+                                div { class: "modal-footer",
+                                    button {
+                                        class: "btn-secondary",
+                                        id: "cancel-bypass-rule-btn",
+                                        onclick: move |_| add_bypass_rule_open.set(false),
+                                        "{i18n.t(\"Cancel\")}"
+                                    }
+                                    button {
+                                        class: "btn-primary",
+                                        id: "save-bypass-rule-btn",
+                                        disabled: busy(),
+                                        onclick: move |_| {
+                                            if busy() {
+                                                return;
+                                            }
+                                            let mut entries: Vec<String> = Vec::new();
+                                            for (index, raw) in
+                                                bypass_rule_input().lines().enumerate()
+                                            {
+                                                let line = raw.trim();
+                                                if line.is_empty() || line.starts_with('#') {
+                                                    continue;
+                                                }
+                                                if validate_bypass_list(line).is_err() {
+                                                    bypass_rule_error.set(format!(
+                                                        "{} {} {}",
+                                                        i18n.t("Line"),
+                                                        index + 1,
+                                                        i18n.t("not a valid rule.")
+                                                    ));
+                                                    return;
+                                                }
+                                                if entries.iter().any(|entry| entry == line) {
+                                                    bypass_rule_error.set(format!(
+                                                        "{} {} {}",
+                                                        i18n.t("Line"),
+                                                        index + 1,
+                                                        i18n.t("already in the bypass list.")
+                                                    ));
+                                                    return;
+                                                }
+                                                entries.push(line.to_string());
+                                            }
+                                            let mut next = settings();
+                                            next.bypass_list = entries.join("\n");
+                                            add_bypass_rule_open.set(false);
+                                            bypass_rule_input.set(String::new());
+                                            bypass_rule_error.set(String::new());
+                                            persist.call(next);
+                                        },
+                                        "{i18n.t(\"Save\")}"
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     div { class: "setting-divider", "{i18n.t(\"Outbound rules\")}" }
                     div { class: "setting-item setting-item-stacked",
-                        div { class: "setting-info",
-                            label { "{i18n.t(\"Outbound rules\")}" }
-                            span { "{i18n.t(\"Send a domain or IP to the proxy, direct, or the blackhole\")}" }
+                        div { class: "setting-item-header",
+                            div { class: "setting-info",
+                                label { "{i18n.t(\"Outbound rules\")}" }
+                                span { "{i18n.t(\"Send a domain or IP to the proxy, direct, or the blackhole\")}" }
+                            }
+                            button {
+                                class: "btn-secondary small",
+                                r#type: "button",
+                                id: "add-outbound-rule-btn",
+                                disabled: busy(),
+                                onclick: move |_| {
+                                    outbound_rule_input.set(settings().outbound_rules);
+                                    outbound_rule_error.set(String::new());
+                                    add_outbound_rule_open.set(true);
+                                },
+                                i { class: "fa-solid fa-plus" }
+                                "{i18n.t(\"Add rule\")}"
+                            }
                         }
                         textarea {
                             class: "setting-input setting-textarea",
                             rows: 5,
                             placeholder: "example.com block\n10.0.0.0/8 direct\ngeosite:google proxy\nprocess:firefox direct\nport:443 proxy",
+                            readonly: true,
+                            "aria-readonly": "true",
                             disabled: busy(),
-                            onchange: move |event| {
-                                let mut next = settings();
-                                next.outbound_rules = event.value();
-                                persist.call(next);
-                            },
-                            "{current.outbound_rules}"
+                            value: "",
                         }
                     }
                     p { class: "settings-hint",
                         i { class: "fa-solid fa-circle-info" }
                         {i18n.t("One rule per line: <matcher> <direct|proxy|block>. Matchers include domains/IPs, process:<name|path>, port:, sourcePort:, localPort:, network:, sourceIP:, localIP:, inboundTag:, protocol:, user: and vlessRoute:. Rules run before the bypass rules above, so they can override them.")}
+                    }
+                    div { class: "settings-hint",
+                        i { class: "fa-solid fa-lightbulb" }
+                        span { "{i18n.t(\"Examples\")}" }
+                    }
+                    div { class: "settings-examples",
+                        code { "example.com proxy" }
+                        code { "example.com block" }
+                        code { "*.example.org direct" }
+                        code { "domain:example.io direct" }
+                        code { "full:www.example.net proxy" }
+                        code { "keyword:ads block" }
+                        code { "regexp:^ad[0-9]+\\. block" }
+                        code { "geosite:google proxy" }
+                        code { "geosite:netflix direct" }
+                        code { "geosite:category-ads-all block" }
+                        code { "geoip:cn direct" }
+                        code { "geoip:private direct" }
+                        code { "10.0.0.0/8 direct" }
+                        code { "192.168.0.0/16 direct" }
+                        code { "2001:db8::/32 direct" }
+                        code { "process:firefox direct" }
+                        code { "process:/usr/bin/curl proxy" }
+                        code { "port:443 proxy" }
+                        code { "port:8080-8090 direct" }
+                        code { "sourcePort:53 direct" }
+                        code { "localPort:1080 proxy" }
+                        code { "network:udp block" }
+                        code { "sourceIP:192.168.1.0/24 direct" }
+                        code { "localIP:127.0.0.1 direct" }
+                        code { "inboundTag:socks-in direct" }
+                        code { "protocol:bittorrent block" }
+                        code { "user:alice proxy" }
+                        code { "vlessRoute:53 direct" }
+                    }
+
+                    if add_outbound_rule_open() {
+                        div {
+                            class: "modal-overlay active",
+                            id: "add-outbound-rule-modal",
+                            role: "dialog",
+                            "aria-modal": "true",
+                            div { class: "modal",
+                                div { class: "modal-header",
+                                    h3 { "{i18n.t(\"Outbound rules\")}" }
+                                    button {
+                                        class: "modal-close",
+                                        id: "close-outbound-rule-modal-btn",
+                                        "aria-label": "{i18n.t(\"Close dialog\")}",
+                                        onclick: move |_| add_outbound_rule_open.set(false),
+                                        i { class: "fa-solid fa-xmark" }
+                                    }
+                                }
+                                div { class: "modal-body",
+                                    div { class: "form-group",
+                                        label { class: "form-label", "{i18n.t(\"Rules\")}" }
+                                        div { class: "line-numbered-textarea",
+                                            div {
+                                                class: "line-numbers",
+                                                id: "outbound-rule-line-numbers",
+                                                "aria-hidden": "true",
+                                                for (index, status) in
+                                                    outbound_rule_statuses.iter().enumerate()
+                                                {
+                                                    span {
+                                                        class: line_status_class(*status),
+                                                        "{index + 1}"
+                                                    }
+                                                }
+                                            }
+                                            textarea {
+                                                id: "outbound-rule-input",
+                                                class: "line-numbered-input",
+                                                rows: 6,
+                                                placeholder: "example.com block\n10.0.0.0/8 direct\ngeosite:google proxy\nprocess:firefox direct\nport:443 proxy",
+                                                spellcheck: "false",
+                                                autocomplete: "off",
+                                                disabled: busy(),
+                                                value: "{outbound_rule_input()}",
+                                                oninput: move |event| {
+                                                    outbound_rule_input.set(event.value());
+                                                    outbound_rule_error.set(String::new());
+                                                },
+                                                onscroll: move |_| {
+                                                    document::eval(
+                                                        "const t = document.getElementById('outbound-rule-input');\n\
+                                                         const g = document.getElementById('outbound-rule-line-numbers');\n\
+                                                         if (t && g) g.scrollTop = t.scrollTop;",
+                                                    );
+                                                },
+                                            }
+                                        }
+                                        span { class: "settings-hint",
+                                            {i18n.t("One rule per line: <matcher> <direct|proxy|block>. Lines starting with # are ignored.")}
+                                        }
+                                    }
+                                    if !outbound_rule_error().is_empty() {
+                                        p {
+                                            class: "core-status-message error",
+                                            role: "alert",
+                                            "{outbound_rule_error()}"
+                                        }
+                                    }
+                                }
+                                div { class: "modal-footer",
+                                    button {
+                                        class: "btn-secondary",
+                                        id: "cancel-outbound-rule-btn",
+                                        onclick: move |_| add_outbound_rule_open.set(false),
+                                        "{i18n.t(\"Cancel\")}"
+                                    }
+                                    button {
+                                        class: "btn-primary",
+                                        id: "save-outbound-rule-btn",
+                                        disabled: busy(),
+                                        onclick: move |_| {
+                                            if busy() {
+                                                return;
+                                            }
+                                            let mut entries: Vec<String> = Vec::new();
+                                            for (index, raw) in
+                                                outbound_rule_input().lines().enumerate()
+                                            {
+                                                let line = raw.trim();
+                                                if line.is_empty() || line.starts_with('#') {
+                                                    continue;
+                                                }
+                                                if validate_outbound_rules(line).is_err() {
+                                                    outbound_rule_error.set(format!(
+                                                        "{} {} {}",
+                                                        i18n.t("Line"),
+                                                        index + 1,
+                                                        i18n.t("not a valid outbound rule.")
+                                                    ));
+                                                    return;
+                                                }
+                                                if entries.iter().any(|entry| entry == line) {
+                                                    outbound_rule_error.set(format!(
+                                                        "{} {} {}",
+                                                        i18n.t("Line"),
+                                                        index + 1,
+                                                        i18n.t("already in the outbound rules.")
+                                                    ));
+                                                    return;
+                                                }
+                                                entries.push(line.to_string());
+                                            }
+                                            let mut next = settings();
+                                            next.outbound_rules = entries.join("\n");
+                                            add_outbound_rule_open.set(false);
+                                            outbound_rule_input.set(String::new());
+                                            outbound_rule_error.set(String::new());
+                                            persist.call(next);
+                                        },
+                                        "{i18n.t(\"Save\")}"
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     div { class: "setting-divider", "{i18n.t(\"Resolution\")}" }
@@ -1383,6 +1726,33 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                 p { class: "core-status-message", role: "status", "{status}" }
             }
         }
+    }
+}
+
+/// Classifies each visual line as valid (`Some(true)`), invalid (`Some(false)`),
+/// or ignorable (`None` for blank and comment lines). Duplicate entries count
+/// as invalid so the gutter matches the save-time validation.
+fn rule_line_statuses(value: &str, validate: impl Fn(&str) -> bool) -> Vec<Option<bool>> {
+    let mut seen: Vec<String> = Vec::new();
+    value
+        .split('\n')
+        .map(|raw| {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let valid = validate(line) && !seen.iter().any(|entry| entry == line);
+            seen.push(line.to_string());
+            Some(valid)
+        })
+        .collect()
+}
+
+fn line_status_class(status: Option<bool>) -> &'static str {
+    match status {
+        Some(true) => "line-valid",
+        Some(false) => "line-invalid",
+        None => "line-neutral",
     }
 }
 

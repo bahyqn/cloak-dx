@@ -3393,17 +3393,23 @@ mod tests {
     fn geo_routing_uses_the_managed_databases() {
         let routing = geo_routing(&XraySettings::default(), true, true, false);
 
-        assert_eq!(routing["domainStrategy"], "IPIfNonMatch");
+        assert_eq!(routing["domainStrategy"], "AsIs");
+        // Ads are blocked before the direct rules by default.
         assert_eq!(
             routing["rules"][0]["domain"],
+            json!(["geosite:category-ads-all"])
+        );
+        assert_eq!(routing["rules"][0]["outboundTag"], "block");
+        assert_eq!(
+            routing["rules"][1]["domain"],
             json!(["geosite:private", "geosite:cn"])
         );
-        assert_eq!(routing["rules"][0]["outboundTag"], "direct");
+        assert_eq!(routing["rules"][1]["outboundTag"], "direct");
         assert_eq!(
-            routing["rules"][1]["ip"],
+            routing["rules"][2]["ip"],
             json!(["geoip:private", "geoip:cn"])
         );
-        assert_eq!(routing["rules"][1]["outboundTag"], "direct");
+        assert_eq!(routing["rules"][2]["outboundTag"], "direct");
     }
 
     #[test]
@@ -3412,11 +3418,15 @@ mod tests {
         assert_eq!(routing["rules"], json!([]));
 
         // A partial download is still usable: Xray must not see a reference
-        // to a database that does not exist.
+        // to a database that does not exist. Ads are blocked whenever geosite
+        // is present because that rule ships by default.
         let only_geosite = geo_routing(&XraySettings::default(), true, false, false);
         let rules = only_geosite["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 1);
-        assert!(rules[0].get("ip").is_none());
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["outboundTag"], "block");
+        assert_eq!(rules[0]["domain"], json!(["geosite:category-ads-all"]));
+        assert_eq!(rules[1]["domain"], json!(["geosite:private", "geosite:cn"]));
+        assert!(rules[1].get("ip").is_none());
 
         let only_geoip = geo_routing(&XraySettings::default(), false, true, false);
         let rules = only_geoip["rules"].as_array().unwrap();
@@ -3430,6 +3440,7 @@ mod tests {
         let settings = XraySettings {
             bypass_cn: false,
             bypass_private: false,
+            block_ads: false,
             ..XraySettings::default()
         };
         let routing = geo_routing(&settings, true, true, false);
@@ -3437,6 +3448,7 @@ mod tests {
 
         let only_private = XraySettings {
             bypass_cn: false,
+            block_ads: false,
             ..XraySettings::default()
         };
         let routing = geo_routing(&only_private, true, true, false);
@@ -3486,6 +3498,7 @@ mod tests {
     fn blocking_quic_comes_before_the_bypass_rules() {
         let settings = XraySettings {
             block_quic: true,
+            block_ads: false,
             ..XraySettings::default()
         };
         let routing = geo_routing(&settings, true, true, false);
@@ -3651,14 +3664,28 @@ mod tests {
 
     #[test]
     fn fragment_is_absent_unless_enabled() {
-        let prepared =
-            prepare("vless://id@a.example:443?security=none#A", None, 2080, 2081).unwrap();
+        let settings = XraySettings {
+            fragment_enabled: false,
+            ..XraySettings::default()
+        };
+        let prepared = prepare_with_settings(
+            "vless://id@a.example:443?security=none#A",
+            None,
+            2080,
+            2081,
+            None,
+            None,
+            &settings,
+        )
+        .unwrap();
         let outbounds = prepared.config["outbounds"].as_array().unwrap();
 
         assert!(outbounds
             .iter()
             .all(|outbound| outbound["tag"] != FRAGMENT_TAG));
-        assert!(outbounds[0].pointer("/streamSettings/sockopt").is_none());
+        assert!(outbounds.iter().all(|outbound| outbound
+            .pointer("/streamSettings/sockopt/dialerProxy")
+            .is_none()));
     }
 
     #[test]
@@ -3939,7 +3966,7 @@ mod tests {
         let prepared =
             prepare("vless://id@a.example:443?security=none#A", None, 2080, 2081).unwrap();
 
-        assert_eq!(prepared.config["routing"]["domainStrategy"], "IPIfNonMatch");
+        assert_eq!(prepared.config["routing"]["domainStrategy"], "AsIs");
         assert!(prepared.config["routing"]["rules"].is_array());
     }
 
@@ -3953,8 +3980,14 @@ mod tests {
         assert_eq!(dns["queryStrategy"], "UseIPv4");
         assert_eq!(dns["servers"], json!(["localhost"]));
 
-        // Nothing to configure with IPv6 on, no local DNS, and no FakeDNS.
-        assert!(dns_config(&XraySettings::default(), true, &[]).is_none());
+        // Nothing to configure with IPv6 on, no local DNS, no FakeDNS and no
+        // system hosts.
+        let plain = XraySettings {
+            fake_dns_enabled: false,
+            dns_use_system_hosts: false,
+            ..XraySettings::default()
+        };
+        assert!(dns_config(&plain, true, &[]).is_none());
     }
 
     #[test]
@@ -3979,6 +4012,7 @@ mod tests {
     fn fake_dns_requires_tun_and_uses_both_address_pools() {
         let without_tun = XraySettings {
             fake_dns_enabled: true,
+            dns_use_system_hosts: false,
             ..XraySettings::default()
         };
         assert!(fake_dns_config(&without_tun).is_none());
@@ -4083,6 +4117,7 @@ mod tests {
 
         let no_fake_dns = XraySettings {
             tun_enabled: true,
+            fake_dns_enabled: false,
             local_dns: "223.5.5.5".to_string(),
             ..XraySettings::default()
         };
@@ -4234,14 +4269,12 @@ mod tests {
 
     #[test]
     fn test_cores_skip_mux_and_fragment_when_disabled() {
-        let prepared = prepare_for_test(
-            "vless://id@a.example:443#A",
-            None,
-            2080,
-            2081,
-            &XraySettings::default(),
-        )
-        .unwrap();
+        let settings = XraySettings {
+            fragment_enabled: false,
+            ..XraySettings::default()
+        };
+        let prepared =
+            prepare_for_test("vless://id@a.example:443#A", None, 2080, 2081, &settings).unwrap();
         let outbounds = prepared.config["outbounds"].as_array().unwrap();
         let proxy = outbounds
             .iter()

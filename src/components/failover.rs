@@ -53,6 +53,7 @@ struct ChainRowData {
     can_move_down: bool,
     on_move_up: EventHandler<()>,
     on_move_down: EventHandler<()>,
+    on_set_primary: EventHandler<()>,
     on_remove: EventHandler<()>,
     probes: Vec<ProbeBadge>,
 }
@@ -732,6 +733,16 @@ pub fn FailoverPage() -> Element {
                                             "{row.label}"
                                         }
                                         div { class: "failover-row-actions",
+                                            if !row.primary {
+                                                button {
+                                                    class: "btn-icon",
+                                                    title: "{i18n.t(\"Set as primary\")}",
+                                                    "aria-label": "{i18n.t(\"Set as primary\")}",
+                                                    disabled: row.locked,
+                                                    onclick: move |_| row.on_set_primary.call(()),
+                                                    i { class: "fa-solid fa-star" }
+                                                }
+                                            }
                                             button {
                                                 class: "btn-icon",
                                                 title: "{i18n.t(\"Move up\")}",
@@ -957,6 +968,12 @@ fn chain_rows(
             on_move_down: edit(|chain, index| {
                 if index + 1 < chain.len() {
                     chain.swap(index, index + 1);
+                }
+            }),
+            on_set_primary: edit(|chain, index| {
+                if index > 0 && index < chain.len() {
+                    let node = chain.remove(index);
+                    chain.insert(0, node);
                 }
             }),
             on_remove: edit(|chain, index| {

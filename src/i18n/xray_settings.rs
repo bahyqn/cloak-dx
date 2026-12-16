@@ -150,6 +150,25 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     // Routing · Custom bypass
     ("Custom bypass", "自定义绕过"),
     ("Bypass list", "绕过列表"),
+    ("Examples", "示例"),
+    ("Add rule", "添加规则"),
+    ("Rules", "规则"),
+    (
+        "One rule per line. A domain, IP, CIDR, or Xray prefix such as domain:, geosite:, or geoip:. Lines starting with # are ignored.",
+        "每行一条规则。支持域名、IP、CIDR 或 Xray 前缀，例如 domain:、geosite: 或 geoip:。以 # 开头的行会被忽略。",
+    ),
+    ("Line", "第"),
+    ("not a valid rule.", "行不是有效的规则。"),
+    ("already in the bypass list.", "行已在绕过列表中。"),
+    (
+        "One rule per line: <matcher> <direct|proxy|block>. Lines starting with # are ignored.",
+        "每行一条规则：<匹配项> <direct|proxy|block>。以 # 开头的行会被忽略。",
+    ),
+    ("not a valid outbound rule.", "行不是有效的出栈规则。"),
+    (
+        "already in the outbound rules.",
+        "行已在出栈规则中。",
+    ),
     (
         "Domains and IPs that connect directly, one entry per line",
         "直连的域名和 IP，每行一条",

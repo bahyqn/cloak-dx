@@ -86,15 +86,21 @@
     flex-direction: column;
 }
 
+/* Anchor the switch rows under the title instead of centering them. The LAN
+   address row below them can change height (when TUN is toggled the address
+   flips between the LAN IP and the TUN address, which changes whether the chips
+   wrap), and centering dragged every row along with it, so the card looked like
+   it was jittering. Top-anchoring keeps the rows still while the row grows or
+   shrinks downwards. */
 .dashboard-main-column .modes-card .modes-grid {
     flex: 1 1 auto;
-    justify-content: center;
+    justify-content: flex-start;
 }
 
 /* LAN address revealed by the "Allow LAN connections" switch. It follows the
-   mode rows' inset and puts the label and the port chips on one row. The row
-   is always laid out — only its visibility changes — so turning the switch on
-   never moves the surrounding cards. */
+   mode rows' inset and holds the port chips on one row. The row is always laid
+   out — only its visibility changes — so turning the switch on never moves the
+   surrounding cards. */
 .mode-lan-address {
     display: flex;
     flex-wrap: wrap;
@@ -112,18 +118,8 @@
     visibility: hidden;
 }
 
-.mode-lan-label {
-    flex: 0 0 auto;
-    color: var(--text-secondary);
-    font-size: 0.72rem;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    white-space: nowrap;
-}
-
 .mode-lan-address .lan-port-values {
-    /* The label stays on the left and the chip group on the right. `auto`
-       pushes the group to the right edge of its flex line; when the line is
+    /* `auto` pushes the chips to the right edge of the row; when the row is
        narrower than the chips, the group shrinks and the chips stack on the
        right instead of overflowing the card. */
     flex: 0 1 auto;
@@ -365,6 +361,98 @@
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
+}
+
+.setting-item-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.setting-item-header button {
+    flex-shrink: 0;
+}
+
+/* Multi-line editor with a synced line-number gutter. */
+.line-numbered-textarea {
+    display: flex;
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    overflow: hidden;
+    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.9rem;
+    line-height: 1.5;
+}
+
+.line-numbered-textarea:focus-within {
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+}
+
+.line-numbers {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-width: 2.6rem;
+    padding: 12px 8px;
+    text-align: right;
+    color: var(--text-secondary);
+    background: rgba(0, 0, 0, 0.2);
+    border-right: 1px solid var(--glass-border);
+    overflow: hidden;
+    user-select: none;
+}
+
+.line-numbers .line-valid {
+    color: var(--success-color);
+}
+
+.line-numbers .line-invalid {
+    color: var(--danger-color);
+    font-weight: 700;
+}
+
+.line-numbers .line-neutral {
+    color: var(--text-secondary);
+}
+
+.line-numbered-input {
+    flex: 1;
+    min-width: 0;
+    min-height: 9rem;
+    padding: 12px 14px;
+    border: none;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    line-height: inherit;
+}
+
+.line-numbered-input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Read-only example chips under the bypass and outbound rule lists. */
+.settings-examples {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.settings-examples code {
+    padding: 3px 8px;
+    border: 1px solid var(--glass-border);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 .setting-item-stacked .setting-input {
@@ -1136,6 +1224,13 @@
     max-width: 440px;
 }
 
+.service-picker-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
 .service-picker-hint {
     margin: 0;
     color: var(--text-secondary);
@@ -1155,10 +1250,41 @@
     padding: 10px 12px;
     border: 1px solid transparent;
     border-radius: 10px;
-    cursor: pointer;
     transition:
         background 0.2s,
         border-color 0.2s;
+}
+
+.service-picker-select {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+}
+
+.service-picker-row.disabled .service-picker-select {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.service-picker-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.service-picker-result {
+    min-width: 76px;
+    text-align: right;
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.service-test-btn {
+    flex-shrink: 0;
 }
 
 .service-picker-row:hover {
@@ -1169,11 +1295,6 @@
 .service-picker-row.selected {
     background: rgba(59, 130, 246, 0.12);
     border-color: rgba(59, 130, 246, 0.35);
-}
-
-.service-picker-row.disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
 }
 
 .service-picker-row.disabled:hover {

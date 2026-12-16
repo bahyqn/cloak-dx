@@ -4,7 +4,7 @@ use std::net::IpAddr;
 pub const DEFAULT_LOG_LEVEL: &str = "warning";
 pub const LOG_LEVELS: &[&str] = &["warning", "info", "debug", "error", "none"];
 
-pub const DEFAULT_DOMAIN_STRATEGY: &str = "IPIfNonMatch";
+pub const DEFAULT_DOMAIN_STRATEGY: &str = "AsIs";
 pub const DOMAIN_STRATEGIES: &[&str] = &["AsIs", "IPIfNonMatch", "IPOnDemand"];
 
 /// Common public resolvers offered as shortcuts for the remote DNS field.
@@ -210,7 +210,7 @@ impl Default for XraySettings {
             domain_strategy: DEFAULT_DOMAIN_STRATEGY.to_string(),
             bypass_cn: true,
             bypass_private: true,
-            block_ads: false,
+            block_ads: true,
             block_quic: false,
             bypass_list: String::new(),
             outbound_rules: String::new(),
@@ -219,7 +219,7 @@ impl Default for XraySettings {
             sniff_tls: true,
             sniff_quic: true,
             sniff_route_only: false,
-            fragment_enabled: false,
+            fragment_enabled: true,
             fragment_packets: DEFAULT_FRAGMENT_PACKETS.to_string(),
             fragment_length: DEFAULT_FRAGMENT_LENGTH.to_string(),
             fragment_interval: DEFAULT_FRAGMENT_INTERVAL.to_string(),
@@ -229,11 +229,11 @@ impl Default for XraySettings {
             mux_proxy_udp443: DEFAULT_MUX_PROXY_UDP443.to_string(),
             local_socks_port: DEFAULT_LOCAL_SOCKS_PORT,
             local_http_port: DEFAULT_LOCAL_HTTP_PORT,
-            dynamic_local_ports: false,
+            dynamic_local_ports: true,
             ipv6_enabled: true,
             local_dns: String::new(),
             remote_dns: String::new(),
-            fake_dns_enabled: false,
+            fake_dns_enabled: true,
             fake_dns_ip_pool: DEFAULT_FAKE_DNS_POOL.to_string(),
             fake_dns_pool_size: DEFAULT_FAKE_DNS_POOL_SIZE,
             tun_enabled: false,
@@ -243,9 +243,9 @@ impl Default for XraySettings {
             tun_auto_route: true,
             tun_strict_route: DEFAULT_TUN_STRICT_ROUTE,
             tun_stack: DEFAULT_TUN_STACK.to_string(),
-            dns_use_system_hosts: false,
-            sockopt_tcp_fast_open: false,
-            sockopt_tcpcongestion: String::new(),
+            dns_use_system_hosts: true,
+            sockopt_tcp_fast_open: true,
+            sockopt_tcpcongestion: "bbr".to_string(),
             lan_enabled: false,
             lan_username: String::new(),
             lan_password: String::new(),
@@ -1027,10 +1027,10 @@ mod tests {
         let settings = load_from(&[]);
         assert_eq!(settings, XraySettings::default());
         assert_eq!(settings.log_level, "warning");
-        assert_eq!(settings.domain_strategy, "IPIfNonMatch");
+        assert_eq!(settings.domain_strategy, "AsIs");
         assert!(settings.bypass_cn);
         assert!(settings.bypass_private);
-        assert!(!settings.block_ads);
+        assert!(settings.block_ads);
         assert!(!settings.block_quic);
         assert!(settings.bypass_list.is_empty());
         assert!(settings.outbound_rules.is_empty());
@@ -1039,16 +1039,17 @@ mod tests {
         assert!(settings.sniff_tls);
         assert!(settings.sniff_quic);
         assert!(!settings.sniff_route_only);
-        assert!(!settings.fragment_enabled);
+        assert!(settings.fragment_enabled);
         assert_eq!(settings.fragment_packets, "tlshello");
         assert_eq!(settings.fragment_length, "100-200");
         assert_eq!(settings.fragment_interval, "10-20");
         assert!(!settings.mux_enabled);
         assert_eq!(settings.mux_concurrency, 8);
         assert!(settings.ipv6_enabled);
+        assert!(settings.dynamic_local_ports);
         assert!(settings.local_dns.is_empty());
         assert!(settings.remote_dns.is_empty());
-        assert!(!settings.fake_dns_enabled);
+        assert!(settings.fake_dns_enabled);
         assert_eq!(settings.fake_dns_ip_pool, "198.18.0.0/15");
         assert_eq!(settings.fake_dns_pool_size, 65535);
         assert!(!settings.tun_enabled);
@@ -1058,6 +1059,9 @@ mod tests {
         assert!(settings.tun_auto_route);
         assert!(settings.tun_strict_route);
         assert_eq!(settings.tun_stack, "mixed");
+        assert!(settings.dns_use_system_hosts);
+        assert!(settings.sockopt_tcp_fast_open);
+        assert_eq!(settings.sockopt_tcpcongestion, "bbr");
         assert!(!settings.lan_enabled);
         assert!(settings.lan_username.is_empty());
         assert!(settings.lan_password.is_empty());

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -327,7 +327,6 @@ pub fn NetworkPage() -> Element {
     let service_key = selected_key.clone();
     let provider_key = selected_key.clone();
     let ip_provider_key = selected_key.clone();
-    let picker_key = selected_key.clone();
     let speed_provider_database = Arc::clone(&database);
 
     // Speed card handlers. The measurement is persisted and published through
@@ -466,6 +465,8 @@ pub fn NetworkPage() -> Element {
     // card instead of a row of selects, so up to four services can be checked
     // in one place.
     let mut service_picker_open = use_signal(|| false);
+    // Services with an individual probe in flight from the picker modal.
+    let service_single_running = use_signal(HashSet::<ServiceId>::new);
     let google_result = node_results.google_exit.clone();
     let ippure_result = node_results.ippure.clone();
     let dns_result = node_results.dns.clone();
@@ -973,8 +974,41 @@ pub fn NetworkPage() -> Element {
                             }
                         }
                         div { class: "modal-body",
-                            p { class: "service-picker-hint",
-                                "{i18n.t(\"Pick up to four services to check.\")}"
+                            div { class: "service-picker-header",
+                                p { class: "service-picker-hint",
+                                    "{i18n.t(\"Pick up to four services to check.\")}"
+                                }
+                                {
+                                    let all_target = service_target.clone();
+                                    let all_key = service_key.clone();
+                                    let test_all_disabled = all_target.is_none() || services_running;
+                                    rsx! {
+                                        button {
+                                            class: "btn-secondary small",
+                                            id: "service-test-all-btn",
+                                            title: "{i18n.t(\"Test all services\")}",
+                                            "aria-label": "{i18n.t(\"Test all services\")}",
+                                            disabled: test_all_disabled,
+                                            onclick: move |_| {
+                                                let Some(target) = all_target.clone() else {
+                                                    return;
+                                                };
+                                                run_all_service_tests(
+                                                    target,
+                                                    shared,
+                                                    all_key.clone(),
+                                                    app_log,
+                                                );
+                                            },
+                                            if services_running {
+                                                i { class: "fa-solid fa-rotate fa-spin" }
+                                            } else {
+                                                i { class: "fa-solid fa-rotate" }
+                                            }
+                                            "{i18n.t(\"Test all\")}"
+                                        }
+                                    }
+                                }
                             }
                             div { class: "service-picker-list",
                                 for service in ServiceId::ALL {
@@ -982,32 +1016,109 @@ pub fn NetworkPage() -> Element {
                                         let selected = services_snapshot.contains(&service);
                                         let at_limit =
                                             !selected && services_snapshot.len() >= ServiceId::SELECTED_LIMIT;
-                                        let picker_key = picker_key.clone();
+                                        let row_target = service_target.clone();
+                                        let row_key = service_key.clone();
+                                        let mut row_running_signal = service_single_running;
+                                        let row_active = services_running
+                                            || (service_single_running)().contains(&service);
+                                        let (result_text, result_color) = {
+                                            let (text, color) = match service_snapshot.get(&service) {
+                                                None if row_active => (
+                                                    i18n.t("Testing...").to_string(),
+                                                    "var(--text-secondary)",
+                                                ),
+                                                None => ("--".to_string(), "var(--text-secondary)"),
+                                                Some(Ok(check)) => (
+                                                    format!(
+                                                        "{} · {} ms",
+                                                        i18n.t("OK"),
+                                                        check.latency_ms
+                                                    ),
+                                                    "var(--success-color)",
+                                                ),
+                                                Some(Err(_)) => (
+                                                    i18n.t("Failed").to_string(),
+                                                    "var(--danger-color)",
+                                                ),
+                                            };
+                                            (text, color.to_string())
+                                        };
+                                        let result_title = match service_snapshot.get(&service) {
+                                            Some(Ok(check)) => format!("HTTP {}", check.status),
+                                            Some(Err(error)) => error.clone(),
+                                            None => String::new(),
+                                        };
+                                        let row_test_disabled =
+                                            row_target.is_none() || row_active;
+                                        let row_service = service;
                                         rsx! {
-                                            label {
+                                            div {
                                                 key: "{service.id()}",
                                                 class: if selected { "service-picker-row selected" } else if at_limit { "service-picker-row disabled" } else { "service-picker-row" },
-                                                input {
-                                                    r#type: "checkbox",
-                                                    checked: selected,
-                                                    disabled: services_running || at_limit,
-                                                    onchange: move |event| {
-                                                        let next = ServiceId::set_selected(
-                                                            &services(),
-                                                            service,
-                                                            event.checked(),
-                                                        );
-                                                        services.set(next.clone());
-                                                        if !picker_key.is_empty() {
-                                                            shared.update(&picker_key, |results| {
-                                                                if let Some(map) = results.services.as_mut() {
-                                                                    map.retain(|watched, _| next.contains(watched));
-                                                                }
-                                                            });
-                                                        }
-                                                    },
+                                                label { class: "service-picker-select",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        checked: selected,
+                                                        disabled: services_running || at_limit,
+                                                        onchange: move |event| {
+                                                            let next = ServiceId::set_selected(
+                                                                &services(),
+                                                                service,
+                                                                event.checked(),
+                                                            );
+                                                            services.set(next.clone());
+                                                            // Results are shared between the card and
+                                                            // the picker, so changing the watched list
+                                                            // must not discard any stored results.
+                                                        },
+                                                    }
+                                                    span { class: "service-picker-name", "{service.label()}" }
                                                 }
-                                                span { class: "service-picker-name", "{service.label()}" }
+                                                div { class: "service-picker-actions",
+                                                    button {
+                                                        class: "btn-icon service-test-btn",
+                                                        title: "{i18n.t(\"Test this service\")}",
+                                                        "aria-label": "{i18n.t(\"Test this service\")}",
+                                                        disabled: row_test_disabled,
+                                                        onclick: move |_| {
+                                                            let Some(target) = row_target.clone() else {
+                                                                return;
+                                                            };
+                                                            if row_running_signal().contains(&row_service) {
+                                                                return;
+                                                            }
+                                                            row_running_signal
+                                                                .with_mut(|set| { set.insert(row_service); });
+                                                            let shared = shared;
+                                                            let key = row_key.clone();
+                                                            let logs = app_log;
+                                                            spawn_forever(async move {
+                                                                check_single_service(
+                                                                    target,
+                                                                    shared,
+                                                                    key,
+                                                                    row_service,
+                                                                    logs,
+                                                                )
+                                                                .await;
+                                                                row_running_signal.with_mut(|set| {
+                                                                    set.remove(&row_service);
+                                                                });
+                                                            });
+                                                        },
+                                                        if row_active {
+                                                            i { class: "fa-solid fa-rotate fa-spin" }
+                                                        } else {
+                                                            i { class: "fa-solid fa-rotate" }
+                                                        }
+                                                    }
+                                                    span {
+                                                        class: "service-picker-result",
+                                                        title: "{result_title}",
+                                                        style: "color: {result_color}",
+                                                        "{result_text}"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1334,7 +1445,15 @@ pub(crate) async fn check_services(
     }
     if shared.is_current(generation) {
         shared.update(&node_key, |results| {
-            results.services = checks;
+            // Merge instead of replacing: the card's selected-service test and
+            // the picker's individual/all tests share one result map, so a
+            // partial run must keep the other services' latest results.
+            if let Some(checks) = checks {
+                results
+                    .services
+                    .get_or_insert_with(HashMap::new)
+                    .extend(checks);
+            }
             results.google_ping = Some(ping);
         });
         shared.finish(&node_key, NetworkCheck::Services);
@@ -1350,6 +1469,69 @@ pub(crate) fn run_service_tests(
     logs: AppLog,
 ) {
     spawn_forever(check_services(target, shared, node_key, services(), logs));
+}
+
+/// Runs the Service Access check for every known service regardless of the
+/// watched selection. Used by the picker modal's Test all button.
+pub(crate) fn run_all_service_tests(
+    target: ProbeTarget,
+    shared: SharedTestResults,
+    node_key: String,
+    logs: AppLog,
+) {
+    spawn_forever(check_services(
+        target,
+        shared,
+        node_key,
+        ServiceId::ALL.to_vec(),
+        logs,
+    ));
+}
+
+/// Probes one service and merges its result into the node's existing service
+/// map, leaving other services' results intact.
+pub(crate) async fn check_single_service(
+    target: ProbeTarget,
+    shared: SharedTestResults,
+    node_key: String,
+    service: ServiceId,
+    logs: AppLog,
+) {
+    let generation = shared.current_generation();
+    logs.record(
+        LogLevel::Info,
+        "Service Access",
+        format!("Service access test started for {}.", service.label()),
+    );
+    let result = match target.port().await {
+        Ok((socks_port, _core)) => service_access::test_service(socks_port, service).await,
+        Err(error) => Err(error),
+    };
+    match &result {
+        Ok(check) => logs.record(
+            LogLevel::Success,
+            "Service Access",
+            format!(
+                "{}: OK · {} ms (HTTP {})",
+                service.label(),
+                check.latency_ms,
+                check.status
+            ),
+        ),
+        Err(error) => logs.record(
+            LogLevel::Error,
+            "Service Access",
+            format!("{}: {error}", service.label()),
+        ),
+    }
+    if shared.is_current(generation) {
+        shared.update(&node_key, |results| {
+            results
+                .services
+                .get_or_insert_with(HashMap::new)
+                .insert(service, result);
+        });
+    }
 }
 
 /// Formats a Google exit result for the application log.

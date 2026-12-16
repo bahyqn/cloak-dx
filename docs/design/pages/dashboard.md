@@ -32,10 +32,9 @@ connections**.
   reveals the address other devices can use — SOCKS5 and HTTP `ip:port` chips for
   Xray, one MIXED chip for sing-box — using the ports the running core actually
   bound and the configured port while it is stopped.
-- The address row puts the **LAN address** label on the left and the port chips
-  on the right, keeping its layout while LAN is off (only visibility changes), so
-  toggling it never shifts the dashboard; when the row is too narrow for both
-  chips beside the label, they stack right-aligned under it.
+- The address row holds the port chips only, keeping its layout while LAN is off
+  (only visibility changes), so toggling it never shifts the dashboard; when the
+  row is too narrow for both chips, they stack right-aligned.
 - The TUN/system-proxy/LAN controls are persisted through the selected engine's
   own settings path, so the Dashboard and Settings never diverge.
 

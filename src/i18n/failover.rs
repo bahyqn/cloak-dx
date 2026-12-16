@@ -111,6 +111,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ),
     ("Move up", "上移"),
     ("Move down", "下移"),
+    ("Set as primary", "设为主节点"),
     ("Remove from chain", "从链中移除"),
     (
         "No other nodes are available in this subscription.",

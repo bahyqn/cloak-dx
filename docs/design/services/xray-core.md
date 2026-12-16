@@ -219,6 +219,9 @@ xray_restart_on_unlock
 | Test concurrency        | `15`      | **Not written**                           | Only controls test process count; saving does not restart the core          |
 | SOCKS port              | `2080`    | Local SOCKS inbound `port`                | Preferred value; another free port is used if occupied                      |
 | HTTP port               | `2081`    | Local HTTP inbound `port`                 | Must differ from SOCKS                                                      |
+| Dynamic local ports     | On        | Local SOCKS/HTTP inbound `port`           | Pick fresh random loopback ports on every core start                        |
+| TCP Fast Open           | On        | `streamSettings.sockopt.tcpFastOpen`      | Proxy outbounds only                                                        |
+| TCP congestion          | `bbr`     | `streamSettings.sockopt.tcpcongestion`    | Empty leaves it unset                                                       |
 | Allow LAN               | Off       | Appends `0.0.0.0` LAN SOCKS/HTTP inbounds | Default ports 2090/2091                                                     |
 | LAN username / password | Empty     | LAN inbound `accounts`                    | Both must be non-empty to enable auth; setting only one disables auth       |
 | Restart after unlock    | Off       | **Not written**                           | Linux/GNOME only. Restarts a running Xray core after the session unlocks     |
@@ -259,11 +262,11 @@ Mux generation format:
 | --------------------- | -------------- | --------------------------------------------- | ------------------------------------------------------ |
 | Bypass mainland China | On             | `routing.rules` `direct` rules                | Depends on `geosite.dat` / `geoip.dat`                 |
 | Bypass LAN/private    | On             | Same                                          | Depends on geodata                                     |
-| Block ads             | Off            | `geosite:category-ads-all` → `block`          | Depends on `geosite.dat`                               |
+| Block ads             | On             | `geosite:category-ads-all` → `block`          | Depends on `geosite.dat`                               |
 | Block QUIC (UDP 443)  | Off            | `network: udp`, `port: 443` → `block`         | Intended to run after ad rules and before direct rules |
 | Bypass list           | Empty          | `routing.rules` `domain` / `ip` array         | Parsed line by line                                    |
 | Outbound rules        | Empty          | `routing.rules`, before the auto-bypass rules | Each line is `<domain-or-ip> <direct\|proxy\|block>`   |
-| Domain strategy       | `IPIfNonMatch` | `routing.domainStrategy`                      | Forced to `AsIs` when FakeDNS is active                |
+| Domain strategy       | `AsIs`         | `routing.domainStrategy`                      | Forced to `AsIs` when FakeDNS is active                |
 
 Custom bypass list syntax:
 
@@ -311,7 +314,7 @@ avoid Xray failing to start because `geosite.dat` / `geoip.dat` cannot be found.
 | ------------ | --------------- | ----------------------------------------------------------- | ------------------------------------------------ |
 | Local DNS    | Empty           | scoped resolver in `dns.servers`                            | If empty, `localhost` (system resolver); while FakeDNS is active the system's explicit upstream is used instead (see [proxy-core](proxy-core.md#dns-takeover-on-linux)) |
 | Remote DNS   | Empty           | `dns.servers`                                               | Supports IP, IP:port, `tcp://`, `https://`, etc. |
-| Fake DNS     | Off             | `fakedns` + `dns.servers`                                   | Only truly active when TUN is enabled            |
+| Fake DNS     | On              | `fakedns` + `dns.servers`                                   | Only truly active when TUN is enabled            |
 | Fake IP pool | `198.18.0.0/15` | `fakedns[].ipPool`                                          | IPv4 CIDR                                        |
 | Pool size    | `65535`         | `fakedns[].poolSize`                                        | Cache mapping limit                              |
 | IPv6         | On              | DNS `queryStrategy`, TUN gateway/routing, FakeDNS IPv6 pool | If off, `UseIPv4`; if on, `UseIP`                |
@@ -320,9 +323,9 @@ avoid Xray failing to start because `geosite.dat` / `geoip.dat` cannot be found.
 
 Rules for `dns_config`:
 
-- If both local DNS and remote DNS are empty, FakeDNS is inactive, and IPv6 is
-  enabled → **do not generate a `dns` section**; Xray uses the system default
-  behavior (both address families).
+- If both local DNS and remote DNS are empty, FakeDNS is inactive, Use system
+  hosts is off, and IPv6 is enabled → **do not generate a `dns` section**; Xray
+  uses the system default behavior (both address families).
 - Otherwise, generate:
 
   ```json
@@ -505,7 +508,7 @@ Generated form:
 
 | Setting         | Default    | Writes                                                               |
 | --------------- | ---------- | -------------------------------------------------------------------- |
-| Enable fragment | Off        | `sockopt.dialerProxy` on proxy outbounds + trailing freedom outbound |
+| Enable fragment | On         | `sockopt.dialerProxy` on proxy outbounds + trailing freedom outbound |
 | Packets         | `tlshello` | `fragment.packets`                                                   |
 | Length          | `100-200`  | `fragment.length`                                                    |
 | Interval        | `10-20`    | `fragment.interval`                                                  |
