@@ -1,0 +1,1418 @@
+/*
+ * GNOME Light theme (Adwaita / GTK4)
+ *
+ * Palette taken from the stock Adwaita light appearance used by GNOME apps
+ * such as Shortwave: a warm off-white window (#f6f5f4), slightly darker
+ * panels (#f1f0ee), white list cards (#ffffff), hairline #deddda borders and
+ * soft neutral shadows. Controls are light grey with dark symbolic icons,
+ * selection uses the Slate accent so no effect introduces a foreign hue.
+ *
+ * Loaded after base.css and default.css, so everything below is an override.
+ */
+
+:root {
+    color-scheme: light;
+
+    /* Adwaita light surfaces — window matched to Shortwave's left pane */
+    --bg-color: #fafafa;
+    --sidebar-bg: #ebebeb;
+    --glass-bg: #ffffff;
+    --glass-border: #deddda;
+    --gnome-panel-bg: #f1f0ee;
+
+    /* Adwaita text */
+    --text-primary: #2e3436;
+    --text-secondary: #77767b;
+
+    /* Slate accent, kept light so no dark chrome appears in the light theme */
+    --accent-color: #b5b3ae;
+    --accent-glow: transparent;
+
+    /* Muted named colours, dark enough to read on white */
+    --success-color: #21874f;
+    --warning-color: #9c6a00;
+    --danger-color: #c01c28;
+
+    --font-family: "Cantarell", "Adwaita Sans", "Noto Sans", "DejaVu Sans", sans-serif;
+
+    /* Shared warm greys for GTK4-style surfaces and effects */
+    --gnome-input-bg: #ffffff;
+    --gnome-inset-bg: #f3f2f0;
+    --gnome-hover-bg: rgba(0, 0, 0, 0.045);
+    --gnome-active-bg: rgba(0, 0, 0, 0.075);
+    --gnome-divider: rgba(0, 0, 0, 0.08);
+    --gnome-border: #deddda;
+    --gnome-button-bg: #f0efed;
+    --gnome-button-hover: #e7e6e4;
+    --gnome-button-active: #deddda;
+    --gnome-button-border: #d8d6d3;
+    --gnome-shadow: 0 1px 2px rgba(0, 0, 0, 0.07);
+    --gnome-raised-shadow: 0 2px 7px rgba(0, 0, 0, 0.1);
+    --gnome-popover-shadow:
+        0 0 0 1px rgba(0, 0, 0, 0.06),
+        0 8px 24px rgba(0, 0, 0, 0.14);
+    --gnome-focus-ring: 0 0 0 2px rgba(181, 179, 174, 0.7);
+    --gnome-selection: rgba(0, 0, 0, 0.05);
+    --gnome-selection-strong: #b5b3ae;
+
+    --app-select-menu-bg: #ffffff;
+    --app-select-hover-bg: rgba(0, 0, 0, 0.05);
+    --app-select-selected-bg: rgba(0, 0, 0, 0.055);
+    --app-select-shadow: var(--gnome-popover-shadow);
+}
+
+/* ------------------------------------------------------------ Window surface */
+
+body {
+    background-color: var(--bg-color);
+    background-image: none;
+    color: var(--text-primary);
+}
+
+::selection {
+    background: rgba(0, 0, 0, 0.12);
+}
+
+input::placeholder {
+    color: var(--text-secondary);
+}
+
+/* ------------------------------------------------------------------ Sidebar */
+
+.sidebar {
+    background: var(--sidebar-bg);
+    border-right: 1px solid rgba(0, 0, 0, 0.12);
+    backdrop-filter: none;
+}
+
+.logo {
+    text-shadow: none;
+}
+
+.logo i {
+    color: var(--text-primary);
+}
+
+.sidebar-toggle {
+    border-radius: 6px;
+}
+
+.sidebar-toggle:hover {
+    background: var(--gnome-active-bg);
+    color: var(--text-primary);
+}
+
+.nav-links a,
+.nav-links button {
+    border-radius: 8px;
+    transition:
+        background 0.15s ease,
+        color 0.15s ease,
+        border-color 0.15s ease;
+}
+
+.nav-links a:hover,
+.nav-links button:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--text-primary);
+    border-color: transparent;
+}
+
+.nav-links a.active,
+.nav-links button.active {
+    background: #deddda;
+    color: var(--text-primary);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.nav-links a.active:hover,
+.nav-links button.active:hover {
+    background: #d4d2cf;
+    color: var(--text-primary);
+}
+
+.status-indicator {
+    background: rgba(0, 0, 0, 0.045);
+    border-color: rgba(0, 0, 0, 0.09);
+    border-radius: 8px;
+}
+
+button.status-indicator:hover {
+    background: var(--gnome-hover-bg);
+    border-color: #b5b3ae;
+}
+
+.status-indicator .dot {
+    background-color: var(--text-secondary);
+    box-shadow: none;
+}
+
+.status-indicator.connected .dot {
+    background-color: var(--success-color);
+    box-shadow: none;
+}
+
+/* -------------------------------------------------------------------- Cards */
+
+.card {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    backdrop-filter: none;
+    box-shadow: var(--gnome-shadow);
+}
+
+.card h3 {
+    color: var(--text-secondary);
+}
+
+.status-card {
+    background: #f9f8f7;
+    border-color: var(--glass-border);
+}
+
+.sub-info {
+    border-top-color: var(--gnome-divider);
+}
+
+.sub-item {
+    background: var(--gnome-inset-bg);
+}
+
+.status-badge.connected {
+    background: rgba(33, 135, 79, 0.12);
+    color: var(--success-color);
+    box-shadow: none;
+}
+
+.country-badge {
+    border-color: var(--gnome-border);
+    background: transparent;
+}
+
+.mode-item {
+    background: var(--gnome-inset-bg);
+    border-radius: 10px;
+}
+
+.mode-icon {
+    background: rgba(0, 0, 0, 0.05);
+    color: var(--text-primary);
+}
+
+.mode-divider {
+    background: var(--gnome-divider);
+}
+
+.mode-selector {
+    background: rgba(0, 0, 0, 0.05);
+    border-radius: 8px;
+}
+
+.mode-btn {
+    transition:
+        background 0.15s ease,
+        color 0.15s ease;
+}
+
+.mode-btn.active {
+    background: #ffffff;
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.mode-btn:hover:not(.active) {
+    background: var(--gnome-hover-bg);
+    color: var(--text-primary);
+}
+
+.traffic-item i {
+    background: var(--gnome-inset-bg);
+}
+
+.traffic-item.down i {
+    color: var(--text-secondary);
+}
+
+.test-results {
+    background: var(--gnome-inset-bg);
+    border-radius: 10px;
+}
+
+.result-item {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.btn-text {
+    color: var(--text-secondary);
+}
+
+.btn-text:hover {
+    color: var(--text-primary);
+    transform: none;
+}
+
+.setting-info-overlay {
+    background: var(--gnome-inset-bg);
+    border-left-color: #b5b3ae;
+    border-radius: 6px;
+}
+
+.setting-info-overlay span {
+    color: var(--text-primary);
+}
+
+.dns-rule-item {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-radius: 8px;
+}
+
+.dns-rule-item:hover {
+    background: #f9f8f7;
+    border-color: #b5b3ae;
+}
+
+.mode-lan-address {
+    border-color: var(--gnome-border);
+    background: var(--gnome-inset-bg);
+    border-radius: 8px;
+}
+
+.lan-port-value {
+    border-color: var(--gnome-border);
+    background-color: var(--gnome-inset-bg);
+}
+
+.node-protocol .protocol-chip {
+    border-color: var(--gnome-border);
+    background: var(--gnome-inset-bg);
+}
+
+/* ------------------------------------------------------------------ Buttons */
+
+.btn-toggle {
+    border-radius: 8px;
+    box-shadow: none;
+    font-weight: 600;
+    transition:
+        background 0.15s ease,
+        filter 0.15s ease;
+}
+
+.btn-toggle.start {
+    background: var(--accent-color);
+    color: #ffffff;
+    box-shadow: none;
+}
+
+.btn-toggle.stop {
+    background: var(--danger-color);
+    color: #ffffff;
+    box-shadow: none;
+}
+
+.btn-toggle:hover {
+    filter: brightness(1.06);
+    transform: none;
+}
+
+.btn-toggle:active {
+    filter: brightness(0.94);
+    transform: none;
+}
+
+.btn-primary {
+    background: var(--accent-color);
+    border-color: transparent;
+    border-radius: 6px;
+    color: #ffffff;
+    box-shadow: none;
+}
+
+.btn-primary:hover {
+    background: #d4d2cf;
+    filter: none;
+    transform: none;
+}
+
+.btn-primary:active {
+    background: #c9c7c4;
+}
+
+.btn-secondary {
+    background: var(--gnome-button-bg);
+    color: var(--text-primary);
+    border-color: var(--gnome-button-border);
+    border-radius: 6px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.btn-secondary:hover {
+    background: var(--gnome-button-hover);
+}
+
+.btn-secondary:active {
+    background: var(--gnome-button-active);
+    box-shadow: none;
+}
+
+.btn-icon {
+    border-radius: 6px;
+}
+
+.btn-icon:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--text-primary);
+}
+
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-icon:focus-visible,
+.mode-btn:focus-visible,
+.s-tab-btn:focus-visible {
+    outline: 2px solid #b5b3ae;
+    outline-offset: 2px;
+}
+
+/* GTK4 switch: grey track off, slate track on, white knob with a hairline. */
+.toggle-switch .slider {
+    background-color: rgba(0, 0, 0, 0.18);
+}
+
+.toggle-switch input:checked + .slider {
+    background-color: var(--accent-color);
+}
+
+.toggle-switch .slider::before {
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+
+input[type="checkbox"] {
+    accent-color: var(--accent-color);
+}
+
+/* ------------------------------------------------------------ Form controls */
+
+.add-sub-form input {
+    background: var(--gnome-input-bg);
+    border-color: var(--gnome-button-border);
+    border-radius: 6px;
+}
+
+.add-sub-form input:focus {
+    background: var(--gnome-input-bg);
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.setting-input,
+.setting-select {
+    background-color: var(--gnome-input-bg);
+    border-color: var(--gnome-button-border);
+    border-radius: 6px;
+}
+
+.setting-select:hover {
+    background-color: var(--gnome-button-hover);
+    border-color: #b5b3ae;
+}
+
+.setting-select option {
+    background-color: #ffffff;
+    color: var(--text-primary);
+}
+
+.setting-input:focus,
+.setting-select:focus {
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.sub-interval-select {
+    background: var(--gnome-input-bg);
+    border-color: var(--gnome-button-border);
+    border-radius: 6px;
+}
+
+.sub-interval-select:hover {
+    background: var(--gnome-button-hover);
+}
+
+.form-input {
+    background: var(--gnome-input-bg);
+    border-color: var(--gnome-button-border);
+    border-radius: 6px;
+}
+
+.form-input:focus {
+    background: var(--gnome-input-bg);
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.line-numbered-textarea {
+    background: var(--gnome-input-bg);
+    border-color: var(--gnome-border);
+    border-radius: 8px;
+}
+
+.line-numbered-textarea:focus-within {
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.line-numbers {
+    background: var(--gnome-inset-bg);
+    border-right-color: var(--gnome-border);
+}
+
+.settings-examples code {
+    background: var(--gnome-inset-bg);
+    border-color: var(--gnome-border);
+}
+
+.empty-state {
+    background: var(--gnome-inset-bg);
+}
+
+.core-install-row {
+    background: var(--gnome-inset-bg);
+    border-color: var(--gnome-border);
+}
+
+.rules-list {
+    background: var(--gnome-inset-bg);
+    border-color: var(--gnome-border);
+}
+
+.rule-item {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.badge {
+    background: var(--gnome-hover-bg);
+    color: var(--text-secondary);
+}
+
+.badge.accent {
+    background: #deddda;
+    color: var(--text-primary);
+}
+
+.settings-footer code {
+    background: var(--gnome-inset-bg);
+    color: var(--text-primary);
+}
+
+/* ---------------------------------------------------------------- Settings */
+
+.settings-header {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.settings-tabs-nav {
+    background: rgba(0, 0, 0, 0.05);
+    border-color: var(--gnome-divider);
+    border-radius: 10px;
+}
+
+.s-tab-btn {
+    border-radius: 7px;
+    transition:
+        background 0.15s ease,
+        color 0.15s ease;
+}
+
+.s-tab-btn:hover {
+    background: rgba(0, 0, 0, 0.05);
+    color: var(--text-primary);
+}
+
+.s-tab-btn.active {
+    background: #ffffff;
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.settings-card {
+    transition:
+        border-color 0.15s ease,
+        box-shadow 0.15s ease;
+}
+
+.settings-card:hover {
+    border-color: rgba(0, 0, 0, 0.18);
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.settings-card h3 {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.settings-card h3 i {
+    color: var(--text-secondary);
+}
+
+.settings-card .settings-hint i {
+    color: var(--text-secondary);
+}
+
+.setting-item {
+    transition: none;
+}
+
+.setting-item:hover {
+    transform: none;
+}
+
+.setting-divider {
+    color: var(--text-secondary);
+    border-top-color: var(--gnome-divider);
+}
+
+/* -------------------------------------------------------------- Node cards */
+
+.node-card {
+    background: var(--glass-bg);
+    border-color: var(--gnome-border);
+    border-radius: 12px;
+    transition:
+        background 0.15s ease,
+        border-color 0.15s ease,
+        box-shadow 0.15s ease;
+}
+
+.node-card:hover {
+    background: #f9f8f7;
+    border-color: #b5b3ae;
+    transform: none;
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.node-card.active {
+    background: rgba(0, 0, 0, 0.045);
+    border-color: var(--gnome-selection-strong);
+    box-shadow: 0 0 0 1px var(--gnome-selection-strong);
+}
+
+.proxies-page .node-card:hover {
+    border-color: var(--gnome-selection-strong);
+    box-shadow: 0 0 0 1px var(--gnome-selection-strong), var(--gnome-raised-shadow);
+}
+
+.node-flag-img {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+.status-flag-img {
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+.node-latency {
+    background: var(--gnome-inset-bg);
+}
+
+.node-latency.good {
+    background: rgba(33, 135, 79, 0.12);
+}
+
+.node-latency.medium {
+    background: rgba(229, 165, 10, 0.16);
+}
+
+.node-latency.bad {
+    background: rgba(192, 28, 40, 0.1);
+}
+
+.node-refresh-btn:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--text-primary);
+}
+
+.node-meta-grid .meta-item i {
+    color: var(--text-secondary);
+}
+
+.ip-tag {
+    background: var(--gnome-inset-bg);
+}
+
+.node-speed-area {
+    background: var(--gnome-inset-bg);
+    border-color: var(--gnome-divider);
+}
+
+.node-speed-test-btn {
+    background: #deddda;
+    color: var(--text-primary);
+    border-color: #cfcdca;
+    border-radius: 6px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.node-speed-test-btn:hover {
+    background: #d4d2cf;
+    filter: none;
+    transform: none;
+}
+
+.speed-item .fa-arrow-down {
+    color: var(--text-secondary);
+}
+
+.cert-tag {
+    background: var(--gnome-hover-bg);
+    color: var(--text-secondary);
+}
+
+.node-card .node-details .cert-tag {
+    background: var(--gnome-hover-bg);
+    color: var(--text-secondary);
+}
+
+.google-exit-region i {
+    color: var(--text-secondary);
+}
+
+.node-info h3.node-name-scroll {
+    scrollbar-color: rgba(0, 0, 0, 0.28) transparent;
+}
+
+.node-info h3.node-name-scroll::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.28);
+}
+
+/* --------------------------------------------------------------- Sub cards */
+
+.sub-card {
+    background: var(--glass-bg);
+    border-color: var(--gnome-border);
+    border-radius: 12px;
+    transition:
+        background 0.15s ease,
+        border-color 0.15s ease,
+        box-shadow 0.15s ease;
+}
+
+.sub-card:hover {
+    background: #f9f8f7;
+    border-color: #b5b3ae;
+    transform: none;
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.sub-card.selected {
+    background: rgba(0, 0, 0, 0.045);
+    border-color: var(--gnome-selection-strong);
+    box-shadow: 0 0 0 1px var(--gnome-selection-strong);
+}
+
+.sub-meta-item i {
+    color: var(--text-secondary);
+}
+
+.sub-card-actions .btn-icon {
+    background: var(--gnome-inset-bg);
+}
+
+.sub-card-actions .btn-icon:hover {
+    background: rgba(192, 28, 40, 0.1);
+    color: var(--danger-color);
+}
+
+.sub-traffic-grid {
+    background: var(--gnome-inset-bg);
+}
+
+.traffic-stat.full {
+    border-top-color: var(--gnome-divider);
+}
+
+.sub-dates {
+    background: var(--gnome-inset-bg);
+    border-color: rgba(0, 0, 0, 0.12);
+}
+
+/* ------------------------------------------------------------------ Modals */
+
+.modal-overlay {
+    background: rgba(0, 0, 0, 0.3);
+    backdrop-filter: none;
+}
+
+.modal {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-radius: 14px;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
+}
+
+.modal-header {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.modal-footer {
+    background: var(--bg-color);
+    border-top-color: var(--gnome-divider);
+    border-radius: 0 0 14px 14px;
+}
+
+.proxy-toast {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-left-color: var(--warning-color);
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+/* --------------------------------------------------------------- Scrollbar */
+
+::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.2);
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 0, 0, 0.28);
+}
+
+/* ------------------------------------------------------- Native <select>s */
+
+.proxy-sort-select {
+    background-color: var(--gnome-input-bg);
+    border-color: var(--gnome-button-border);
+    border-radius: 6px;
+}
+
+.proxy-sort-select:hover {
+    background-color: var(--gnome-button-hover);
+    border-color: #b5b3ae;
+}
+
+.proxy-sort-select:focus {
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.proxy-sort-select option {
+    background-color: #ffffff;
+    color: var(--text-primary);
+}
+
+.dns-provider-select {
+    background-color: var(--gnome-input-bg);
+    border-color: var(--gnome-button-border);
+    border-radius: 6px;
+}
+
+.dns-provider-select:hover {
+    background-color: var(--gnome-button-hover);
+    border-color: #b5b3ae;
+}
+
+.dns-provider-select:focus {
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.dns-provider-select option {
+    background-color: #ffffff;
+    color: var(--text-primary);
+}
+
+/* -------------------------------------------------------- Custom dropdown */
+
+.app-select-trigger {
+    border-radius: 6px;
+}
+
+.app-select.open .app-select-trigger,
+.app-select-trigger:focus-visible {
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+    outline: none;
+}
+
+.app-select-caret {
+    color: var(--text-secondary);
+}
+
+.app-select-menu {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-radius: 10px;
+    box-shadow: var(--gnome-popover-shadow);
+    backdrop-filter: none;
+}
+
+.app-select-option {
+    border-radius: 6px;
+}
+
+.app-select-option:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.app-select-option.selected {
+    background: var(--gnome-selection);
+    color: var(--text-primary);
+}
+
+.app-select-check {
+    color: var(--text-primary);
+}
+
+/* ------------------------------------------------------------------- Logs */
+
+.log-console {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-radius: 12px;
+    box-shadow: none;
+}
+
+.log-row {
+    transition: background 0.12s ease;
+}
+
+.log-row:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.log-row.level-info {
+    border-left-color: var(--accent-color);
+}
+
+.log-row.level-info .log-icon {
+    color: var(--text-secondary);
+}
+
+.log-row.level-error .log-message {
+    color: #a51d2d;
+}
+
+/* ---------------------------------------------------------------- Network */
+
+.network-card-title i {
+    color: var(--text-secondary);
+}
+
+.network-banner {
+    border-color: var(--gnome-border);
+    border-left-color: var(--warning-color);
+    background: var(--gnome-inset-bg);
+}
+
+.network-banner > i {
+    color: var(--warning-color);
+}
+
+.core-download-progress-bar {
+    background: var(--gnome-divider);
+}
+
+.core-download-progress-bar::-webkit-progress-bar {
+    background: var(--gnome-divider);
+}
+
+.network-kv {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.network-meter {
+    background: rgba(0, 0, 0, 0.1);
+}
+
+.network-badge {
+    background: var(--gnome-hover-bg);
+}
+
+.network-badge.warp {
+    border-color: rgba(156, 106, 0, 0.28);
+    background: rgba(229, 165, 10, 0.12);
+    color: var(--warning-color);
+}
+
+.network-error span {
+    color: #a51d2d;
+}
+
+.dns-fallback-note {
+    border-color: var(--gnome-border);
+    border-left-color: var(--accent-color);
+    background: var(--gnome-inset-bg);
+}
+
+.dns-fallback-note > i {
+    color: var(--text-secondary);
+}
+
+.dns-verdict {
+    border-color: var(--gnome-border);
+    background: var(--gnome-inset-bg);
+}
+
+.dns-verdict.protected {
+    border-color: rgba(33, 135, 79, 0.3);
+    background: rgba(33, 135, 79, 0.08);
+}
+
+.dns-verdict.mixed {
+    border-color: rgba(156, 106, 0, 0.3);
+    background: rgba(229, 165, 10, 0.1);
+}
+
+.dns-verdict.leaking {
+    border-color: rgba(192, 28, 40, 0.32);
+    background: rgba(192, 28, 40, 0.07);
+}
+
+.dns-resolver-row {
+    background: var(--gnome-inset-bg);
+    border-color: var(--gnome-border);
+}
+
+.dns-source {
+    border-color: var(--gnome-border);
+    background: var(--gnome-hover-bg);
+    color: var(--text-secondary);
+}
+
+.service-picker-row:hover {
+    background: var(--gnome-hover-bg);
+    border-color: transparent;
+}
+
+.service-picker-row.selected {
+    background: var(--gnome-selection);
+    border-color: var(--gnome-selection-strong);
+}
+
+.failover-check-row input,
+.service-picker-row input[type="checkbox"] {
+    accent-color: var(--accent-color);
+}
+
+/* --------------------------------------------------------------- Failover */
+
+.failover-toggle {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-radius: 8px;
+}
+
+.failover-card {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-radius: 12px;
+}
+
+.failover-empty,
+.failover-empty-card {
+    background: var(--gnome-inset-bg);
+    border-color: rgba(0, 0, 0, 0.12);
+}
+
+.failover-node-row {
+    background: var(--gnome-inset-bg);
+    border-color: var(--gnome-border);
+}
+
+.failover-node-marker {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+}
+
+.failover-node-marker.primary {
+    background: #deddda;
+    border-color: #cfcdca;
+    color: var(--text-primary);
+}
+
+.failover-role {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-role.primary {
+    background: var(--gnome-selection);
+    color: var(--text-primary);
+}
+
+.failover-badge.off,
+.failover-badge.idle {
+    background: var(--gnome-hover-bg);
+    color: var(--text-secondary);
+}
+
+.failover-badge.warning {
+    color: var(--warning-color);
+    background: rgba(229, 165, 10, 0.12);
+    border-color: rgba(156, 106, 0, 0.28);
+}
+
+.failover-badge.on {
+    color: var(--success-color);
+    background: rgba(33, 135, 79, 0.1);
+    border-color: rgba(33, 135, 79, 0.28);
+}
+
+.failover-group-create {
+    border-color: #b5b3ae;
+    background: transparent;
+    color: var(--text-primary);
+}
+
+.failover-group-create:hover:not(:disabled) {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-group-tab:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-group-tab.selected {
+    color: var(--text-primary);
+    border-color: var(--gnome-selection-strong);
+    background: var(--gnome-selection);
+}
+
+.failover-group-tab-test:hover:not(:disabled) {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-group-header.active {
+    border-color: rgba(33, 135, 79, 0.32);
+    background: rgba(33, 135, 79, 0.07);
+}
+
+.failover-group-header.active .failover-group-name {
+    border-color: rgba(33, 135, 79, 0.4);
+}
+
+.failover-probe.testing,
+.failover-probe.muted,
+.failover-probe.ratio {
+    background: var(--gnome-hover-bg);
+    border-color: rgba(0, 0, 0, 0.1);
+}
+
+.failover-probe.ok {
+    color: var(--success-color);
+    background: rgba(33, 135, 79, 0.1);
+    border-color: rgba(33, 135, 79, 0.28);
+}
+
+.failover-probe.failed {
+    color: var(--danger-color);
+    background: rgba(192, 28, 40, 0.09);
+    border-color: rgba(192, 28, 40, 0.26);
+}
+
+.failover-probe.warn {
+    color: var(--warning-color);
+    background: rgba(229, 165, 10, 0.11);
+    border-color: rgba(156, 106, 0, 0.26);
+}
+
+.failover-check-toggle {
+    background-color: #ffffff;
+    border-color: var(--gnome-button-border);
+}
+
+.failover-check-toggle:hover {
+    border-color: #b5b3ae;
+}
+
+.failover-check-menu {
+    background: #ffffff;
+    border-color: var(--gnome-border);
+    border-radius: 10px;
+    box-shadow: var(--gnome-popover-shadow);
+}
+
+.failover-check-row:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-rules-list li::marker {
+    color: var(--text-secondary);
+}
+
+.nav-links button.nav-item.auto-failover-on {
+    color: var(--success-color);
+    border-color: rgba(33, 135, 79, 0.28);
+    background: rgba(33, 135, 79, 0.08);
+}
+
+.nav-links button.nav-item.auto-failover-on i {
+    color: var(--success-color);
+}
+
+.nav-links button.nav-item.auto-failover-on:hover,
+.nav-links button.nav-item.auto-failover-on.active {
+    color: var(--success-color);
+    border-color: rgba(33, 135, 79, 0.42);
+    background: rgba(33, 135, 79, 0.13);
+    box-shadow: none;
+}
+
+.nav-links button.nav-item.auto-failover-off {
+    color: var(--warning-color);
+    border-color: rgba(156, 106, 0, 0.24);
+    background: rgba(229, 165, 10, 0.07);
+}
+
+.nav-links button.nav-item.auto-failover-off i {
+    color: var(--warning-color);
+}
+
+.nav-links button.nav-item.auto-failover-off:hover,
+.nav-links button.nav-item.auto-failover-off.active {
+    color: var(--warning-color);
+    border-color: rgba(156, 106, 0, 0.38);
+    background: rgba(229, 165, 10, 0.12);
+    box-shadow: none;
+}
+
+/* ==========================================================================
+ * GTK4 / Adwaita skin
+ *
+ * Layout geometry (widths, heights, spacing, paddings and margins) is left
+ * exactly as the Dark theme defines it. This section only changes colours,
+ * surfaces, shadows, typography and corner shapes.
+ * ========================================================================== */
+
+body {
+    font-family: var(--font-family);
+}
+
+/* ------------------------------------------------------------ Shell layout */
+
+.sidebar {
+    background: var(--sidebar-bg);
+    border-right: 1px solid rgba(0, 0, 0, 0.12);
+    backdrop-filter: none;
+}
+
+.logo {
+    text-shadow: none;
+}
+
+.nav-links a,
+.nav-links button {
+    border-radius: 8px;
+    font-weight: 500;
+}
+
+.status-indicator {
+    border-radius: 8px;
+}
+
+/* ------------------------------------------------------------- Cards & type */
+
+.card {
+    border-radius: 12px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.card h3 {
+    color: var(--text-primary);
+}
+
+.status-card {
+    background: #ffffff;
+}
+
+.status-badge {
+    border-radius: 6px;
+}
+
+.sub-item {
+    border-radius: 6px;
+}
+
+/* ----------------------------------------------- Boxed-list rows (GTK4 style) */
+
+.mode-item {
+    background: var(--gnome-inset-bg);
+    border-radius: 10px;
+}
+
+.mode-icon {
+    background: transparent;
+    color: var(--text-secondary);
+}
+
+.test-results {
+    background: var(--gnome-inset-bg);
+    border-radius: 10px;
+}
+
+.result-item {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.result-item .label {
+    color: var(--text-primary);
+}
+
+.result-item .value {
+    color: var(--text-secondary);
+    font-family: var(--font-family);
+    font-variant-numeric: tabular-nums;
+}
+
+.traffic-item i {
+    background: var(--gnome-inset-bg);
+    color: var(--text-secondary);
+}
+
+.traffic-item.up i {
+    color: var(--success-color);
+}
+
+.traffic-item .value {
+    font-family: var(--font-family);
+    font-variant-numeric: tabular-nums;
+}
+
+.test-header-small {
+    color: var(--text-primary);
+}
+
+/* ----------------------------------------------------------- Buttons & switches */
+
+.btn-toggle {
+    border-radius: 6px;
+    font-weight: 600;
+}
+
+.btn-primary,
+.btn-secondary {
+    border-radius: 6px;
+    font-weight: 500;
+}
+
+.btn-toggle.start,
+.btn-primary {
+    background: #deddda;
+    color: var(--text-primary);
+    border-color: #cfcdca;
+    box-shadow: var(--gnome-shadow);
+}
+
+.btn-primary:hover {
+    background: #d4d2cf;
+    filter: none;
+}
+
+.btn-primary:active {
+    background: #c9c7c4;
+    box-shadow: none;
+}
+
+.btn-toggle.start:hover {
+    background: #d4d2cf;
+    filter: none;
+}
+
+.btn-toggle.start:active {
+    background: #c9c7c4;
+    filter: none;
+}
+
+.btn-secondary {
+    background-image: none;
+    background-color: var(--gnome-button-bg);
+    border-color: var(--gnome-button-border);
+    box-shadow: var(--gnome-shadow);
+}
+
+.btn-secondary:hover {
+    background-color: var(--gnome-button-hover);
+}
+
+.btn-secondary:active {
+    background-color: var(--gnome-button-active);
+    box-shadow: none;
+}
+
+.toggle-switch .slider,
+.toggle-switch.small .slider,
+.toggle-switch.extra-small .slider {
+    background-color: rgba(0, 0, 0, 0.22);
+}
+
+.toggle-switch input:checked + .slider,
+.toggle-switch.small input:checked + .slider,
+.toggle-switch.extra-small input:checked + .slider {
+    background-color: var(--accent-color);
+}
+
+.toggle-switch .slider::before,
+.toggle-switch.small .slider::before,
+.toggle-switch.extra-small .slider::before {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+/* --------------------------------------------- Settings & grouped surfaces */
+
+.settings-tabs-nav {
+    border-radius: 8px;
+}
+
+.s-tab-btn {
+    border-radius: 6px;
+}
+
+.settings-card:hover {
+    box-shadow: var(--gnome-raised-shadow);
+    border-color: #b5b3ae;
+}
+
+.service-picker-row {
+    border-radius: 6px;
+}
+
+/* White item cards on a grey canvas, like GNOME's boxed list items. */
+.node-card,
+.sub-card {
+    box-shadow: var(--gnome-shadow);
+}
+
+.node-card:hover,
+.proxies-page .node-card:hover,
+.sub-card:hover {
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.node-card.active,
+.sub-card.selected {
+    box-shadow: 0 0 0 1px var(--gnome-selection-strong);
+}
+
+/* Dialogs and popovers are the only elements with a real shadow. */
+.modal {
+    border-radius: 12px;
+}
+
+.modal-footer {
+    border-radius: 0 0 12px 12px;
+}
+
+.app-select-menu {
+    border-radius: 12px;
+}
+
+.failover-check-menu {
+    border-radius: 12px;
+}
+
+.qr-code-frame {
+    border-radius: 8px;
+}
+
+.traffic-val.down {
+    color: var(--text-secondary);
+}

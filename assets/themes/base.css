@@ -1204,7 +1204,8 @@ body {
 /* Tab Content Visibility */
 .s-tab-content {
     display: none;
-    animation: tabFadeIn 0.4s ease forwards;
+    /* Render tab switches immediately instead of fading the whole panel in. */
+    animation: none;
 }
 
 .s-tab-content.active {
@@ -1319,6 +1320,13 @@ body {
     background-repeat: no-repeat;
     padding-right: 35px;
     cursor: pointer;
+}
+
+/* The theme picker lists long labels ("GNOME Light", "macOS Dark"); give it a
+   compact one-third-of-row trigger instead of stretching the settings row. */
+.setting-select.theme-select {
+    min-width: 148px;
+    max-width: 148px;
 }
 
 .setting-select:hover {

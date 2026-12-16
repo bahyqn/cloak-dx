@@ -1,0 +1,423 @@
+/*
+ * Material 4 theme (Google blue, light)
+ *
+ * Loaded after the shared layout and GNOME Light base, then re-skinned with
+ * a neutral Google-style Material scheme: #f8fafd window, white cards,
+ * Google blue #0b57d0 primary, tonal blue containers, pill-shaped navigation
+ * and buttons, Roboto typography and soft elevation. No purple.
+ */
+
+:root {
+    color-scheme: light;
+
+    --bg-color: #f8fafd;
+    --sidebar-bg: #f0f4f9;
+    --glass-bg: #ffffff;
+    --glass-border: #e1e3e1;
+    --gnome-panel-bg: #f0f4f9;
+
+    --text-primary: #1f1f1f;
+    --text-secondary: #444746;
+
+    --accent-color: #0b57d0;
+    --accent-glow: transparent;
+    --success-color: #146c2e;
+    --warning-color: #8f5000;
+    --danger-color: #b3261e;
+
+    --font-family: "Roboto", "Noto Sans", "DejaVu Sans", sans-serif;
+
+    --gnome-input-bg: #ffffff;
+    --gnome-inset-bg: #f0f4f9;
+    --gnome-hover-bg: rgba(11, 87, 208, 0.08);
+    --gnome-active-bg: rgba(11, 87, 208, 0.12);
+    --gnome-divider: #c4c7c5;
+    --gnome-border: #e1e3e1;
+    --gnome-button-bg: #d3e3fd;
+    --gnome-button-hover: #c2d7fa;
+    --gnome-button-active: #b1caef;
+    --gnome-button-border: transparent;
+    --gnome-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.08),
+        0 1px 3px rgba(0, 0, 0, 0.06);
+    --gnome-raised-shadow:
+        0 2px 6px rgba(0, 0, 0, 0.12),
+        0 1px 2px rgba(0, 0, 0, 0.08);
+    --gnome-popover-shadow:
+        0 2px 6px rgba(0, 0, 0, 0.15),
+        0 1px 2px rgba(0, 0, 0, 0.1);
+    --gnome-focus-ring: 0 0 0 3px rgba(11, 87, 208, 0.22);
+    --gnome-selection: #d3e3fd;
+    --gnome-selection-strong: #0b57d0;
+
+    --app-select-menu-bg: #ffffff;
+    --app-select-hover-bg: rgba(11, 87, 208, 0.08);
+    --app-select-selected-bg: #d3e3fd;
+    --app-select-shadow: var(--gnome-popover-shadow);
+}
+
+body {
+    background-color: var(--bg-color);
+    background-image: none;
+    color: var(--text-primary);
+    font-family: var(--font-family);
+}
+
+::selection {
+    background: rgba(11, 87, 208, 0.18);
+}
+
+/* ---------------------------------------------------------------- Sidebar */
+
+.sidebar {
+    background: var(--sidebar-bg);
+    border-right-color: transparent;
+    backdrop-filter: none;
+}
+
+.logo {
+    font-weight: 500;
+}
+
+.logo i {
+    color: var(--accent-color);
+}
+
+.nav-links a,
+.nav-links button {
+    border-radius: 999px;
+    font-weight: 500;
+}
+
+.nav-links a:hover,
+.nav-links button:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--text-primary);
+    border-color: transparent;
+}
+
+.nav-links a.active,
+.nav-links button.active,
+.nav-links a.active:hover,
+.nav-links button.active:hover {
+    background: var(--gnome-button-bg);
+    color: var(--text-primary);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.status-indicator {
+    background: #f0f4f9;
+    border-color: transparent;
+    border-radius: 16px;
+}
+
+.status-indicator .dot {
+    background-color: var(--text-secondary);
+}
+
+.status-indicator.connected .dot {
+    background-color: var(--success-color);
+}
+
+/* ------------------------------------------------------------------ Cards */
+
+.card {
+    background: var(--glass-bg);
+    border: 1px solid transparent;
+    border-radius: 16px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.card h3 {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.status-card {
+    background: var(--gnome-panel-bg);
+}
+
+.mode-item {
+    background: var(--gnome-inset-bg);
+    border: none;
+    border-radius: 12px;
+}
+
+.mode-item:not(:first-child) {
+    border-top: none;
+}
+
+.mode-icon {
+    color: var(--accent-color);
+}
+
+.test-results {
+    background: var(--gnome-inset-bg);
+    border: none;
+    border-radius: 12px;
+}
+
+.result-item {
+    border-bottom-color: var(--gnome-divider);
+}
+
+.traffic-item i {
+    color: var(--accent-color);
+}
+
+/* ----------------------------------------------------------------- Buttons */
+
+.btn-toggle,
+.btn-primary,
+.btn-secondary {
+    border-radius: 999px;
+    font-weight: 500;
+}
+
+.btn-toggle.start,
+.btn-primary {
+    background: var(--accent-color);
+    color: #ffffff;
+    border-color: transparent;
+    box-shadow: var(--gnome-shadow);
+}
+
+.btn-primary:hover,
+.btn-toggle.start:hover {
+    background: #0842a0;
+    filter: none;
+}
+
+.btn-primary:active,
+.btn-toggle.start:active {
+    background: #06317a;
+    filter: none;
+}
+
+.btn-toggle.stop {
+    background: var(--danger-color);
+    color: #ffffff;
+}
+
+.btn-secondary {
+    background: var(--gnome-button-bg);
+    color: var(--text-primary);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.btn-secondary:hover {
+    background: var(--gnome-button-hover);
+}
+
+.btn-secondary:active {
+    background: var(--gnome-button-active);
+}
+
+.btn-icon:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--accent-color);
+}
+
+.node-speed-test-btn {
+    background: var(--accent-color);
+    color: #ffffff;
+    border: none;
+    border-radius: 999px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.node-speed-test-btn:hover {
+    background: #0842a0;
+    filter: none;
+}
+
+.toggle-switch .slider {
+    background: var(--gnome-divider);
+}
+
+.toggle-switch input:checked + .slider {
+    background: var(--accent-color);
+}
+
+.toggle-switch .slider::before {
+    background: #ffffff;
+}
+
+input[type="checkbox"] {
+    accent-color: var(--accent-color);
+}
+
+/* ------------------------------------------------------------ Form fields */
+
+.add-sub-form input,
+.setting-input,
+.setting-select,
+.form-input,
+.sub-interval-select,
+.proxy-sort-select,
+.dns-provider-select {
+    background: var(--gnome-input-bg);
+    border: 1px solid #747775;
+    border-radius: 4px;
+}
+
+.add-sub-form input:focus,
+.setting-input:focus,
+.setting-select:focus,
+.form-input:focus,
+.proxy-sort-select:focus,
+.dns-provider-select:focus,
+.line-numbered-textarea:focus-within {
+    border-color: var(--accent-color);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.setting-select option,
+.proxy-sort-select option,
+.dns-provider-select option {
+    background: #ffffff;
+    color: var(--text-primary);
+}
+
+.line-numbered-textarea {
+    background: var(--gnome-input-bg);
+    border-color: #747775;
+    border-radius: 4px;
+}
+
+.line-numbers {
+    background: #e8eef7;
+    border-right-color: var(--gnome-divider);
+}
+
+/* ---------------------------------------------------------------- Settings */
+
+.settings-tabs-nav {
+    background: var(--gnome-panel-bg);
+    border-color: transparent;
+    border-radius: 999px;
+}
+
+.s-tab-btn.active,
+.mode-btn.active {
+    background: var(--gnome-button-bg);
+    color: var(--text-primary);
+    box-shadow: none;
+}
+
+.settings-card:hover,
+.dns-rule-item:hover,
+.node-card:hover,
+.sub-card:hover {
+    border-color: var(--gnome-border);
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.node-card.active,
+.sub-card.selected {
+    background: var(--gnome-selection);
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 1px var(--accent-color);
+}
+
+.badge.accent {
+    background: var(--accent-color);
+    color: #ffffff;
+}
+
+/* -------------------------------------------------------- Selection details */
+
+.app-select-menu {
+    background: var(--app-select-menu-bg);
+    border-color: var(--gnome-border);
+    box-shadow: var(--app-select-shadow);
+}
+
+.app-select-option.selected {
+    background: var(--app-select-selected-bg);
+    color: var(--text-primary);
+}
+
+.app-select-check {
+    color: var(--accent-color);
+}
+
+.service-picker-row.selected {
+    background: var(--gnome-selection);
+    border-color: var(--accent-color);
+}
+
+.dns-source {
+    background: var(--gnome-selection);
+    border-color: var(--accent-color);
+    color: var(--text-primary);
+}
+
+.log-row.level-info {
+    border-left-color: var(--accent-color);
+}
+
+.log-row.level-info .log-icon {
+    color: var(--accent-color);
+}
+
+.network-meter {
+    background: var(--gnome-divider);
+}
+
+.core-download-progress-bar::-webkit-progress-value,
+.core-download-progress-bar::-moz-progress-bar {
+    background: var(--accent-color);
+}
+
+.failover-node-marker.primary {
+    background: var(--accent-color);
+    border-color: var(--accent-color);
+    color: #ffffff;
+}
+
+.failover-role.primary,
+.failover-group-tab.selected {
+    background: var(--gnome-selection);
+    border-color: var(--accent-color);
+    color: var(--text-primary);
+}
+
+.failover-group-header.active {
+    border-color: rgba(11, 87, 208, 0.35);
+    background: rgba(11, 87, 208, 0.08);
+}
+
+/* White placeholder surfaces inherit the MD3 lowest surface. */
+.modal,
+.app-select-menu,
+.log-console,
+.proxy-toast,
+.failover-card,
+.failover-toggle,
+.failover-node-marker,
+.dns-rule-item,
+.status-card {
+    background: var(--glass-bg);
+}
+
+.failover-check-toggle {
+    background: var(--gnome-panel-bg);
+    border-color: transparent;
+}
+
+.modal {
+    border-radius: 20px;
+}
+
+.modal-footer {
+    border-radius: 0 0 20px 20px;
+    background: var(--gnome-panel-bg);
+}
+
+.qr-code-frame {
+    border-radius: 12px;
+    background: #ffffff;
+}

@@ -88,7 +88,7 @@ pub(super) fn PreferencesSettings() -> Element {
                     span { "{i18n.t(\"Colour scheme for the app window\")}" }
                 }
                 Select {
-                    class: "setting-select",
+                    class: "setting-select theme-select",
                     value: theme().key().to_string(),
                     options: Theme::ALL
                         .iter()

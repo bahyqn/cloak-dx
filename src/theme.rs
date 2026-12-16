@@ -8,57 +8,102 @@ const BASE_STYLES: &str = concat!(
     "\n",
     include_str!("../assets/themes/default.css")
 );
-const GNOME_STYLES: &str = include_str!("../assets/themes/gnome.css");
+const GNOME_LIGHT_STYLES: &str = include_str!("../assets/themes/gnome-light.css");
+const GNOME_DARK_STYLES: &str = include_str!("../assets/themes/gnome-dark.css");
+const MATERIAL_STYLES: &str = concat!(
+    include_str!("../assets/themes/gnome-light.css"),
+    "\n",
+    include_str!("../assets/themes/material.css")
+);
+const MACOS_LIGHT_STYLES: &str = concat!(
+    include_str!("../assets/themes/gnome-light.css"),
+    "\n",
+    include_str!("../assets/themes/macos-light.css")
+);
+const MACOS_DARK_STYLES: &str = concat!(
+    include_str!("../assets/themes/gnome-dark.css"),
+    "\n",
+    include_str!("../assets/themes/macos-dark.css")
+);
 
-/// Available application themes. `Dark` is the look the app shipped with;
-/// `Gnome` follows the Adwaita light palette used by current GNOME releases.
+/// Available application themes. `Dark` is the look the app shipped with.
+/// The GNOME variants follow Adwaita, `Material` follows a Material 4-style
+/// Google-blue scheme and the `Macos*` variants follow the macOS appearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
     Dark,
-    Gnome,
+    GnomeLight,
+    GnomeDark,
+    Material,
+    MacosLight,
+    MacosDark,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 2] = [Theme::Dark, Theme::Gnome];
+    pub const ALL: [Theme; 6] = [
+        Theme::Dark,
+        Theme::GnomeLight,
+        Theme::GnomeDark,
+        Theme::Material,
+        Theme::MacosLight,
+        Theme::MacosDark,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Theme::Dark => "dark",
-            Theme::Gnome => "gnome",
+            Theme::GnomeLight => "gnome-light",
+            Theme::GnomeDark => "gnome-dark",
+            Theme::Material => "material",
+            Theme::MacosLight => "macos-light",
+            Theme::MacosDark => "macos-dark",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Theme::Dark => "Dark",
-            Theme::Gnome => "GNOME",
+            Theme::GnomeLight => "GNOME Light",
+            Theme::GnomeDark => "GNOME Dark",
+            Theme::Material => "Material 4",
+            Theme::MacosLight => "macOS Light",
+            Theme::MacosDark => "macOS Dark",
         }
     }
 
     /// Unknown or missing values fall back to the default theme, so a database
-    /// written by a newer build never leaves the window unstyled.
+    /// written by a newer build never leaves the window unstyled. The old
+    /// `gnome` key keeps resolving to the light variant.
     pub fn from_key(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "gnome" => Theme::Gnome,
+            "gnome-light" | "gnome" => Theme::GnomeLight,
+            "gnome-dark" => Theme::GnomeDark,
+            "material" | "material-4" => Theme::Material,
+            "macos-light" | "macos" | "mac" => Theme::MacosLight,
+            "macos-dark" => Theme::MacosDark,
             _ => Theme::Dark,
         }
     }
 }
 
-/// Injects the shared stylesheet and, when selected, the GNOME light overrides.
+/// Injects the shared stylesheets plus the selected theme skin.
 ///
-/// The dark theme needs no extra CSS: its colours live in the base stylesheets.
+/// The app's original dark theme needs no extra CSS: its colours live in the
+/// base stylesheets.
 #[component]
 pub fn ThemeStyles(theme: Theme) -> Element {
     let solid_font = asset!("/assets/fontawesome/webfonts/fa-solid-900.woff2");
     let regular_font = asset!("/assets/fontawesome/webfonts/fa-regular-400.woff2");
     let brands_font = asset!("/assets/fontawesome/webfonts/fa-brands-400.woff2");
     let compatibility_font = asset!("/assets/fontawesome/webfonts/fa-v4compatibility.woff2");
-    let theme_styles = if theme == Theme::Gnome {
-        GNOME_STYLES
-    } else {
-        ""
+    let theme_styles = match theme {
+        Theme::Dark => "",
+        Theme::GnomeLight => GNOME_LIGHT_STYLES,
+        Theme::GnomeDark => GNOME_DARK_STYLES,
+        Theme::Material => MATERIAL_STYLES,
+        Theme::MacosLight => MACOS_LIGHT_STYLES,
+        Theme::MacosDark => MACOS_DARK_STYLES,
     };
 
     rsx! {
