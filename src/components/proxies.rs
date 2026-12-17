@@ -2,7 +2,7 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet, VecDeque},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering},
         mpsc::{self, TryRecvError},
         Arc, Mutex,
     },
@@ -465,20 +465,32 @@ pub fn ProxiesPage() -> Element {
     let node_speed_database = Arc::clone(&database);
     let node_speed_subscription = selected.clone();
     let node_speed_names = Arc::clone(&node_names);
-    let on_node_speed: EventHandler<String> = EventHandler::new(move |key| {
+    let node_speed_engine = active_engine.clone();
+    // The card icon calls the same speed probe as the Network speed card, so it
+    // needs the state that probe reports into.
+    let speed_running = use_signal(|| false);
+    let speed_cancel = use_signal(|| None::<Arc<AtomicBool>>);
+    let speed_error = use_signal(|| None::<(String, String)>);
+    let speed_state = SpeedTestState {
+        running: speed_running,
+        cancel: speed_cancel,
+        error: speed_error,
+    };
+    let on_node_speed: EventHandler<String> = EventHandler::new(move |key: String| {
         let Some(subscription) = node_speed_subscription.clone() else {
             return;
         };
-        start_test_run_with_i18n(
-            TestKind::Speed,
-            vec![key],
+        start_speed_test(
+            test_ui,
+            speed_state,
             Arc::clone(&node_speed_service),
             Arc::clone(&node_speed_database),
             subscription,
-            false,
-            test_ui,
+            key.clone(),
+            log_node_name(&node_speed_names, &key),
+            node_speed_engine.clone(),
             app_log,
-            Arc::clone(&node_speed_names),
+            data_revision,
             i18n,
         );
     });
@@ -719,14 +731,14 @@ pub fn ProxiesPage() -> Element {
                         onclick: move |_| {
                             document::eval(
                                 "const card = document.querySelector('#node-grid .node-card.active');\n\
-                                                     if (card) {\n\
-                                                         card.scrollIntoView({ block: 'center', behavior: 'smooth' });\n\
-                                                         card.animate(\n\
-                                                             [{ boxShadow: '0 0 0 4px rgba(59, 130, 246, 0.75)' },\n\
-                                                              { boxShadow: '0 0 0 0 rgba(59, 130, 246, 0)' }],\n\
-                                                             { duration: 700, iterations: 2 },\n\
-                                                         );\n\
-                                                     }",
+                                                                                             if (card) {\n\
+                                                                                                 card.scrollIntoView({ block: 'center', behavior: 'smooth' });\n\
+                                                                                                 card.animate(\n\
+                                                                                                     [{ boxShadow: '0 0 0 4px rgba(59, 130, 246, 0.75)' },\n\
+                                                                                                      { boxShadow: '0 0 0 0 rgba(59, 130, 246, 0)' }],\n\
+                                                                                                     { duration: 700, iterations: 2 },\n\
+                                                                                                 );\n\
+                                                                                             }",
                             );
                         },
                         i { class: "fa-solid fa-crosshairs" }
@@ -837,7 +849,7 @@ pub fn ProxiesPage() -> Element {
                                 },
                             }
                             span { class: "slider" }
-                            span { class: "label-text", "{i18n.t(\"Hide without exit\")}" }
+                            span { class: "label-text", "{i18n.t(\"Hide no exit\")}" }
                         }
                     }
                     if !toast_message().is_empty() {
@@ -1116,6 +1128,130 @@ pub(crate) fn apply_speed_result(
             bot_ratios.write().remove(key);
         }
     }
+}
+
+/// Page-level state for the cancellable single-node speed probe.
+///
+/// The Network speed card renders its run/cancel/error controls from these,
+/// while the Proxies card icon uses the same probe through the shared helper.
+#[derive(Clone, Copy)]
+pub(crate) struct SpeedTestState {
+    pub running: Signal<bool>,
+    pub cancel: Signal<Option<Arc<AtomicBool>>>,
+    pub error: Signal<Option<(String, String)>>,
+}
+
+/// Starts one throughput probe through a temporary core.
+///
+/// This is the click handler behind the Network page's speed card and the
+/// speed icon on every Proxies card, so both paths cancel, persist and publish
+/// results the same way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_speed_test(
+    mut ui: ProxyTestUi,
+    state: SpeedTestState,
+    service: Arc<ProxyCoreService>,
+    database: Arc<Database>,
+    subscription: Subscription,
+    node_key: String,
+    node_name: String,
+    engine: String,
+    logs: AppLog,
+    mut data_revision: Signal<u64>,
+    i18n: I18n,
+) {
+    if (ui.testing)().get(&node_key) == Some(&TestKind::Speed) {
+        return;
+    }
+    let subscription_id = subscription.id;
+    let provider = proxy_test::speed_test_provider(&database);
+    let mut state = state;
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.cancel.set(Some(Arc::clone(&cancel)));
+    state.running.set(true);
+    state.error.set(None);
+    ui.testing.write().insert(node_key.clone(), TestKind::Speed);
+    logs.record(
+        LogLevel::Info,
+        "Speed",
+        format!("Speed test started for {node_name}."),
+    );
+
+    let task_service = Arc::clone(&service);
+    let task_database = Arc::clone(&database);
+    let result_database = Arc::clone(&database);
+    let task_key = node_key.clone();
+    let task_cancel = Arc::clone(&cancel);
+    let cleanup_key = node_key;
+    spawn_forever(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            match runtime {
+                Ok(runtime) => runtime.block_on(proxy_test::test_speed_with_cancel(
+                    &task_service,
+                    &task_database,
+                    &subscription,
+                    &task_key,
+                    Some(&task_cancel),
+                )),
+                Err(error) => Err(error.to_string()),
+            }
+        })
+        .await;
+        let canceled = cancel.load(AtomicOrdering::SeqCst);
+        ui.testing.write().remove(&cleanup_key);
+        state.cancel.set(None);
+        state.running.set(false);
+        if canceled {
+            return;
+        }
+        let error = match result {
+            Ok(Ok(result)) => {
+                apply_speed_result(
+                    ui,
+                    &result_database,
+                    subscription_id,
+                    &engine,
+                    &cleanup_key,
+                    provider,
+                    &result,
+                );
+                let upload = result
+                    .upload_mbps
+                    .map(|upload| format!(" · {upload:.2} MB/s up"))
+                    .unwrap_or_default();
+                logs.record(
+                    LogLevel::Success,
+                    "Speed",
+                    format!("{node_name}: {:.2} MB/s down{upload}", result.download_mbps),
+                );
+                data_revision.with_mut(|revision| *revision += 1);
+                return;
+            }
+            Ok(Err(error)) => error,
+            Err(error) => error.to_string(),
+        };
+        state.error.set(Some((cleanup_key.clone(), error.clone())));
+        ui.downloads
+            .write()
+            .insert(cleanup_key.clone(), SPEED_FAILED.to_string());
+        ui.uploads.write().remove(&cleanup_key);
+        ui.quality_scores.write().remove(&cleanup_key);
+        let _ = result_database.clear_node_speed_result(
+            subscription_id,
+            &engine,
+            &cleanup_key,
+            provider.value(),
+        );
+        logs.record(LogLevel::Error, "Speed", format!("{node_name}: {error}"));
+        show_proxy_toast(
+            ui.toast_message,
+            ui.toast_generation,
+            format!("{}: {error}", tr(Some(i18n), "Speed test failed")),
+        );
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1662,29 +1798,24 @@ fn SubscriptionNodeCard(
                         // connection) alive.
                         let status = card_proxy_core.status();
                         if status.running && status.subscription_id == Some(subscription_id) {
-                            app_log.record(
-                                LogLevel::Info,
-                                "Node switch",
-                                format!("Switching to {switch_name}..."),
-                            );
+                            app_log
+                                .record(
+                                    LogLevel::Info,
+                                    "Node switch",
+                                    format!("Switching to {switch_name}..."),
+                                );
                             let switch_core = Arc::clone(&card_proxy_core);
                             let switch_database = Arc::clone(&card_database);
                             let verify_database = Arc::clone(&card_database);
-                            // A restart can end on a different node than the
-                            // one that was clicked, so let the page re-read
-                            // the persisted selection once the core is up.
-                            let mut refresh_revision = data_revision;
+                            let mut refresh_revision = data_revision; // Restarting a config that cannot switch live
                             let switch_key = card_node_key.clone();
                             let switch_verify_key = switch_key.clone();
                             let switch_log_name = switch_name.clone();
                             let toast_message = test_ui.toast_message;
                             let toast_generation = test_ui.toast_generation;
-                            let rollback_database = Arc::clone(&card_database);
+                            let rollback_database = Arc::clone(&card_database); // A restart can land on another node
                             let rollback_key = previous_key.clone();
                             spawn_forever(async move {
-                                // Restarting a config that cannot switch live
-                                // waits for the core, so keep it off the UI
-                                // thread.
                                 let result = tokio::task::spawn_blocking(move || {
                                         switch_core
                                             .switch_to_node(
@@ -1696,20 +1827,12 @@ fn SubscriptionNodeCard(
                                     .await;
                                 match result {
                                     Ok(Ok((status, restarted))) => {
-                                        // A restart can land on another node
-                                        // when the engine cannot build the
-                                        // clicked one, and it can fail to
-                                        // enable the system proxy. Both are
-                                        // reported through the status, so a
-                                        // plain "switched" message would leave
-                                        // the clicked node highlighted while
-                                        // different traffic is served.
                                         if let Some(warning) = status.warning.clone() {
                                             refresh_revision.with_mut(|revision| *revision += 1);
                                             app_log
                                                 .record(LogLevel::Error, "Node switch", warning.clone());
                                             show_proxy_toast(toast_message, toast_generation, warning);
-                                            return;
+                                            return; // Another node may have been
                                         }
                                         let method = if restarted {
                                             "core restarted"
@@ -1733,11 +1856,6 @@ fn SubscriptionNodeCard(
                                                 i18n.t("Node switched.")
                                             },
                                         );
-                                        // A live switch applies instantly, so the
-                                        // core has to be asked whether the new
-                                        // node can actually carry traffic. A
-                                        // dead node would otherwise look
-                                        // exactly like a successful switch.
                                         if !restarted {
                                             if let Some(socks_port) = status.socks_port {
                                                 if let Err(error) = proxy_test::probe_switched_node(
@@ -1745,11 +1863,6 @@ fn SubscriptionNodeCard(
                                                     )
                                                     .await
                                                 {
-                                                    // Another node may have been
-                                                    // selected while the probe
-                                                    // was running; only warn
-                                                    // about the node that is
-                                                    // still current.
                                                     let still_selected = verify_database
                                                         .subscriptions()
                                                         .ok()

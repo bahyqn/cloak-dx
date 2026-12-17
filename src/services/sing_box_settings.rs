@@ -56,7 +56,6 @@ const KEY_TUN_STRICT_ROUTE: &str = "sing_box_tun_strict_route";
 const KEY_TUN_STACK: &str = "sing_box_tun_stack";
 const KEY_TUN_AUTO_REDIRECT: &str = "sing_box_tun_auto_redirect";
 const KEY_SNIFFING_ENABLED: &str = "sing_box_sniffing_enabled";
-const KEY_SNIFF_OVERRIDE: &str = "sing_box_sniff_override";
 const KEY_MUX_ENABLED: &str = "sing_box_mux_enabled";
 const KEY_MUX_PROTOCOL: &str = "sing_box_mux_protocol";
 const KEY_MUX_MAX_CONNECTIONS: &str = "sing_box_mux_max_connections";
@@ -110,8 +109,6 @@ pub struct SingBoxSettings {
     /// Redirect traffic with nftables instead of route entries (Linux only).
     pub tun_auto_redirect: bool,
     pub sniffing_enabled: bool,
-    /// Connect to the hostname recovered by sniffing instead of the original IP.
-    pub sniff_override: bool,
     pub mux_enabled: bool,
     pub mux_protocol: String,
     pub mux_max_connections: u16,
@@ -154,7 +151,6 @@ impl Default for SingBoxSettings {
             tun_stack: DEFAULT_TUN_STACK.to_string(),
             tun_auto_redirect: false,
             sniffing_enabled: true,
-            sniff_override: true,
             mux_enabled: false,
             mux_protocol: DEFAULT_MULTIPLEX_PROTOCOL.to_string(),
             mux_max_connections: DEFAULT_MUX_MAX_CONNECTIONS,
@@ -252,7 +248,7 @@ impl SingBoxSettings {
     pub fn save(&self, database: &Database) -> Result<(), String> {
         self.validate()?;
 
-        let entries: [(&str, String); 37] = [
+        let entries: [(&str, String); 36] = [
             (KEY_LOG_LEVEL, self.log_level.clone()),
             (KEY_LOG_TIMESTAMP, bool_value(self.log_timestamp)),
             (KEY_IPV6_ENABLED, bool_value(self.ipv6_enabled)),
@@ -286,7 +282,6 @@ impl SingBoxSettings {
             (KEY_TUN_STACK, self.tun_stack.clone()),
             (KEY_TUN_AUTO_REDIRECT, bool_value(self.tun_auto_redirect)),
             (KEY_SNIFFING_ENABLED, bool_value(self.sniffing_enabled)),
-            (KEY_SNIFF_OVERRIDE, bool_value(self.sniff_override)),
             (KEY_MUX_ENABLED, bool_value(self.mux_enabled)),
             (KEY_MUX_PROTOCOL, self.mux_protocol.clone()),
             (
@@ -384,7 +379,6 @@ impl SingBoxSettings {
         let tun_auto_redirect =
             parse_bool(lookup(KEY_TUN_AUTO_REDIRECT), defaults.tun_auto_redirect);
         let sniffing_enabled = parse_bool(lookup(KEY_SNIFFING_ENABLED), defaults.sniffing_enabled);
-        let sniff_override = parse_bool(lookup(KEY_SNIFF_OVERRIDE), defaults.sniff_override);
         let mux_enabled = parse_bool(lookup(KEY_MUX_ENABLED), defaults.mux_enabled);
         let mux_protocol = lookup(KEY_MUX_PROTOCOL)
             .filter(|value| is_known(value, MULTIPLEX_PROTOCOLS))
@@ -429,7 +423,6 @@ impl SingBoxSettings {
             tun_stack,
             tun_auto_redirect,
             sniffing_enabled,
-            sniff_override,
             mux_enabled,
             mux_protocol,
             mux_max_connections,
@@ -678,7 +671,6 @@ mod tests {
             tun_stack: "gvisor".to_string(),
             tun_auto_redirect: true,
             sniffing_enabled: false,
-            sniff_override: false,
             mux_enabled: true,
             mux_protocol: "smux".to_string(),
             mux_max_connections: 16,

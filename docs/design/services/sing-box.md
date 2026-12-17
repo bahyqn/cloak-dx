@@ -25,7 +25,9 @@ differences that matter operationally:
   (default fingerprint `chrome`) because sing-box refuses Reality without it. A
   local resolver addressed by hostname is bootstrapped through a system `local`
   server, since a DNS server cannot resolve its own hostname. Deprecated DNS
-  options such as `independent_cache` are not generated.
+  options such as `independent_cache` are not generated. The `sniff` route
+  action carries only `timeout`: the old `override_destination` field is
+  rejected by 1.14, which always uses the sniffed domain as the destination.
 - **Hot switching uses the Clash API.** With an API port, all nodes are wrapped
   in a `selector` group tagged `proxy`, and the Clash API listens on
   `127.0.0.1:<api_port>`. The selected node is applied with
@@ -81,7 +83,7 @@ SingBoxSettingsPanel::persist
 
 Dashboard TUN / LAN toggle (sing-box)
   └─ sing_box_settings::apply_settings(proxy_core, database, previous, next)
-       ├─ next.save(database)          // validate first, then write all 37 keys
+       ├─ next.save(database)          // validate first, then write all 36 keys
        ├─ running engine is sing-box → reload_running_subscription
        │    └─ restart with the same subscription + same selected node
        ├─ running engine is xray or nothing → saved only, message says so
@@ -118,7 +120,7 @@ How the tabs map to the generated config:
 | Routing  | `route.rules` + the final outbound: `rules` / `global` / `direct`, CN and ad rule-sets, reject actions for ads and QUIC, custom rules, and the `selector` node group. `route.default_domain_resolver` always points at the local resolver so outbound server names resolve without looping through the proxy |
 | DNS      | `dns.servers`, `dns.final`, `dns.strategy`, the `fakeip` server and its ranges, plus a `local` bootstrap server when the local resolver is a hostname                                                                                                                                                        |
 | TUN      | a `tun` inbound with `address`, `mtu`, `stack`, `auto_route`, `strict_route`, `auto_redirect`                                                                                                                                                                                                                |
-| Advanced | inbound sniffing and the `sniff` / `override` route actions, outbound `multiplex` and `tcp_fast_open`, `experimental.cache_file`                                                                                                                                                                             |
+| Advanced | the `sniff` route action, outbound `multiplex` and `tcp_fast_open`, `experimental.cache_file`                                                                                                                                                                             |
 
 | Tab      | Options                                                                                                                      |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -126,14 +128,14 @@ How the tabs map to the generated config:
 | Routing  | Routing mode (`rules` / `global` / `direct`), bypass mainland China, bypass LAN/private, block ads, block QUIC, custom rules |
 | DNS      | DNS strategy, local resolver, remote resolver, FakeDNS with IPv4/IPv6 pools                                                  |
 | TUN      | Enable TUN, interface name, MTU, IPv4 address, stack, auto route, strict route, auto redirect                                |
-| Advanced | Sniffing and destination override, multiplex protocol / max connections / padding, TCP Fast Open, cache file                 |
+| Advanced | Sniffing, multiplex protocol / max connections / padding, TCP Fast Open, cache file                                         |
 
 Defaults: `info` logs with timestamps; IPv6 on; mixed port `2080`; LAN off at
 `2090`; routing mode `rules`; bypass China and private networks on; ads and QUIC
 off; no custom rules; DNS strategy `prefer_ipv4` with empty resolvers; FakeDNS
 off (`198.18.0.0/15`, `fc00::/18`); TUN off (`cloak0`, MTU `1500`,
 `172.19.0.1/30`, stack `mixed`, auto route on, strict route and auto redirect
-off); sniffing on with override; mux off (`h2mux`, 4 connections, padding off);
+off); sniffing on; mux off (`h2mux`, 4 connections, padding off);
 TCP Fast Open and cache file off.
 
 With LAN access enabled, the General tab also shows a read-only **LAN address**
@@ -158,7 +160,7 @@ Validation runs before any write:
 - the multiplex protocol must be listed and the connection count must be
   1–1024.
 
-`save` validates first and then writes all 37 keys, so a partially saved state is
+`save` validates first and then writes all 36 keys, so a partially saved state is
 impossible. `load` filters corrupt stored values back to their defaults instead
 of failing. The panel rebuilds `SingBoxSettings` on each `onchange`, saves it,
 and reports a status message: "Saved and applied" when a running sing-box core
@@ -173,9 +175,10 @@ of reusing the runtime one:
 - only the tested node is emitted (tagged `proxy`) plus a `direct` outbound;
 - one `mixed` inbound on the temp port, with `route.final = proxy`;
 - DNS is reduced to a single `local` server, and TUN, LAN, routing rules,
-  sniffing overrides, and the Clash API are not generated;
+  sniffing, and the Clash API are not generated;
 - the outbound options that change the real connection are still applied: TCP
-  Fast Open, and mux on the protocols that support it.
+  Fast Open and mux, only on the TCP outbound types that accept them (AnyTLS
+  rejects `tcp_fast_open`, and Hysteria2/TUIC are QUIC-based).
 
 This keeps a 30-way concurrent test from each loading geo rule-sets or requiring
 TUN privileges, while still failing on nodes whose real handshake or mux settings

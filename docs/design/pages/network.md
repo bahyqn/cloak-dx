@@ -138,6 +138,10 @@ shows:
   (Streaming/Gaming/RTC) and four for Speedtest.net
   (Browsing/Gaming/Streaming/Video call).
 
+Its Start/Re-test handler is the shared `components::proxies::start_speed_test`,
+which every Proxies card speed icon also calls, so both pages use the same
+cancellable, provider-aware probe and publish results through the same signals.
+
 The Network Speed Test card always shows the Network quality rows for the
 selected site. A node without stored data shows five empty stars and `—`; a
 stored or live result replaces them, so the card opens with a default state and

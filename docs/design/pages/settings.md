@@ -82,7 +82,7 @@ When the sing-box core is selected:
 - **DNS** — strategy, local/remote resolvers, FakeDNS pools.
 - **TUN** — enable, name, MTU, address, stack, auto route, strict route, auto
   redirect.
-- **Advanced** — sniffing/override, multiplex, TCP Fast Open, cache file.
+- **Advanced** — sniffing, multiplex, TCP Fast Open, cache file.
 
 Defaults, validation rules and the tab-to-config mapping are documented in
 [sing-box](../services/sing-box.md#settings).

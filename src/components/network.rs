@@ -8,7 +8,7 @@ use std::{
 
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
-use crate::components::proxies::{apply_speed_result, ProxyTestUi, TestKind};
+use crate::components::proxies::{start_speed_test, ProxyTestUi, SpeedTestState, TestKind};
 use crate::components::select::{Select, SelectOption};
 use crate::i18n::I18n;
 use crate::services::{
@@ -174,8 +174,8 @@ pub fn NetworkPage() -> Element {
 
     let network_ui = use_context::<NetworkTestUi>();
     let shared = use_context::<SharedTestResults>();
-    let mut test_ui = use_context::<ProxyTestUi>();
-    let mut data_revision = use_context::<Signal<u64>>();
+    let test_ui = use_context::<ProxyTestUi>();
+    let data_revision = use_context::<Signal<u64>>();
     let _revision = data_revision();
     let NetworkTestUi {
         mut provider,
@@ -331,7 +331,12 @@ pub fn NetworkPage() -> Element {
 
     // Speed card handlers. The measurement is persisted and published through
     // the shared Proxies signals, so a run started here also updates the node
-    // card there (and vice versa).
+    // card there (and vice versa). The Proxies card icon calls this same helper.
+    let speed_state = SpeedTestState {
+        running: speed_running,
+        cancel: speed_cancel,
+        error: speed_error,
+    };
     let speed_start_core = Arc::clone(&proxy_core);
     let speed_start_database = Arc::clone(&database);
     let speed_start_subscription = subscription.clone();
@@ -340,101 +345,26 @@ pub fn NetworkPage() -> Element {
         .map(|node| node.name.clone())
         .unwrap_or_else(|| selected_key.clone());
     let speed_start_engine = engine.clone();
-    let mut speed_start_running = speed_running;
-    let mut speed_start_cancel = speed_cancel;
-    let mut speed_start_error = speed_error;
     let on_speed_start = move |_| {
-        if speed_start_running() || speed_start_key.is_empty() {
+        if speed_start_key.is_empty() {
             return;
         }
         let Some(subscription) = speed_start_subscription.clone() else {
             return;
         };
-        let subscription_id = subscription.id;
-        let cancel = Arc::new(AtomicBool::new(false));
-        speed_start_cancel.set(Some(Arc::clone(&cancel)));
-        speed_start_running.set(true);
-        speed_start_error.set(None);
-        // Show the same spinner on the Proxies grid while this probe runs.
-        test_ui
-            .testing
-            .write()
-            .insert(speed_start_key.clone(), TestKind::Speed);
-
-        let service = Arc::clone(&speed_start_core);
-        let database = Arc::clone(&speed_start_database);
-        let result_database = Arc::clone(&speed_start_database);
-        let key = speed_start_key.clone();
-        let name = speed_start_name.clone();
-        let engine = speed_start_engine.clone();
-        let provider = speed_provider();
-        let task_cancel = Arc::clone(&cancel);
-        let cleanup_key = key.clone();
-        spawn_forever(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build();
-                match runtime {
-                    Ok(runtime) => runtime.block_on(proxy_test::test_speed_with_cancel(
-                        &service,
-                        &database,
-                        &subscription,
-                        &key,
-                        Some(&task_cancel),
-                    )),
-                    Err(error) => Err(error.to_string()),
-                }
-            })
-            .await;
-            let canceled = cancel.load(Ordering::SeqCst);
-            test_ui.testing.write().remove(&cleanup_key);
-            speed_start_cancel.set(None);
-            speed_start_running.set(false);
-            if canceled {
-                return;
-            }
-            let error = match result {
-                Ok(Ok(result)) => {
-                    apply_speed_result(
-                        test_ui,
-                        &result_database,
-                        subscription_id,
-                        &engine,
-                        &cleanup_key,
-                        provider,
-                        &result,
-                    );
-                    let upload = result
-                        .upload_mbps
-                        .map(|upload| format!(" · {upload:.2} MB/s up"))
-                        .unwrap_or_default();
-                    app_log.record(
-                        LogLevel::Success,
-                        "Speed",
-                        format!("{name}: {:.2} MB/s down{upload}", result.download_mbps),
-                    );
-                    data_revision.with_mut(|revision| *revision += 1);
-                    return;
-                }
-                Ok(Err(error)) => error,
-                Err(error) => error.to_string(),
-            };
-            speed_start_error.set(Some((cleanup_key.clone(), error.clone())));
-            test_ui
-                .downloads
-                .write()
-                .insert(cleanup_key.clone(), "Failed".to_string());
-            test_ui.uploads.write().remove(&cleanup_key);
-            test_ui.quality_scores.write().remove(&cleanup_key);
-            let _ = result_database.clear_node_speed_result(
-                subscription_id,
-                &engine,
-                &cleanup_key,
-                provider.value(),
-            );
-            app_log.record(LogLevel::Error, "Speed", format!("{name}: {error}"));
-        });
+        start_speed_test(
+            test_ui,
+            speed_state,
+            Arc::clone(&speed_start_core),
+            Arc::clone(&speed_start_database),
+            subscription,
+            speed_start_key.clone(),
+            speed_start_name.clone(),
+            speed_start_engine.clone(),
+            app_log,
+            data_revision,
+            i18n,
+        );
     };
     let on_speed_cancel = move |_| {
         if let Some(cancel) = speed_cancel() {

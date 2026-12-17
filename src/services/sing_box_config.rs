@@ -456,13 +456,10 @@ fn push_local_rule_set(sets: &mut Vec<Value>, directory: &Path, tag: &str, file:
 fn route_rules(settings: &SingBoxSettings, mode: &str, rule_sets: &[Value]) -> Vec<Value> {
     let mut rules = Vec::new();
     if settings.sniffing_enabled {
-        let mut sniff = json!({"action": "sniff", "timeout": "300ms"});
-        // The Advanced tab exposes "Override destination"; without this field
-        // the toggle was stored but had no effect on the generated config.
-        if settings.sniff_override {
-            sniff["override_destination"] = json!(true);
-        }
-        rules.push(sniff);
+        // sing-box 1.11+ removed the `override_destination` field from the
+        // sniff action: the sniffed domain always overrides the destination,
+        // and unknown fields make the core reject the whole config.
+        rules.push(json!({"action": "sniff", "timeout": "300ms"}));
     }
     // DNS queries are answered by the DNS module even when a client reaches
     // it through TUN; sniffing is not required for the well-known port.
@@ -585,16 +582,26 @@ fn custom_rules(text: &str) -> Vec<Value> {
     rules
 }
 
+/// Outbound types that accept the TCP dialer options generated below.
+///
+/// sing-box rejects unknown or unsupported fields at startup; in particular
+/// `tcp_fast_open` is fatal for `anytls` (`create service: initialize
+/// outbound: tcp_fast_open is not supported with anytls outbound`) and the
+/// QUIC-based outbounds have no TCP dialer at all.
+fn supports_tcp_dialer_options(outbound_type: Option<&str>) -> bool {
+    matches!(
+        outbound_type,
+        Some("vless" | "vmess" | "trojan" | "shadowsocks" | "socks" | "http")
+    )
+}
+
 fn apply_outbound_options(candidates: &mut [NodeCandidate], settings: &SingBoxSettings) {
     for node in candidates {
-        if settings.tcp_fast_open {
+        let supports_dialer_options = supports_tcp_dialer_options(node.outbound["type"].as_str());
+        if settings.tcp_fast_open && supports_dialer_options {
             node.outbound["tcp_fast_open"] = json!(true);
         }
-        let supports_mux = matches!(
-            node.outbound["type"].as_str(),
-            Some("vless" | "vmess" | "trojan" | "shadowsocks" | "socks" | "http")
-        );
-        if settings.mux_enabled && supports_mux {
+        if settings.mux_enabled && supports_dialer_options {
             node.outbound["multiplex"] = json!({
                 "enabled": true,
                 "protocol": settings.mux_protocol,
@@ -2277,6 +2284,47 @@ ss://YWVzLTEyOC1nY206cGFzcw==@d.example:8388#Node D
     }
 
     #[test]
+    fn tcp_dialer_options_skip_outbounds_that_do_not_accept_them() {
+        let settings = SingBoxSettings {
+            tcp_fast_open: true,
+            mux_enabled: true,
+            ..Default::default()
+        };
+        let mut candidates: Vec<NodeCandidate> = ["anytls", "hysteria2", "tuic", "vless"]
+            .into_iter()
+            .map(|kind| NodeCandidate {
+                key: kind.to_string(),
+                name: kind.to_string(),
+                outbound: json!({"type": kind, "tag": kind}),
+            })
+            .collect();
+        apply_outbound_options(&mut candidates, &settings);
+
+        for kind in ["anytls", "hysteria2", "tuic"] {
+            let outbound = &candidates
+                .iter()
+                .find(|node| node.key == kind)
+                .unwrap()
+                .outbound;
+            assert!(
+                outbound.get("tcp_fast_open").is_none(),
+                "{kind} must not receive tcp_fast_open"
+            );
+            assert!(
+                outbound.get("multiplex").is_none(),
+                "{kind} must not receive multiplex"
+            );
+        }
+        let vless = &candidates
+            .iter()
+            .find(|node| node.key == "vless")
+            .unwrap()
+            .outbound;
+        assert_eq!(vless["tcp_fast_open"], true);
+        assert_eq!(vless["multiplex"]["enabled"], true);
+    }
+
+    #[test]
     fn outbound_options_are_applied_to_the_protocols_that_support_them() {
         let settings = SingBoxSettings {
             tcp_fast_open: true,
@@ -2426,12 +2474,8 @@ ss://YWVzLTEyOC1nY206cGFzcw==@d.example:8388#Node D
     }
 
     #[test]
-    fn sniff_override_is_written_into_the_route_action() {
-        let settings = SingBoxSettings {
-            sniffing_enabled: true,
-            sniff_override: true,
-            ..SingBoxSettings::default()
-        };
+    fn sniff_action_omits_the_removed_override_destination_field() {
+        let settings = SingBoxSettings::default();
         let prepared = prepare_with_settings(NODES, None, 2080, None, None, &settings).unwrap();
         let sniff = prepared.config["route"]["rules"]
             .as_array()
@@ -2439,7 +2483,8 @@ ss://YWVzLTEyOC1nY206cGFzcw==@d.example:8388#Node D
             .iter()
             .find(|rule| rule["action"] == "sniff")
             .expect("sniff rule");
-        assert_eq!(sniff["override_destination"], true);
+        assert_eq!(sniff["action"], "sniff");
+        assert!(sniff.get("override_destination").is_none());
     }
 
     fn sing_box_settings() -> SingBoxSettings {

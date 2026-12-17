@@ -47,7 +47,9 @@ Each card displays:
   middle of the bottom row (between "Google exit IP" and the IP). It is shown
   whenever a score exists, live or persisted.
 - Each card can be tested individually: Google exit, latency + exit, speed. The
-  speed test also refreshes the human/bot share.
+  speed test also refreshes the human/bot share, and its icon calls the same
+  shared handler as the Network page's Speed Test card, so cancellation,
+  persistence and result publishing follow one code path.
 
 The node grid keeps a fixed 330 px card width; widening the window adds columns
 instead of shrinking every card to fit one more. The 1200 px default window

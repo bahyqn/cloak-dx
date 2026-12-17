@@ -871,27 +871,6 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                             span { class: "slider" }
                         }
                     }
-                    if current.sniffing_enabled {
-                        div { class: "setting-item",
-                            div { class: "setting-info",
-                                label { "{i18n.t(\"Override destination\")}" }
-                                span { "{i18n.t(\"Connect to the sniffed domain instead of the original IP\")}" }
-                            }
-                            label { class: "toggle-switch small",
-                                input {
-                                    r#type: "checkbox",
-                                    checked: current.sniff_override,
-                                    onchange: move |event| {
-                                        let mut next = settings();
-                                        next.sniff_override = event.checked();
-                                        persist.call(next);
-                                    },
-                                }
-                                span { class: "slider" }
-                            }
-                        }
-                    }
-
                     div { class: "setting-divider", "{i18n.t(\"Multiplexing\")}" }
                     div { class: "setting-item",
                         div { class: "setting-info",

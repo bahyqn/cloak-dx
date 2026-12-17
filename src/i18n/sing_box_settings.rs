@@ -197,11 +197,6 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "Recover the hostname from HTTP, TLS and QUIC handshakes so domain rules also match apps that connect by IP",
         "从 HTTP、TLS 和 QUIC 握手中恢复主机名，使域名规则也能匹配通过 IP 连接的应用",
     ),
-    ("Override destination", "覆盖目标地址"),
-    (
-        "Connect to the sniffed domain instead of the original IP",
-        "连接到嗅探到的域名，而非原始 IP",
-    ),
     ("Multiplexing", "多路复用"),
     (
         "Multiplex connections on the proxy outbound",
