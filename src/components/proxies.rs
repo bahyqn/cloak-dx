@@ -845,8 +845,7 @@ pub fn ProxiesPage() -> Element {
                     }
                 }
             }
-            div { class: "view-body",
-                if selected.is_none() {
+            if selected.is_none() {
                     div { class: "empty-state",
                         "{i18n.t(\"No subscription selected. Select one in Subscribes.\")}"
                     }
@@ -896,7 +895,6 @@ pub fn ProxiesPage() -> Element {
                         }
                     }
                 }
-            }
         }
     }
 }

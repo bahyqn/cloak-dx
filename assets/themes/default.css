@@ -62,15 +62,6 @@
     align-items: stretch;
 }
 
-/* The dashboard is sized to fill the fixed window; the shared body's tiny
-   vertical padding was enough to tip it into showing a scrollbar. Drop that
-   padding and keep this one page from scrolling so the cards sit flush. */
-#dashboard-view .view-body {
-    padding-top: 0;
-    padding-bottom: 0;
-    overflow-y: hidden;
-}
-
 .dashboard-main-column {
     grid-column: 1 / 2;
     display: flex;
@@ -374,7 +365,7 @@
     min-height: 0;
     overflow-y: auto;
     /* Keep the cards clear of the scrollbar. */
-    padding-right: 0.75rem;
+    padding-right: 0.5rem;
 }
 
 /* Rows whose control needs the full card width (bypass list, DNS presets). */
@@ -725,7 +716,42 @@
     border-radius: 4px;
 }
 
+.proxies-main-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    width: 0;
+    height: 100vh;
+    max-height: 100vh;
+    min-height: 0;
+    box-sizing: border-box;
+    overflow: hidden;
+    /* The node list scrolls inside this column, so its scrollbar sits at the
+       window edge instead of being pushed inward by the app-wide padding. */
+    padding-right: 0.5rem;
+}
+
+.proxies-page {
+    display: flex !important;
+    flex-direction: column;
+    flex: 1 1 auto;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    /* overflow: hidden; */
+}
+
+.proxies-page .view-header {
+    flex: 0 0 auto;
+}
+
 .proxies-page .node-grid {
+    flex: 1 1 0;
+    height: auto;
+    max-height: none;
+    min-height: 0;
+    overflow-y: scroll;
+    overflow-x: hidden;
     align-content: start;
     grid-auto-rows: max-content;
     /* Fixed card width: growing the window adds columns instead of shrinking
@@ -733,8 +759,16 @@
        default window shows two per row, wider windows add columns. */
     grid-template-columns: repeat(auto-fill, 330px);
     justify-content: start;
-    /* The shared `.view-body` scrolls; the grid only keeps padding above and
-       below so hover lift and shadows stay inside the scrollport. */
+    overscroll-behavior-y: contain;
+    scrollbar-gutter: stable;
+    scroll-behavior: smooth;
+    /* Keep the cards off the scrollbar without pushing the scrollbar itself
+       back into the window. */
+    padding-right: 0.75rem;
+    /* This is the scrolling clip container. Hover lifts the card by 4px and
+       its shadow spreads around it, so the grid keeps padding above and
+       below: the first and last rows stay fully visible instead of being
+       clipped by the scrollport. */
     padding-top: 1rem;
     padding-bottom: 2.75rem;
 }
@@ -891,26 +925,6 @@
 /* Logs View */
 .logs-page .settings-header {
     margin-bottom: 20px;
-}
-
-/* Let the console fill the page body so it sits just above the bottom edge
-   instead of stopping at a fixed height. */
-.logs-page .view-body {
-    display: flex;
-    flex-direction: column;
-}
-
-.logs-page .s-tab-content.active {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    min-height: 0;
-}
-
-.logs-page .log-console {
-    flex: 1 1 auto;
-    min-height: 0;
-    max-height: none;
 }
 
 .log-console {

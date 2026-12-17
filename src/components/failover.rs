@@ -518,7 +518,6 @@ pub fn FailoverPage() -> Element {
                     }
                 }
             }
-            div { class: "view-body",
             if let Some(subscription) = selected.as_ref() {
                 div { class: "failover-card",
                     div { class: "failover-card-header",
@@ -853,7 +852,6 @@ pub fn FailoverPage() -> Element {
                         }
                     }
                 }
-            }
             }
         }
     }

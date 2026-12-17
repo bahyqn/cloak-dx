@@ -340,7 +340,7 @@ pub fn App() -> Element {
         ThemeStyles { theme: theme() }
         div { class: "app-container",
             Sidebar { current_page }
-            main { class: "main-content",
+            main { class: if current_page() == AppPage::Proxies { "main-content proxies-main-content" } else { "main-content" },
                 if current_page() == AppPage::Dashboard {
                     Dashboard {
                         selected_node: selected_node.clone(),
