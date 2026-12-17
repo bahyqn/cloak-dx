@@ -2,6 +2,50 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.1.5] - 2026-12-17
+
+- **Release commit:** `e358553a5a9cbe1461d1b003afa84509ac8cccbe`
+- **Previous release commit:** `08f3b14d8e8a8ce09980b4e59e17b319f97620e9`
+- **Range:** `08f3b14..e358553` (7 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- Theme set expanded from Dark/GNOME to Dark, GNOME Light, GNOME Dark, Material 4, macOS Light and macOS Dark (`src/theme.rs`, `assets/themes/`); the old `gnome` key maps to GNOME Light, and `material-4`, `macos`, `mac` are accepted aliases.
+- Shared speed-test handler `start_speed_test` in `src/components/proxies.rs`: the Proxies card speed icon and the Network Speed Test card now run the same cancellable, provider-aware probe and publish results through the same signals.
+
+### Changed
+
+- Proxies node speed tests now support cancellation and share error/result state with the Network Speed Test card; Network's Start/Re-test uses the same handler (`src/components/network.rs`, `src/components/proxies.rs`).
+- The Logs console fills the remaining page height down to the normal bottom inset instead of stopping at a fixed `max-height`.
+- Page sections (`.view-section`) lay out as flex columns; each page keeps its own scrolling container (the shared header + scrolling body scaffold was added and reverted within this release).
+- Settings tab panels switch immediately instead of fading in, and the theme picker uses a compact fixed-width trigger (`assets/themes/base.css`, `src/components/settings/preferences.rs`).
+
+### Fixed
+
+- sing-box config: removed the `override_destination` field from the `sniff` route action, which newer sing-box versions reject (`src/services/sing_box_config.rs`).
+- sing-box config: `tcp_fast_open` and `multiplex` are now written only for outbound types that support TCP dialer options (`vless`, `vmess`, `trojan`, `shadowsocks`, `socks`, `http`), avoiding startup failures for AnyTLS, Hysteria2 and TUIC.
+
+### Removed
+
+- sing-box "Override destination" setting: UI toggle, i18n strings, stored key and generated config field are gone (settings now save 36 keys).
+- Proxies card risk-score pill background and border in GNOME Light, Material 4 and macOS Light (`assets/themes/gnome-light.css`, `material.css`, `macos-light.css`).
+
+### Documentation / Tooling
+
+- Updated Network, Proxies and Settings design docs plus the sing-box service doc for the shared speed test and config changes.
+- Added the v1.1.3 CHANGELOG entry and bumped the crate version to 1.1.5 with `Cargo.lock` in sync.
+
+### Commits
+
+- `e358553` feat: share speed tests and fix sing-box outbound options
+- `d001b55` style: polish logs console height and light-theme risk tags
+- `ae420ef` revert: restore per-page layout instead of shared scrolling body
+- `2aa6b29` refactor: unify page layout with header + scrollable body
+- `c88f141` docs: push cargo.lock
+- `24cd64f` feat: add GNOME, Material 4 and macOS themes
+- `e66a92c` docs: add changelog for v1.1.3
+
 ## [1.1.3] - 2026-12-16
 
 - **Release commit:** `08f3b14d8e8a8ce09980b4e59e17b319f97620e9`
