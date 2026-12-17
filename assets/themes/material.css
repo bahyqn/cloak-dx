@@ -25,7 +25,10 @@
     --warning-color: #8f5000;
     --danger-color: #b3261e;
 
-    --font-family: "Roboto", "Noto Sans", "DejaVu Sans", sans-serif;
+    /* Fall back to the app's bundled/loaded Inter font (same metrics as the
+       Dark theme) instead of Noto Sans, whose taller line box made the
+       Dashboard overflow the window and show a scrollbar. */
+    --font-family: "Roboto", "Inter", sans-serif;
 
     --gnome-input-bg: #ffffff;
     --gnome-inset-bg: #f0f4f9;

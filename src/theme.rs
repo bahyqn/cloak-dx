@@ -113,7 +113,7 @@ pub fn ThemeStyles(theme: Theme) -> Element {
         }
         document::Link {
             rel: "stylesheet",
-            href: "https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap",
+            href: "https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Roboto:wght@300;400;500;600;700&display=swap",
         }
         style { "{BASE_STYLES}" }
         style { "{theme_styles}" }
