@@ -322,6 +322,14 @@ input[type="checkbox"] {
     box-shadow: 0 0 0 1px var(--accent-color);
 }
 
+/* The proxy card's risk score sits directly on the card: no pill background
+   and no border. */
+.risk-tag {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
 .badge.accent {
     background: var(--accent-color);
     color: #ffffff;

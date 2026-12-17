@@ -673,6 +673,14 @@ input[type="checkbox"] {
     color: var(--text-secondary);
 }
 
+/* The proxy card's risk score sits directly on the card in light themes:
+   no pill background and no border. */
+.risk-tag {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
 .google-exit-region i {
     color: var(--text-secondary);
 }

@@ -923,8 +923,35 @@
 }
 
 /* Logs View */
+#logs-view.active {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 4rem);
+    min-height: 0;
+}
+
+.logs-page .settings-header,
+.logs-page .settings-tabs-nav {
+    flex: 0 0 auto;
+}
+
 .logs-page .settings-header {
     margin-bottom: 20px;
+}
+
+/* Let the console take all remaining height so it reaches the bottom of the
+   page, leaving only `.main-content`'s normal 2rem bottom padding. */
+.logs-page .s-tab-content.active {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.logs-page .log-console {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
 }
 
 .log-console {
