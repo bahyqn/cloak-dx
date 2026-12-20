@@ -24,7 +24,7 @@ use crate::services::{
         self, CloudflareQualityScores, GoogleExitResult, NetworkQualityGrade, SpeedTestProvider,
         SpeedTestQuality, SpeedtestQualityScores,
     },
-    service_access::{self, ServiceCheck, ServiceId},
+    service_access::{self, ServiceCategory, ServiceCheck, ServiceId},
     subscription_manager::{
         filter_nodes_for_engine, parse_subscription_nodes, subscription_node_key,
     },
@@ -395,6 +395,33 @@ pub fn NetworkPage() -> Element {
     // card instead of a row of selects, so up to four services can be checked
     // in one place.
     let mut service_picker_open = use_signal(|| false);
+    // Active category tab in the picker; opens on All every time.
+    let mut service_picker_tab = use_signal(|| ServiceCategory::All);
+    let visible_services = ServiceId::ALL
+        .into_iter()
+        .filter(|service| service_picker_tab().matches(*service))
+        .collect::<Vec<_>>();
+    // Under All, rows are grouped under their category name; on a single
+    // category tab the tab itself already names the group.
+    let service_groups = if service_picker_tab() == ServiceCategory::All {
+        ServiceCategory::ALL
+            .into_iter()
+            .filter(|category| *category != ServiceCategory::All)
+            .map(|category| {
+                (
+                    category,
+                    visible_services
+                        .iter()
+                        .copied()
+                        .filter(|service| category.matches(*service))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .filter(|(_, services)| !services.is_empty())
+            .collect::<Vec<_>>()
+    } else {
+        vec![(ServiceCategory::All, visible_services.clone())]
+    };
     // Services with an individual probe in flight from the picker modal.
     let service_single_running = use_signal(HashSet::<ServiceId>::new);
     let google_result = node_results.google_exit.clone();
@@ -573,7 +600,10 @@ pub fn NetworkPage() -> Element {
                                 title: "{i18n.t(\"Choose services\")}",
                                 "aria-label": "{i18n.t(\"Choose services\")}",
                                 disabled: services_running,
-                                onclick: move |_| service_picker_open.set(true),
+                                onclick: move |_| {
+                                    service_picker_tab.set(ServiceCategory::All);
+                                    service_picker_open.set(true);
+                                },
                                 i { class: "fa-solid fa-list-check" }
                                 "{i18n.t(\"Choose\")}"
                             }
@@ -904,6 +934,19 @@ pub fn NetworkPage() -> Element {
                             }
                         }
                         div { class: "modal-body",
+                            div { class: "service-picker-tabs", role: "tablist",
+                                for category in ServiceCategory::ALL {
+                                    button {
+                                        key: "{category.id()}",
+                                        r#type: "button",
+                                        role: "tab",
+                                        "aria-selected": (service_picker_tab() == category).to_string(),
+                                        class: if service_picker_tab() == category { "service-picker-tab active" } else { "service-picker-tab" },
+                                        onclick: move |_| service_picker_tab.set(category),
+                                        "{i18n.t(category.label())}"
+                                    }
+                                }
+                            }
                             div { class: "service-picker-header",
                                 p { class: "service-picker-hint",
                                     "{i18n.t(\"Pick up to four services to check.\")}"
@@ -911,6 +954,7 @@ pub fn NetworkPage() -> Element {
                                 {
                                     let all_target = service_target.clone();
                                     let all_key = service_key.clone();
+                                    let all_services = visible_services.clone();
                                     let test_all_disabled = all_target.is_none() || services_running;
                                     rsx! {
                                         button {
@@ -923,10 +967,11 @@ pub fn NetworkPage() -> Element {
                                                 let Some(target) = all_target.clone() else {
                                                     return;
                                                 };
-                                                run_all_service_tests(
+                                                run_picker_service_tests(
                                                     target,
                                                     shared,
                                                     all_key.clone(),
+                                                    all_services.clone(),
                                                     app_log,
                                                 );
                                             },
@@ -941,7 +986,15 @@ pub fn NetworkPage() -> Element {
                                 }
                             }
                             div { class: "service-picker-list",
-                                for service in ServiceId::ALL {
+                                for group in service_groups {
+                                    if group.0 != ServiceCategory::All {
+                                        div {
+                                            key: "service-group-{group.0.id()}",
+                                            class: "service-picker-group",
+                                            "{i18n.t(group.0.label())}"
+                                        }
+                                    }
+                                    for service in group.1 {
                                     {
                                         let selected = services_snapshot.contains(&service);
                                         let at_limit =
@@ -1052,6 +1105,7 @@ pub fn NetworkPage() -> Element {
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -1401,21 +1455,16 @@ pub(crate) fn run_service_tests(
     spawn_forever(check_services(target, shared, node_key, services(), logs));
 }
 
-/// Runs the Service Access check for every known service regardless of the
-/// watched selection. Used by the picker modal's Test all button.
-pub(crate) fn run_all_service_tests(
+/// Runs the Service Access check for the services in the picker's active tab
+/// (every service when the All tab is selected).
+pub(crate) fn run_picker_service_tests(
     target: ProbeTarget,
     shared: SharedTestResults,
     node_key: String,
+    services: Vec<ServiceId>,
     logs: AppLog,
 ) {
-    spawn_forever(check_services(
-        target,
-        shared,
-        node_key,
-        ServiceId::ALL.to_vec(),
-        logs,
-    ));
+    spawn_forever(check_services(target, shared, node_key, services, logs));
 }
 
 /// Probes one service and merges its result into the node's existing service

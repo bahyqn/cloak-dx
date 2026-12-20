@@ -307,6 +307,11 @@ pub fn remove_install(database: &Database, install: &CoreInstall) -> Result<(), 
     // row must stay so the UI can offer the removal again. Deleting the row
     // first would orphan files the user can no longer see.
     let executable_path = PathBuf::from(&install.executable_path);
+    // Revoke the TUN capabilities along with the core. Files managed by the
+    // app are deleted below anyway, but an executable outside the managed
+    // storage directory (or one the deletion cannot reach) must not keep its
+    // authorization after the install row is gone.
+    super::proxy_core::revoke_tun_capabilities(&executable_path)?;
     if let Some(directory) = executable_path.parent() {
         let storage = core_storage_directory();
         if directory.starts_with(&storage) && directory != storage {

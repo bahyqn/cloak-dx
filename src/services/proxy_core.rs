@@ -394,17 +394,30 @@ impl ProxyCoreService {
         channel: &str,
         version: &str,
     ) -> Result<(), String> {
-        let previous_engine = database
-            .selected_engine()
+        let installs = database
+            .core_installs()
             .map_err(|error| error.to_string())?;
-        if previous_engine.as_deref() == Some(engine) {
+        let same_install = installs.iter().any(|install| {
+            install.selected
+                && install.engine == engine
+                && install.channel == channel
+                && install.version == version
+        });
+        if same_install {
             return database
                 .select_core(engine, channel, version)
                 .map_err(|error| error.to_string());
         }
 
+        // Check and grant the target binary's TUN capabilities before
+        // touching the running core, so a cancelled password prompt leaves
+        // the previous core alone. A freshly installed build never carries
+        // the capabilities its predecessor had.
+        let executable = resolve_install_executable(database, engine, channel, version)?;
+        ensure_tun_capabilities(&executable)?;
+
         let status = self.status();
-        if status.running && status.engine.as_deref() != Some(engine) {
+        if status.running {
             if let (Some(subscription_id), Some(node_key), Some(running_engine)) = (
                 status.subscription_id,
                 self.running_node_key(),
@@ -1270,6 +1283,38 @@ fn resolve_core_executable(database: &Database, engine: &str) -> Result<PathBuf,
     Ok(executable)
 }
 
+fn resolve_install_executable(
+    database: &Database,
+    engine: &str,
+    channel: &str,
+    version: &str,
+) -> Result<PathBuf, String> {
+    let installs = database
+        .core_installs()
+        .map_err(|error| error.to_string())?;
+    let install = installs
+        .iter()
+        .find(|install| {
+            install.engine == engine && install.channel == channel && install.version == version
+        })
+        .ok_or_else(|| {
+            format!(
+                "No {} installation found for {channel} {version}. Install it from Settings first.",
+                engine_label(engine)
+            )
+        })?;
+
+    let executable = PathBuf::from(&install.executable_path);
+    if !executable.is_file() {
+        return Err(format!(
+            "The {} executable is missing: {}",
+            engine_label(engine),
+            executable.display()
+        ));
+    }
+    Ok(executable)
+}
+
 fn engine_label(engine: &str) -> &'static str {
     match engine {
         "sing-box" => "sing-box",
@@ -1384,6 +1429,73 @@ fn ensure_tun_capabilities(executable: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 fn ensure_tun_capabilities(_executable: &Path) -> Result<(), String> {
     Ok(())
+}
+
+/// Removes file capabilities previously granted to a core binary.
+///
+/// Called before an installation is deleted so its authorization does not
+/// outlive the core row (for example when the executable lives outside the
+/// managed storage directory). Removing capabilities requires CAP_SETFCAP,
+/// so the desktop's polkit prompt is used when the binary carries any.
+pub(crate) fn revoke_tun_capabilities(executable: &Path) -> Result<(), String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = executable;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if !executable.is_file() {
+            return Ok(());
+        }
+        let Some(getcap) = find_capability_tool("getcap") else {
+            // Without getcap the capability state cannot be inspected; the
+            // file is still removed below, which discards any capabilities.
+            return Ok(());
+        };
+        let output = Command::new(&getcap)
+            .arg(executable)
+            .output()
+            .map_err(|error| format!("Could not inspect TUN capabilities: {error}"))?;
+        if String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+            return Ok(());
+        }
+
+        let setcap = find_capability_tool("setcap").ok_or_else(|| {
+            "setcap was not found. Install the libcap2-bin package first.".to_string()
+        })?;
+        let pkexec = find_capability_tool("pkexec").unwrap_or_else(|| PathBuf::from("pkexec"));
+        let output = Command::new(&pkexec)
+            .arg(&setcap)
+            .arg("-r")
+            .arg(executable)
+            .output()
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    format!(
+                        "pkexec was not found. Run `sudo setcap -r {}` manually.",
+                        executable.display()
+                    )
+                } else {
+                    format!("Could not run pkexec: {error}")
+                }
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        let detail = if stderr.is_empty() {
+            format!("pkexec exited with {}", output.status)
+        } else {
+            stderr.to_string()
+        };
+        Err(format!(
+            "Removing TUN capabilities failed: {detail}. Run `sudo setcap -r {}` manually.",
+            executable.display()
+        ))
+    }
 }
 
 /// Polkit rule installed once so later starts do not ask for a password.

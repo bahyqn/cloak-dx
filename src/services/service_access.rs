@@ -11,56 +11,210 @@ use super::proxy_test::proxied_client;
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(15);
 const GOOGLE_PING_URL: &str = "https://www.gstatic.com/generate_204";
 
+/// Categories used to group the service picker tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceCategory {
+    All,
+    Ai,
+    Streaming,
+    Social,
+    Developer,
+    Gaming,
+    Other,
+}
+
+impl ServiceCategory {
+    pub const ALL: [ServiceCategory; 7] = [
+        ServiceCategory::All,
+        ServiceCategory::Ai,
+        ServiceCategory::Streaming,
+        ServiceCategory::Social,
+        ServiceCategory::Developer,
+        ServiceCategory::Gaming,
+        ServiceCategory::Other,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ServiceCategory::All => "all",
+            ServiceCategory::Ai => "ai",
+            ServiceCategory::Streaming => "streaming",
+            ServiceCategory::Social => "social",
+            ServiceCategory::Developer => "developer",
+            ServiceCategory::Gaming => "gaming",
+            ServiceCategory::Other => "other",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ServiceCategory::All => "All",
+            ServiceCategory::Ai => "AI",
+            ServiceCategory::Streaming => "Streaming",
+            ServiceCategory::Social => "Social",
+            ServiceCategory::Developer => "Developer",
+            ServiceCategory::Gaming => "Gaming",
+            ServiceCategory::Other => "Other",
+        }
+    }
+
+    pub fn matches(self, service: ServiceId) -> bool {
+        self == ServiceCategory::All || service.category() == self
+    }
+}
+
 /// Services the user can watch from the dashboard and the Network page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServiceId {
-    Google,
-    YouTube,
+    // AI
     Gemini,
-    Netflix,
-    GitHub,
     ChatGpt,
+    Claude,
+    Grok,
+    // Streaming
+    YouTube,
+    YouTubeMusic,
+    Netflix,
+    PrimeVideo,
     DisneyPlus,
+    Spotify,
+    // Social
+    Reddit,
+    X,
+    Discord,
     Telegram,
+    StackOverflow,
+    // Developer
+    Google,
+    GitHub,
+    Wikipedia,
+    GitLab,
+    Npm,
+    Pip,
+    Uv,
+    // Gaming
+    Steam,
+    EpicGames,
+    // Other
+    PayPal,
 }
 
 impl ServiceId {
-    pub const ALL: [ServiceId; 8] = [
-        ServiceId::Google,
-        ServiceId::YouTube,
+    pub const ALL: [ServiceId; 25] = [
         ServiceId::Gemini,
-        ServiceId::Netflix,
-        ServiceId::GitHub,
         ServiceId::ChatGpt,
+        ServiceId::Claude,
+        ServiceId::Grok,
+        ServiceId::YouTube,
+        ServiceId::YouTubeMusic,
+        ServiceId::Netflix,
+        ServiceId::PrimeVideo,
         ServiceId::DisneyPlus,
+        ServiceId::Spotify,
+        ServiceId::Reddit,
+        ServiceId::X,
+        ServiceId::Discord,
         ServiceId::Telegram,
+        ServiceId::StackOverflow,
+        ServiceId::Google,
+        ServiceId::GitHub,
+        ServiceId::Wikipedia,
+        ServiceId::GitLab,
+        ServiceId::Npm,
+        ServiceId::Pip,
+        ServiceId::Uv,
+        ServiceId::Steam,
+        ServiceId::EpicGames,
+        ServiceId::PayPal,
     ];
     /// How many services the picker lets the user watch at once.
     pub const SELECTED_LIMIT: usize = 4;
 
     pub fn id(self) -> &'static str {
         match self {
-            ServiceId::Google => "google",
-            ServiceId::YouTube => "youtube",
             ServiceId::Gemini => "gemini",
-            ServiceId::Netflix => "netflix",
-            ServiceId::GitHub => "github",
             ServiceId::ChatGpt => "chatgpt",
+            ServiceId::Claude => "claude",
+            ServiceId::Grok => "grok",
+            ServiceId::YouTube => "youtube",
+            ServiceId::YouTubeMusic => "youtube_music",
+            ServiceId::Netflix => "netflix",
+            ServiceId::PrimeVideo => "prime_video",
             ServiceId::DisneyPlus => "disneyplus",
+            ServiceId::Spotify => "spotify",
+            ServiceId::Reddit => "reddit",
+            ServiceId::X => "x",
+            ServiceId::Discord => "discord",
             ServiceId::Telegram => "telegram",
+            ServiceId::StackOverflow => "stackoverflow",
+            ServiceId::GitHub => "github",
+            ServiceId::Wikipedia => "wikipedia",
+            ServiceId::GitLab => "gitlab",
+            ServiceId::Npm => "npm",
+            ServiceId::Pip => "pip",
+            ServiceId::Uv => "uv",
+            ServiceId::Steam => "steam",
+            ServiceId::EpicGames => "epicgames",
+            ServiceId::Google => "google",
+            ServiceId::PayPal => "paypal",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            ServiceId::Google => "Google",
-            ServiceId::YouTube => "YouTube",
             ServiceId::Gemini => "Gemini",
-            ServiceId::Netflix => "Netflix",
-            ServiceId::GitHub => "GitHub",
             ServiceId::ChatGpt => "ChatGPT",
+            ServiceId::Claude => "Claude",
+            ServiceId::Grok => "Grok",
+            ServiceId::YouTube => "YouTube",
+            ServiceId::YouTubeMusic => "YouTube Music",
+            ServiceId::Netflix => "Netflix",
+            ServiceId::PrimeVideo => "Prime Video",
             ServiceId::DisneyPlus => "Disney+",
+            ServiceId::Spotify => "Spotify",
+            ServiceId::Reddit => "Reddit",
+            ServiceId::X => "X",
+            ServiceId::Discord => "Discord",
             ServiceId::Telegram => "Telegram",
+            ServiceId::StackOverflow => "Stack Overflow",
+            ServiceId::GitHub => "GitHub",
+            ServiceId::Wikipedia => "Wikipedia",
+            ServiceId::GitLab => "GitLab",
+            ServiceId::Npm => "npm",
+            ServiceId::Pip => "pip",
+            ServiceId::Uv => "uv",
+            ServiceId::Steam => "Steam",
+            ServiceId::EpicGames => "Epic Games",
+            ServiceId::Google => "Google",
+            ServiceId::PayPal => "PayPal",
+        }
+    }
+
+    pub fn category(self) -> ServiceCategory {
+        match self {
+            ServiceId::Gemini | ServiceId::ChatGpt | ServiceId::Claude | ServiceId::Grok => {
+                ServiceCategory::Ai
+            }
+            ServiceId::YouTube
+            | ServiceId::YouTubeMusic
+            | ServiceId::Netflix
+            | ServiceId::PrimeVideo
+            | ServiceId::DisneyPlus
+            | ServiceId::Spotify => ServiceCategory::Streaming,
+            ServiceId::Reddit
+            | ServiceId::X
+            | ServiceId::Discord
+            | ServiceId::Telegram
+            | ServiceId::StackOverflow => ServiceCategory::Social,
+            ServiceId::Google
+            | ServiceId::GitHub
+            | ServiceId::Wikipedia
+            | ServiceId::GitLab
+            | ServiceId::Npm
+            | ServiceId::Pip
+            | ServiceId::Uv => ServiceCategory::Developer,
+            ServiceId::Steam | ServiceId::EpicGames => ServiceCategory::Gaming,
+            ServiceId::PayPal => ServiceCategory::Other,
         }
     }
 
@@ -71,14 +225,31 @@ impl ServiceId {
     /// Endpoint used to decide whether the service answers through the node.
     fn url(self) -> &'static str {
         match self {
-            ServiceId::Google => "https://www.google.com/generate_204",
-            ServiceId::YouTube => "https://www.youtube.com/",
             ServiceId::Gemini => "https://gemini.google.com/",
-            ServiceId::Netflix => "https://www.netflix.com/",
-            ServiceId::GitHub => "https://github.com/",
             ServiceId::ChatGpt => "https://chatgpt.com/",
+            ServiceId::Claude => "https://claude.ai/",
+            ServiceId::Grok => "https://grok.com/",
+            ServiceId::YouTube => "https://www.youtube.com/",
+            ServiceId::YouTubeMusic => "https://music.youtube.com/",
+            ServiceId::Netflix => "https://www.netflix.com/",
+            ServiceId::PrimeVideo => "https://www.primevideo.com/",
             ServiceId::DisneyPlus => "https://www.disneyplus.com/",
+            ServiceId::Spotify => "https://open.spotify.com/",
+            ServiceId::Reddit => "https://www.reddit.com/",
+            ServiceId::X => "https://x.com/",
+            ServiceId::Discord => "https://discord.com/",
             ServiceId::Telegram => "https://web.telegram.org/",
+            ServiceId::StackOverflow => "https://stackoverflow.com/",
+            ServiceId::GitHub => "https://github.com/",
+            ServiceId::Wikipedia => "https://www.wikipedia.org/",
+            ServiceId::GitLab => "https://gitlab.com/",
+            ServiceId::Npm => "https://www.npmjs.com/",
+            ServiceId::Pip => "https://pypi.org/",
+            ServiceId::Uv => "https://docs.astral.sh/uv/",
+            ServiceId::Steam => "https://store.steampowered.com/",
+            ServiceId::EpicGames => "https://store.epicgames.com/",
+            ServiceId::Google => "https://www.google.com/generate_204",
+            ServiceId::PayPal => "https://www.paypal.com/",
         }
     }
 
@@ -188,6 +359,26 @@ mod tests {
             assert_eq!(ServiceId::from_id(service.id()), Some(service));
         }
         assert_eq!(ServiceId::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn every_service_belongs_to_one_category_tab() {
+        use super::ServiceCategory;
+
+        for service in ServiceId::ALL {
+            let category = service.category();
+            assert_ne!(category, ServiceCategory::All);
+            assert!(category.matches(service));
+            assert!(ServiceCategory::All.matches(service));
+        }
+        for category in ServiceCategory::ALL {
+            if category != ServiceCategory::All {
+                assert!(
+                    ServiceId::ALL.iter().any(|service| category.matches(*service)),
+                    "{category:?} tab must list at least one service"
+                );
+            }
+        }
     }
 
     #[test]

@@ -731,14 +731,14 @@ pub fn ProxiesPage() -> Element {
                         onclick: move |_| {
                             document::eval(
                                 "const card = document.querySelector('#node-grid .node-card.active');\n\
-                                                                                             if (card) {\n\
-                                                                                                 card.scrollIntoView({ block: 'center', behavior: 'smooth' });\n\
-                                                                                                 card.animate(\n\
-                                                                                                     [{ boxShadow: '0 0 0 4px rgba(59, 130, 246, 0.75)' },\n\
-                                                                                                      { boxShadow: '0 0 0 0 rgba(59, 130, 246, 0)' }],\n\
-                                                                                                     { duration: 700, iterations: 2 },\n\
-                                                                                                 );\n\
-                                                                                             }",
+                                                                                                                 if (card) {\n\
+                                                                                                                     card.scrollIntoView({ block: 'center', behavior: 'smooth' });\n\
+                                                                                                                     card.animate(\n\
+                                                                                                                         [{ boxShadow: '0 0 0 4px rgba(59, 130, 246, 0.75)' },\n\
+                                                                                                                          { boxShadow: '0 0 0 0 rgba(59, 130, 246, 0)' }],\n\
+                                                                                                                         { duration: 700, iterations: 2 },\n\
+                                                                                                                     );\n\
+                                                                                                                 }",
                             );
                         },
                         i { class: "fa-solid fa-crosshairs" }
@@ -849,7 +849,7 @@ pub fn ProxiesPage() -> Element {
                                 },
                             }
                             span { class: "slider" }
-                            span { class: "label-text", "{i18n.t(\"Hide no exit\")}" }
+                            span { class: "label-text", "{i18n.t(\"Hide without exit\")}" }
                         }
                     }
                     if !toast_message().is_empty() {
@@ -858,55 +858,53 @@ pub fn ProxiesPage() -> Element {
                 }
             }
             if selected.is_none() {
-                    div { class: "empty-state",
-                        "{i18n.t(\"No subscription selected. Select one in Subscribes.\")}"
-                    }
-                } else if nodes.is_empty() {
-                    div { class: "empty-state",
-                        "{i18n.t(\"The selected subscription has no parsed nodes. Refresh it from Subscribes first.\")}"
-                    }
-                } else if node_cards.is_empty() {
-                    if current_sort_mode == SortMode::Region {
-                        if batch_running().is_some() {
-                            div { class: "empty-state",
-                                "{i18n.t(\"Waiting for Google exit results...\")}"
-                            }
-                        } else {
-                            div { class: "empty-state",
-                                "{i18n.t(\"All nodes are without exit data. Turn off Hide without exit to show them.\")}"
-                            }
-                        }
+                div { class: "empty-state",
+                    "{i18n.t(\"No subscription selected. Select one in Subscribes.\")}"
+                }
+            } else if nodes.is_empty() {
+                div { class: "empty-state",
+                    "{i18n.t(\"The selected subscription has no parsed nodes. Refresh it from Subscribes first.\")}"
+                }
+            } else if node_cards.is_empty() {
+                if current_sort_mode == SortMode::Region {
+                    if batch_running().is_some() {
+                        div { class: "empty-state", "{i18n.t(\"Waiting for Google exit results...\")}" }
                     } else {
                         div { class: "empty-state",
-                            "{i18n.t(\"All nodes failed their last test. Turn off Hide Timeout to show them.\")}"
+                            "{i18n.t(\"All nodes are without exit data. Turn off Hide without exit to show them.\")}"
                         }
                     }
                 } else {
-                    div { class: "node-grid", id: "node-grid",
-                        for card in node_cards {
-                            SubscriptionNodeCard {
-                                key: "{subscription_node_key(&card.node)}",
-                                node: card.node,
-                                selected: card.selected,
-                                subscription_id,
-                                latency: card.latency,
-                                download_speed: card.download_speed,
-                                upload_speed: card.upload_speed,
-                                human_ratio: card.human_ratio,
-                                bot_ratio: card.bot_ratio,
-                                country_code: card.country_code,
-                                google_exit: card.google_exit,
-                                risk_score: card.risk_score,
-                                testing_latency: card.testing_latency,
-                                testing_speed: card.testing_speed,
-                                testing_exit: card.testing_exit,
-                                on_test_latency: on_node_latency,
-                                on_test_speed: on_node_speed,
-                                on_test_exit: on_node_exit,
-                            }
+                    div { class: "empty-state",
+                        "{i18n.t(\"All nodes failed their last test. Turn off Hide Timeout to show them.\")}"
+                    }
+                }
+            } else {
+                div { class: "node-grid", id: "node-grid",
+                    for card in node_cards {
+                        SubscriptionNodeCard {
+                            key: "{subscription_node_key(&card.node)}",
+                            node: card.node,
+                            selected: card.selected,
+                            subscription_id,
+                            latency: card.latency,
+                            download_speed: card.download_speed,
+                            upload_speed: card.upload_speed,
+                            human_ratio: card.human_ratio,
+                            bot_ratio: card.bot_ratio,
+                            country_code: card.country_code,
+                            google_exit: card.google_exit,
+                            risk_score: card.risk_score,
+                            testing_latency: card.testing_latency,
+                            testing_speed: card.testing_speed,
+                            testing_exit: card.testing_exit,
+                            on_test_latency: on_node_latency,
+                            on_test_speed: on_node_speed,
+                            on_test_exit: on_node_exit,
                         }
                     }
                 }
+            }
         }
     }
 }

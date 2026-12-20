@@ -491,6 +491,7 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
     let channel = install.channel.clone();
     let version = install.version.clone();
     let mut delete_busy = use_signal(|| false);
+    let mut switch_busy = use_signal(|| false);
     let mut delete_error = use_signal(String::new);
 
     rsx! {
@@ -505,65 +506,112 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                 } else {
                     button {
                         class: "btn-secondary small",
+                        disabled: switch_busy(),
                         onclick: move |_| {
-                            match proxy_core_for_click
-                                .select_core(&database_for_click, &engine, &channel, &version)
-                            {
-                                Ok(()) => {
-                                    delete_error.set(String::new());
-                                    data_revision.with_mut(|revision| *revision += 1);
-                                    // The stored payload was fetched for the
-                                    // previously selected core. Xray cannot run
-                                    // sing-box JSON or Clash YAML, so ask the
-                                    // provider for a list it can read before
-                                    // the user starts this core.
-                                    let refresh_database =
-                                        Arc::clone(&database_for_click);
-                                    let refresh_core =
-                                        Arc::clone(&proxy_core_for_click);
-                                    let refresh_engine = engine.clone();
-                                    let mut refresh_revision = data_revision;
-                                    spawn(async move {
-                                        let Some(subscription) = refresh_database
+                            if switch_busy() {
+                                return;
+                            }
+                            switch_busy.set(true);
+                            delete_error.set(String::new());
+                            let database = Arc::clone(&database_for_click);
+                            let proxy_core = Arc::clone(&proxy_core_for_click);
+                            let engine = engine.clone();
+                            let channel = channel.clone();
+                            let version = version.clone();
+                            spawn_forever(async move {
+                                let was_running = proxy_core.status().running;
+                                // `select_core` checks and grants the new
+                                // binary's TUN capabilities before stopping
+                                // the running core, then persists the switch.
+                                let select_core = Arc::clone(&proxy_core);
+                                let select_database = Arc::clone(&database);
+                                let select_engine = engine.clone();
+                                let select_channel = channel.clone();
+                                let select_version = version.clone();
+                                let selected = tokio::task::spawn_blocking(move || {
+                                    select_core.select_core(
+                                        &select_database,
+                                        &select_engine,
+                                        &select_channel,
+                                        &select_version,
+                                    )
+                                })
+                                .await;
+                                match selected {
+                                    Ok(Ok(())) => {
+                                        data_revision.with_mut(|revision| *revision += 1);
+                                        // The stored payload was fetched for
+                                        // the previously selected core. Xray
+                                        // cannot run sing-box JSON or Clash
+                                        // YAML, so ask the provider for a list
+                                        // it can read before the new core
+                                        // starts.
+                                        if let Some(subscription) = database
                                             .selected_subscription()
                                             .ok()
                                             .flatten()
-                                            else {
-                                            return;
-                                        };
-                                        if engine_understands(&refresh_engine, &subscription.raw_config) {
-                                            return;
-                                        }
-                                        let socks_port =
-                                            refresh_core.status().socks_port;
-                                        match refresh_subscription(
-                                                &refresh_database,
-                                                &subscription,
-                                                socks_port,
-                                                &refresh_engine,
-                                            )
-                                            .await
                                         {
-                                            Ok(()) => refresh_revision
-                                                .with_mut(|revision| *revision += 1),
-                                            Err(message) => {
-                                                app_log
-                                                    .record(
-                                                        LogLevel::Error,
-                                                        "Subscriptions",
-                                                        format!(
-                                                            "Could not fetch a {} payload for {}: {message}",
-                                                            refresh_engine,
-                                                            subscription.name,
-                                                        ),
-                                                    )
+                                            if !engine_understands(&engine, &subscription.raw_config) {
+                                                let socks_port =
+                                                    proxy_core.status().socks_port;
+                                                match refresh_subscription(
+                                                    &database,
+                                                    &subscription,
+                                                    socks_port,
+                                                    &engine,
+                                                )
+                                                .await
+                                                {
+                                                    Ok(()) => data_revision
+                                                        .with_mut(|revision| *revision += 1),
+                                                    Err(message) => {
+                                                        app_log.record(
+                                                            LogLevel::Error,
+                                                            "Subscriptions",
+                                                            format!(
+                                                                "Could not fetch a {} payload for {}: {message}",
+                                                                engine,
+                                                                subscription.name,
+                                                            ),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
-                                    });
+                                        if was_running {
+                                            let restart_core = Arc::clone(&proxy_core);
+                                            let restart_database = Arc::clone(&database);
+                                            let restarted = tokio::task::spawn_blocking(move || {
+                                                restart_core
+                                                    .start_selected_subscription(&restart_database)
+                                            })
+                                            .await;
+                                            let failure = match restarted {
+                                                Ok(Ok(_)) => None,
+                                                Ok(Err(message)) => Some(message),
+                                                Err(error) => Some(error.to_string()),
+                                            };
+                                            if let Some(message) = failure {
+                                                delete_error.set(message.clone());
+                                                app_log.record(
+                                                    LogLevel::Error,
+                                                    "Proxy core",
+                                                    format!(
+                                                        "Failed to start {engine}: {message}",
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Ok(Err(error)) => delete_error.set(error),
+                                    Err(error) => delete_error.set(error.to_string()),
                                 }
-                                Err(error) => delete_error.set(error),
-                            }
+                                switch_busy.set(false);
+                            });
                         },
+                        if switch_busy() {
+                            i { class: "fa-solid fa-spinner fa-spin" }
+                        }
                         "{i18n.t(\"Use this core\")}"
                     }
                 }
