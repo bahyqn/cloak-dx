@@ -73,7 +73,15 @@ shows two per row; wider windows add columns.
   share, risk score and persisted IPPure row per node rather than starting a
   second implementation.
 - While a batch run is active the selector is disabled and its empty option
-  label shows which test is running.
+  label shows which test is running. A progress toast in the header shows
+  `completed / total` (with a visual gap around the slash), where `total` is
+  the number of nodes the active engine can dial (not every node in the
+  subscription); the toast is cleared as soon as
+  the run finishes or is cancelled.
+- The page caches the selected subscription and its parsed node list in memos,
+  and batch workers share the subscription through an `Arc`. Frequent test
+  result/progress updates therefore do not re-query the database or re-parse a
+  large subscription on every render.
 - Test concurrency is configured in Settings (**Node Testing → Test
   concurrency**) and read at the start of each run; see
   [proxy-test](../services/proxy-test.md#speed-test-concurrency-control).

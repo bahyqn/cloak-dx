@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -49,8 +49,18 @@ pub(crate) enum ProbeTarget {
 pub(crate) struct NodeProbe {
     service: Arc<ProxyCoreService>,
     database: Arc<Database>,
-    subscription: Subscription,
+    subscription: Arc<Subscription>,
     node_key: String,
+    /// Started once and shared by every clone of this target. A Network test
+    /// runs several checks against one node; reusing the temporary core keeps
+    /// them from starting four engine processes/config parses for one node.
+    core: Arc<OnceLock<Result<SharedTemporaryCore, String>>>,
+}
+
+struct SharedTemporaryCore {
+    port: u16,
+    /// Keeps the process alive until every clone of the target is dropped.
+    _core: Mutex<TemporaryCore>,
 }
 
 impl NodeProbe {
@@ -63,38 +73,58 @@ impl NodeProbe {
         subscription: Subscription,
         node_key: String,
     ) -> Self {
+        Self::with_shared_subscription(service, database, Arc::new(subscription), node_key)
+    }
+
+    pub(crate) fn with_shared_subscription(
+        service: Arc<ProxyCoreService>,
+        database: Arc<Database>,
+        subscription: Arc<Subscription>,
+        node_key: String,
+    ) -> Self {
         Self {
             service,
             database,
             subscription,
             node_key,
+            core: Arc::new(OnceLock::new()),
         }
+    }
+
+    async fn port(&self) -> Result<u16, String> {
+        let probe = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let shared = probe.core.get_or_init(|| {
+                let temporary = probe.service.start_temporary_core(
+                    &probe.database,
+                    &probe.subscription,
+                    &probe.node_key,
+                )?;
+                let port = temporary
+                    .socks_port()
+                    .ok_or_else(|| "The test core did not expose a SOCKS inbound.".to_string())?;
+                Ok(SharedTemporaryCore {
+                    port,
+                    _core: Mutex::new(temporary),
+                })
+            });
+            shared
+                .as_ref()
+                .map(|shared| shared.port)
+                .map_err(Clone::clone)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 }
 
 impl ProbeTarget {
-    /// Resolves the SOCKS port the checks should use.
-    ///
-    /// The returned temporary core is kept alive by the caller for as long as
-    /// the probe runs; dropping it stops the process.
+    /// Resolves the SOCKS port the checks should use. The shared temporary
+    /// core lives on the target so every check through a clone reuses it.
     async fn port(&self) -> Result<(u16, Option<TemporaryCore>), String> {
         match self {
             Self::Running(port) => Ok((*port, None)),
-            Self::Node(probe) => {
-                let service = Arc::clone(&probe.service);
-                let database = Arc::clone(&probe.database);
-                let subscription = probe.subscription.clone();
-                let node_key = probe.node_key.clone();
-                let temporary = tokio::task::spawn_blocking(move || {
-                    service.start_temporary_core(&database, &subscription, &node_key)
-                })
-                .await
-                .map_err(|error| error.to_string())??;
-                let port = temporary
-                    .socks_port()
-                    .ok_or_else(|| "The test core did not expose a SOCKS inbound.".to_string())?;
-                Ok((port, Some(temporary)))
-            }
+            Self::Node(probe) => Ok((probe.port().await?, None)),
         }
     }
 }
@@ -293,12 +323,12 @@ pub fn NetworkPage() -> Element {
         running_port.map(ProbeTarget::Running)
     } else {
         subscription.as_ref().map(|subscription| {
-            ProbeTarget::Node(Box::new(NodeProbe {
-                service: Arc::clone(&proxy_core),
-                database: Arc::clone(&database),
-                subscription: subscription.clone(),
-                node_key: selected_key.clone(),
-            }))
+            ProbeTarget::Node(Box::new(NodeProbe::new(
+                Arc::clone(&proxy_core),
+                Arc::clone(&database),
+                subscription.clone(),
+                selected_key.clone(),
+            )))
         })
     };
     // A Network-page IPPure test also writes the Proxies card's human/bot

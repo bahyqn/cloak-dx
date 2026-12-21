@@ -23,7 +23,9 @@ in-memory per-node result store. The data directory is described in the
 - `core_installs` stores one row per installed core with an
   `engine IN ('xray', 'sing-box', 'mihomo')` check; opening a database from an
   older build rebuilds the table to accept `mihomo` while preserving ids and
-  the `core_selection` reference.
+  the `core_selection` reference. It also rewrites stored executable paths from
+  the old `cloak-dx` data directory to `cdx` so copied core binaries remain
+  launchable after the folder rename.
 
 ## Failover groups
 

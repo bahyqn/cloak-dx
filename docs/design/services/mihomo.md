@@ -86,4 +86,6 @@ CIDR pools when FakeDNS is enabled, TUN name/MTU/stack when TUN is enabled.
 
 `mihomo_config::prepare_for_test` emits only the tested proxy named `proxy`, a
 minimal system DNS section, `profile.store-selected/store-fake-ip` disabled,
-and `MATCH,proxy`. TUN, LAN, rules, sniffer and the Clash API are omitted.
+and `MATCH,proxy`. TUN, LAN, rules, sniffer and the Clash API are omitted. The
+requested node is selected directly (falling back to the first supported node
+when no node is specified) without building every candidate proxy.

@@ -29,7 +29,7 @@ use crate::{
             NodeResultPersistence, ProbeTarget,
         },
         proxies::{
-            current_test_run_epoch, show_proxy_toast, start_test_run_with_i18n,
+            current_test_run_epoch, show_proxy_toast, start_test_run_phase_with_i18n,
             test_run_is_current, ProxyTestUi, TestKind,
         },
     },
@@ -67,6 +67,7 @@ pub(crate) fn start_all_tests_run(
     if node_count == 0 {
         return;
     }
+    let subscription = Arc::new(subscription);
 
     let run_epoch = current_test_run_epoch();
     let mut all_tests_running = proxy_ui.all_tests_running;
@@ -79,11 +80,8 @@ pub(crate) fn start_all_tests_run(
         "All tests",
         format!("All-tests run started for {node_count} node(s)."),
     );
-    show_proxy_toast(
-        toast_message,
-        toast_generation,
-        i18n.t("Running all tests..."),
-    );
+    let mut test_progress = proxy_ui.test_progress;
+    test_progress.set(Some((0, node_count)));
 
     spawn_forever(async move {
         // Phase 1: latency + packet loss + Google exit through the Proxies
@@ -91,12 +89,12 @@ pub(crate) fn start_all_tests_run(
         // `batch_running` when its worker queue drains, which is the signal
         // this coordinator waits on before starting the next phase.
         batch_running.set(Some(TestKind::Latency));
-        start_test_run_with_i18n(
+        start_test_run_phase_with_i18n(
             TestKind::Latency,
             node_keys.clone(),
             Arc::clone(&service),
             Arc::clone(&database),
-            subscription.clone(),
+            subscription.as_ref().clone(),
             true,
             proxy_ui,
             logs,
@@ -110,12 +108,12 @@ pub(crate) fn start_all_tests_run(
         // Phase 2: download/upload + IPPure classification through the Proxies
         // pipeline.
         batch_running.set(Some(TestKind::Speed));
-        start_test_run_with_i18n(
+        start_test_run_phase_with_i18n(
             TestKind::Speed,
             node_keys.clone(),
             Arc::clone(&service),
             Arc::clone(&database),
-            subscription.clone(),
+            subscription.as_ref().clone(),
             true,
             proxy_ui,
             logs,
@@ -148,7 +146,7 @@ pub(crate) fn start_all_tests_run(
             let remaining = Arc::clone(&remaining);
             let service = Arc::clone(&service);
             let database = Arc::clone(&database);
-            let subscription = subscription.clone();
+            let subscription = Arc::clone(&subscription);
             let persist = persist.clone();
             let selected_services = selected_services.clone();
             spawn_forever(async move {
@@ -163,10 +161,10 @@ pub(crate) fn start_all_tests_run(
                     else {
                         break;
                     };
-                    let target = ProbeTarget::Node(Box::new(NodeProbe::new(
+                    let target = ProbeTarget::Node(Box::new(NodeProbe::with_shared_subscription(
                         Arc::clone(&service),
                         Arc::clone(&database),
-                        subscription.clone(),
+                        Arc::clone(&subscription),
                         key.clone(),
                     )));
                     check_google(
@@ -193,16 +191,24 @@ pub(crate) fn start_all_tests_run(
             });
         }
 
+        let mut last_completed = 0_usize;
         loop {
             if !test_run_is_current(run_epoch) {
                 return;
             }
-            if remaining.load(AtomicOrdering::SeqCst) == 0 {
+            let left = remaining.load(AtomicOrdering::SeqCst);
+            let done = node_count - left;
+            if done != last_completed {
+                last_completed = done;
+                test_progress.set(Some((done, node_count)));
+            }
+            if left == 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
+        test_progress.set(None);
         all_tests_running.set(false);
         logs.record(
             LogLevel::Success,

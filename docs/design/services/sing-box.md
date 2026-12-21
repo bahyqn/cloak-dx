@@ -172,7 +172,10 @@ restore outcome when a restart failed.
 For sing-box, `sing_box_config::prepare_for_test` builds a minimal config instead
 of reusing the runtime one:
 
-- only the tested node is emitted (tagged `proxy`) plus a `direct` outbound;
+- only the tested node is emitted (tagged `proxy`) plus a `direct` outbound; the
+  requested node is selected directly from the subscription (falling back to the
+  first supported node when no node is specified) without materializing every
+  candidate outbound;
 - one `mixed` inbound on the temp port, with `route.final = proxy`;
 - DNS is reduced to a single `local` server, and TUN, LAN, routing rules,
   sniffing, and the Clash API are not generated;

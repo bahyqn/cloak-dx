@@ -167,19 +167,8 @@ pub fn prepare_for_test(
     settings: &SingBoxSettings,
 ) -> Result<PreparedConfig, String> {
     let payload = decode_subscription(raw_subscription);
-    let mut candidates = collect_candidates(&payload);
-    apply_outbound_options(&mut candidates, settings);
-    if candidates.is_empty() {
-        return Err("The subscription has no nodes that sing-box can run.".to_string());
-    }
-    let index = match selected_node_key {
-        Some(key) => candidates
-            .iter()
-            .position(|node| node.key == key)
-            .ok_or_else(|| "The selected node cannot be run by sing-box.".to_string())?,
-        None => 0,
-    };
-    let mut selected = candidates.swap_remove(index);
+    let mut selected = select_test_candidate(&payload, selected_node_key)?;
+    apply_outbound_options(std::slice::from_mut(&mut selected), settings);
     selected.outbound["tag"] = json!(PROXY_TAG);
     let node_name = Some(selected.name);
     let config = json!({
@@ -609,6 +598,87 @@ fn apply_outbound_options(candidates: &mut [NodeCandidate], settings: &SingBoxSe
                 "padding": settings.mux_padding
             });
         }
+    }
+}
+
+/// Selects the one node a temporary sing-box test core needs without building
+/// outbound JSON for every node in the subscription.
+fn select_test_candidate(
+    payload: &str,
+    selected_node_key: Option<&str>,
+) -> Result<NodeCandidate, String> {
+    if let Ok(value) = serde_json::from_str::<Value>(payload) {
+        let mut candidates = json_candidates(&value);
+        if candidates.is_empty() {
+            return Err("The subscription has no nodes that sing-box can run.".to_string());
+        }
+        return match selected_node_key {
+            Some(key) => candidates
+                .into_iter()
+                .find(|candidate| candidate.key == key)
+                .ok_or_else(|| "The selected node cannot be run by sing-box.".to_string()),
+            None => Ok(candidates.swap_remove(0)),
+        };
+    }
+
+    let mut saw_supported = false;
+    for line in payload.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() {
+            continue;
+        }
+        let Some(display) = parse_proxy_uri(line) else {
+            continue;
+        };
+        if !matches!(
+            display.protocol.to_ascii_lowercase().as_str(),
+            "vless"
+                | "vmess"
+                | "trojan"
+                | "ss"
+                | "hysteria2"
+                | "hy2"
+                | "tuic"
+                | "anytls"
+                | "socks"
+                | "socks5"
+                | "http"
+                | "https"
+        ) {
+            continue;
+        }
+        saw_supported = true;
+        let key = subscription_node_key(&display);
+        if selected_node_key.is_some_and(|wanted| wanted != key) {
+            continue;
+        }
+        if let Some(candidate) = uri_candidate(line) {
+            return Ok(candidate);
+        }
+    }
+
+    if let Ok(document) = serde_yaml::from_str::<serde_yaml::Value>(payload) {
+        if let Some(proxies) = document
+            .get("proxies")
+            .and_then(serde_yaml::Value::as_sequence)
+        {
+            for proxy in proxies {
+                let Some(candidate) = yaml_candidate(proxy) else {
+                    continue;
+                };
+                saw_supported = true;
+                if selected_node_key.is_some_and(|wanted| wanted != candidate.key) {
+                    continue;
+                }
+                return Ok(candidate);
+            }
+        }
+    }
+
+    if saw_supported && selected_node_key.is_some() {
+        Err("The selected node cannot be run by sing-box.".to_string())
+    } else {
+        Err("The subscription has no nodes that sing-box can run.".to_string())
     }
 }
 
@@ -2357,6 +2427,18 @@ ss://YWVzLTEyOC1nY206cGFzcw==@d.example:8388#Node D
 
         let test = prepare_for_test(NODES, None, 2080, &settings).unwrap();
         assert_eq!(test.config["route"]["default_domain_resolver"], "dns-local");
+    }
+
+    #[test]
+    fn test_config_selects_the_requested_node() {
+        let settings = SingBoxSettings::default();
+        let nodes = parse_subscription_nodes(NODES);
+        let selected = subscription_node_key(&nodes[1]);
+        let prepared = prepare_for_test(NODES, Some(&selected), 2080, &settings)
+            .expect("selected test config");
+
+        assert_eq!(prepared.node_name.as_deref(), Some("Node B"));
+        assert_eq!(prepared.config["outbounds"][0]["type"], "trojan");
     }
 
     #[test]

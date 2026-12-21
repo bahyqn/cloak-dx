@@ -559,7 +559,8 @@ Generation flow:
 ## Test config
 
 For Xray node-link subscriptions, `prepare_for_test` derives a `test_settings`
-configuration:
+configuration. When a node is selected, the URI scan stops at the matching node
+and builds its outbound directly instead of collecting every node link first.
 
 | Option                                  | Test core behavior                                |
 | --------------------------------------- | ------------------------------------------------- |

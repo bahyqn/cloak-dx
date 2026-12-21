@@ -906,6 +906,16 @@
     animation: proxy-toast-in 0.18s ease-out;
 }
 
+.proxy-toast-progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.proxy-toast-slash {
+    opacity: 0.65;
+}
+
 .proxies-page .view-header {
     position: relative;
 }

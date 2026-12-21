@@ -65,9 +65,11 @@ pub(crate) fn cancel_proxy_test_runs(ui: ProxyTestUi) {
     let mut batch_running = ui.batch_running;
     let mut ip_check_running = ui.ip_check_running;
     let mut all_tests_running = ui.all_tests_running;
+    let mut test_progress = ui.test_progress;
     batch_running.set(None);
     ip_check_running.set(false);
     all_tests_running.set(false);
+    test_progress.set(None);
 }
 
 /// Stops every running test worker and drops all in-memory measurements.
@@ -90,6 +92,7 @@ pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi, shared: SharedTestResult
     let mut batch_running = ui.batch_running;
     let mut ip_check_running = ui.ip_check_running;
     let mut all_tests_running = ui.all_tests_running;
+    let mut test_progress = ui.test_progress;
     latencies.set(HashMap::new());
     packet_losses.set(HashMap::new());
     downloads.set(HashMap::new());
@@ -102,6 +105,7 @@ pub(crate) fn reset_proxy_test_results(ui: ProxyTestUi, shared: SharedTestResult
     batch_running.set(None);
     ip_check_running.set(false);
     all_tests_running.set(false);
+    test_progress.set(None);
     shared.clear();
 }
 
@@ -189,6 +193,8 @@ pub struct ProxyTestUi {
     pub sort_mode: Signal<SortMode>,
     pub toast_message: Signal<String>,
     pub toast_generation: Signal<u64>,
+    /// Completed / total nodes for an active batch test; `None` when idle.
+    pub test_progress: Signal<Option<(usize, usize)>>,
 }
 
 struct NodeCardData {
@@ -215,7 +221,19 @@ pub fn ProxiesPage() -> Element {
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let mut data_revision = use_context::<Signal<u64>>();
     let _revision = data_revision();
-    let selected = database.selected_subscription().ok().flatten();
+    // Parsing the subscription on every render is expensive for large node
+    // lists, and test runs bump result signals many times per second. Cache the
+    // selected row and parsed nodes until the underlying data revision changes.
+    let selection_database = Arc::clone(&database);
+    let selected_memo = use_memo(move || {
+        let _ = data_revision();
+        selection_database
+            .selected_subscription()
+            .ok()
+            .flatten()
+            .map(Arc::new)
+    });
+    let selected = selected_memo();
     // Only the nodes the active core can actually dial are listed; Xray, for
     // example, has no Hysteria/TUIC/AnyTLS outbound, so showing those cards
     // would only offer tests that are guaranteed to fail.
@@ -235,15 +253,22 @@ pub fn ProxiesPage() -> Element {
             .map(|(engine, ..)| engine.clone())
             .unwrap_or_default()
     };
-    let nodes = selected
-        .as_ref()
-        .map(|subscription| {
-            filter_nodes_for_engine(
-                Some(&active_engine),
-                parse_subscription_nodes(&subscription.raw_config),
-            )
-        })
-        .unwrap_or_default();
+    let nodes_database = Arc::clone(&database);
+    let nodes_proxy_core = Arc::clone(&proxy_core);
+    let nodes_memo = use_memo(move || {
+        let _ = data_revision();
+        let engine = nodes_proxy_core.active_engine(&nodes_database);
+        selected_memo()
+            .map(|subscription| {
+                filter_nodes_for_engine(
+                    Some(&engine),
+                    parse_subscription_nodes(&subscription.raw_config),
+                )
+            })
+            .unwrap_or_default()
+    });
+    let nodes = nodes_memo.read();
+    let nodes_is_empty = nodes.is_empty();
     let mut hide_timeout = {
         let database = Arc::clone(&database);
         use_signal(move || {
@@ -278,6 +303,7 @@ pub fn ProxiesPage() -> Element {
     let mut sort_mode = test_ui.sort_mode;
     let toast_message = test_ui.toast_message;
     let toast_generation = test_ui.toast_generation;
+    let test_progress = test_ui.test_progress;
 
     let selected_node_key = selected
         .as_ref()
@@ -463,13 +489,14 @@ pub fn ProxiesPage() -> Element {
     // The filters can hide the selected node; the locate button has nothing to
     // scroll to then.
     let has_selected_card = node_cards.iter().any(|card| card.selected);
+    drop(nodes);
 
     let node_service = Arc::clone(&proxy_core);
     let node_database = Arc::clone(&database);
     let node_subscription = selected.clone();
     let node_latency_names = Arc::clone(&node_names);
     let on_node_latency: EventHandler<String> = EventHandler::new(move |key| {
-        let Some(subscription) = node_subscription.clone() else {
+        let Some(subscription) = node_subscription.as_deref().cloned() else {
             return;
         };
         start_test_run_with_i18n(
@@ -501,7 +528,7 @@ pub fn ProxiesPage() -> Element {
         error: speed_error,
     };
     let on_node_speed: EventHandler<String> = EventHandler::new(move |key: String| {
-        let Some(subscription) = node_speed_subscription.clone() else {
+        let Some(subscription) = node_speed_subscription.as_deref().cloned() else {
             return;
         };
         start_speed_test(
@@ -525,7 +552,7 @@ pub fn ProxiesPage() -> Element {
     let node_exit_log = app_log;
     let node_exit_names = Arc::clone(&node_names);
     let on_node_exit: EventHandler<String> = EventHandler::new(move |key: String| {
-        let Some(subscription) = node_exit_subscription.clone() else {
+        let Some(subscription) = node_exit_subscription.as_deref().cloned() else {
             return;
         };
         let name = log_node_name(&node_exit_names, &key);
@@ -577,15 +604,10 @@ pub fn ProxiesPage() -> Element {
                 if batch_latency_keys.is_empty() {
                     return;
                 }
-                let Some(subscription) = batch_latency_subscription.clone() else {
+                let Some(subscription) = batch_latency_subscription.as_deref().cloned() else {
                     return;
                 };
                 batch_running.set(Some(TestKind::Latency));
-                show_proxy_toast(
-                    toast_message,
-                    toast_generation,
-                    i18n.t("Testing latency and Google exit for all nodes..."),
-                );
                 start_test_run_with_i18n(
                     TestKind::Latency,
                     batch_latency_keys.clone(),
@@ -603,15 +625,10 @@ pub fn ProxiesPage() -> Element {
                 if batch_speed_keys.is_empty() {
                     return;
                 }
-                let Some(subscription) = batch_speed_subscription.clone() else {
+                let Some(subscription) = batch_speed_subscription.as_deref().cloned() else {
                     return;
                 };
                 batch_running.set(Some(TestKind::Speed));
-                show_proxy_toast(
-                    toast_message,
-                    toast_generation,
-                    i18n.t("Running a speed test for all nodes..."),
-                );
                 start_test_run_with_i18n(
                     TestKind::Speed,
                     batch_speed_keys.clone(),
@@ -629,15 +646,10 @@ pub fn ProxiesPage() -> Element {
                 if batch_ip_check_keys.is_empty() {
                     return;
                 }
-                let Some(subscription) = batch_ip_check_subscription.clone() else {
+                let Some(subscription) = batch_ip_check_subscription.as_deref().cloned() else {
                     return;
                 };
                 ip_check_running.set(true);
-                show_proxy_toast(
-                    toast_message,
-                    toast_generation,
-                    i18n.t("Testing IP check for all nodes..."),
-                );
                 start_ip_check_run(
                     batch_ip_check_keys.clone(),
                     Arc::clone(&batch_ip_check_service),
@@ -654,7 +666,7 @@ pub fn ProxiesPage() -> Element {
                 if batch_all_tests_keys.is_empty() {
                     return;
                 }
-                let Some(subscription) = batch_all_tests_subscription.clone() else {
+                let Some(subscription) = batch_all_tests_subscription.as_deref().cloned() else {
                     return;
                 };
                 crate::components::test_suite::start_all_tests_run(
@@ -933,7 +945,15 @@ pub fn ProxiesPage() -> Element {
                             span { class: "label-text", "{i18n.t(\"Hide without exit\")}" }
                         }
                     }
-                    if !toast_message().is_empty() {
+                    if let Some((completed, total)) = test_progress() {
+                        div { class: "proxy-toast", role: "status",
+                            span { class: "proxy-toast-progress",
+                                span { "{completed}" }
+                                span { class: "proxy-toast-slash", "/" }
+                                span { "{total}" }
+                            }
+                        }
+                    } else if !toast_message().is_empty() {
                         div { class: "proxy-toast", role: "status", "{toast_message}" }
                     }
                 }
@@ -942,7 +962,7 @@ pub fn ProxiesPage() -> Element {
                 div { class: "empty-state",
                     "{i18n.t(\"No subscription selected. Select one in Subscribes.\")}"
                 }
-            } else if nodes.is_empty() {
+            } else if nodes_is_empty {
                 div { class: "empty-state",
                     "{i18n.t(\"The selected subscription has no parsed nodes. Refresh it from Subscribes first.\")}"
                 }
@@ -1028,6 +1048,7 @@ pub(crate) fn start_test_run(
         logs,
         node_names,
         None,
+        is_batch,
     );
 }
 
@@ -1057,6 +1078,37 @@ pub(crate) fn start_test_run_with_i18n(
         logs,
         node_names,
         Some(i18n),
+        is_batch,
+    );
+}
+
+/// Runs one phase of the shared all-tests suite. The outer suite owns the
+/// progress toast, so this variant does not overwrite it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_test_run_phase_with_i18n(
+    kind: TestKind,
+    node_keys: Vec<String>,
+    service: Arc<ProxyCoreService>,
+    database: Arc<Database>,
+    subscription: Subscription,
+    is_batch: bool,
+    ui: ProxyTestUi,
+    logs: AppLog,
+    node_names: Arc<HashMap<String, String>>,
+    i18n: I18n,
+) {
+    start_test_run_inner(
+        kind,
+        node_keys,
+        service,
+        database,
+        subscription,
+        is_batch,
+        ui,
+        logs,
+        node_names,
+        Some(i18n),
+        false,
     );
 }
 
@@ -1083,6 +1135,7 @@ fn start_ip_check_run(
     if node_count == 0 {
         return;
     }
+    let subscription = Arc::new(subscription);
     let result_engine = service.active_engine(&database);
     let persist = NodeResultPersistence {
         database: Arc::clone(&database),
@@ -1095,6 +1148,8 @@ fn start_ip_check_run(
     let mut ip_check_running = ui.ip_check_running;
     let toast_message = ui.toast_message;
     let toast_generation = ui.toast_generation;
+    let mut test_progress = ui.test_progress;
+    test_progress.set(Some((0, node_count)));
     logs.record(
         LogLevel::Info,
         "IP Check",
@@ -1110,7 +1165,7 @@ fn start_ip_check_run(
         let remaining = Arc::clone(&remaining);
         let service = Arc::clone(&service);
         let database = Arc::clone(&database);
-        let subscription = subscription.clone();
+        let subscription = Arc::clone(&subscription);
         let persist = persist.clone();
         spawn_forever(async move {
             loop {
@@ -1124,30 +1179,49 @@ fn start_ip_check_run(
                 else {
                     break;
                 };
-                let target = ProbeTarget::Node(Box::new(NodeProbe::new(
+                let target = ProbeTarget::Node(Box::new(NodeProbe::with_shared_subscription(
                     Arc::clone(&service),
                     Arc::clone(&database),
-                    subscription.clone(),
+                    Arc::clone(&subscription),
                     key.clone(),
                 )));
                 check_ippure(target, shared, key, provider, logs, Some(persist.clone())).await;
-                let left = remaining.fetch_sub(1, AtomicOrdering::SeqCst) - 1;
-                if left == 0 && test_run_is_current(run_epoch) {
-                    ip_check_running.set(false);
-                    logs.record(
-                        LogLevel::Success,
-                        "IP Check",
-                        format!("Batch IP Check test finished for {node_count} node(s)."),
-                    );
-                    show_proxy_toast(
-                        toast_message,
-                        toast_generation,
-                        i18n.t("IP check finished."),
-                    );
-                }
+                remaining.fetch_sub(1, AtomicOrdering::SeqCst);
             }
         });
     }
+    // One coordinator owns the progress toast so concurrent workers cannot
+    // race each other's updates or leave a stale count after the last node.
+    spawn_forever(async move {
+        let mut last_completed = 0_usize;
+        loop {
+            if !test_run_is_current(run_epoch) {
+                break;
+            }
+            let left = remaining.load(AtomicOrdering::SeqCst);
+            let done = node_count - left;
+            if done != last_completed {
+                last_completed = done;
+                test_progress.set(Some((done, node_count)));
+            }
+            if left == 0 {
+                test_progress.set(None);
+                ip_check_running.set(false);
+                logs.record(
+                    LogLevel::Success,
+                    "IP Check",
+                    format!("Batch IP Check test finished for {node_count} node(s)."),
+                );
+                show_proxy_toast(
+                    toast_message,
+                    toast_generation,
+                    i18n.t("IP check finished."),
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
 }
 
 /// Removes the values a new test run is about to replace.
@@ -1435,8 +1509,12 @@ fn start_test_run_inner(
     logs: AppLog,
     node_names: Arc<HashMap<String, String>>,
     i18n: Option<I18n>,
+    show_progress: bool,
 ) {
     let (sender, receiver) = mpsc::channel();
+    // Every worker only needs to read the subscription; keeping it behind an
+    // Arc avoids duplicating a possibly large raw_config for each worker.
+    let subscription = Arc::new(subscription);
     // Each tested node starts its own temporary core, so the user controls how
     // many run at once from Preferences instead of a fixed limit. The value is
     // shared by Xray and sing-box runs.
@@ -1448,6 +1526,10 @@ fn start_test_run_inner(
         TestKind::Speed => "Speed",
         TestKind::Exit => "Google exit",
     };
+    if show_progress {
+        let mut test_progress = ui.test_progress;
+        test_progress.set(Some((0, node_count)));
+    }
     if is_batch {
         logs.record(
             LogLevel::Info,
@@ -1491,7 +1573,7 @@ fn start_test_run_inner(
         let sender = sender.clone();
         let service = Arc::clone(&service);
         let database = Arc::clone(&database);
-        let subscription = subscription.clone();
+        let subscription = Arc::clone(&subscription);
         std::thread::spawn(move || {
             let _guard = WorkerGuard {
                 remaining,
@@ -1526,9 +1608,13 @@ fn start_test_run_inner(
                     }
                     match kind {
                         TestKind::Latency => {
-                            let result =
-                                proxy_test::test_latency(&service, &database, &subscription, &key)
-                                    .await;
+                            let result = proxy_test::test_latency(
+                                &service,
+                                &database,
+                                subscription.as_ref(),
+                                &key,
+                            )
+                            .await;
                             if sender
                                 .send(TestMessage::LatencyResult { key, result })
                                 .is_err()
@@ -1537,9 +1623,13 @@ fn start_test_run_inner(
                             }
                         }
                         TestKind::Speed => {
-                            let result =
-                                proxy_test::test_speed(&service, &database, &subscription, &key)
-                                    .await;
+                            let result = proxy_test::test_speed(
+                                &service,
+                                &database,
+                                subscription.as_ref(),
+                                &key,
+                            )
+                            .await;
                             if sender
                                 .send(TestMessage::SpeedResult { key, result })
                                 .is_err()
@@ -1551,7 +1641,7 @@ fn start_test_run_inner(
                             let result = proxy_test::test_google_exit(
                                 &service,
                                 &database,
-                                &subscription,
+                                subscription.as_ref(),
                                 &key,
                             )
                             .await;
@@ -1576,6 +1666,8 @@ fn start_test_run_inner(
     let mut exits = ui.exits;
     let mut testing = ui.testing;
     let mut batch_running = ui.batch_running;
+    let mut test_progress = ui.test_progress;
+    let mut completed = 0_usize;
     spawn_forever(async move {
         loop {
             // A subscription switch cancels the run: stop consuming results so
@@ -1594,6 +1686,10 @@ fn start_test_run_inner(
                     }
                     Ok(TestMessage::LatencyResult { key, result }) => {
                         testing.write().remove(&key);
+                        if show_progress {
+                            completed += 1;
+                            test_progress.set(Some((completed, node_count)));
+                        }
                         match result {
                             Ok(result) => {
                                 latencies
@@ -1664,6 +1760,10 @@ fn start_test_run_inner(
                     }
                     Ok(TestMessage::SpeedResult { key, result }) => {
                         testing.write().remove(&key);
+                        if show_progress {
+                            completed += 1;
+                            test_progress.set(Some((completed, node_count)));
+                        }
                         match result {
                             Ok(result) => {
                                 apply_speed_result(
@@ -1729,6 +1829,10 @@ fn start_test_run_inner(
                     }
                     Ok(TestMessage::ExitResult { key, result }) => {
                         testing.write().remove(&key);
+                        if show_progress {
+                            completed += 1;
+                            test_progress.set(Some((completed, node_count)));
+                        }
                         match result {
                             Ok(exit) => {
                                 let _ = result_database.record_node_google_exit(
@@ -1781,6 +1885,9 @@ fn start_test_run_inner(
             }
             if finished {
                 if is_batch {
+                    if show_progress {
+                        test_progress.set(None);
+                    }
                     batch_running.set(None);
                     logs.record(
                         LogLevel::Success,

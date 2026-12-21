@@ -123,7 +123,10 @@ Setting: **Node Testing → Test concurrency**
 - All workers take nodes from a shared `VecDeque`;
 - Results are sent back to the UI thread through an `std::sync::mpsc` channel;
 - Each node under test still starts its own temporary core, so concurrency
-  directly determines the number of core processes that exist simultaneously.
+  directly determines the number of core processes that exist simultaneously;
+  this is the main memory bound during an all-nodes run. Network-page checks on
+  the same node share one probe core through `NodeProbe` rather than starting
+  another process per check.
 
 This setting does **not** enter the generated core config, so saving it does not
 restart the main core (see the [configuration matrix](../configuration-matrix.md)).

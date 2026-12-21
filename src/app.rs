@@ -97,6 +97,7 @@ pub fn App() -> Element {
     let sort_mode = use_root_signal(|| SortMode::Region);
     let toast_message = use_root_signal(String::new);
     let toast_generation = use_root_signal(|| 0_u64);
+    let test_progress = use_root_signal(|| None::<(usize, usize)>);
     let app_log_entries = use_root_signal(Vec::<AppLogEntry>::new);
     // Every Network-style result is kept per node, in memory, until that node's
     // next test replaces it. The Dashboard, Network and Failover pages all read
@@ -188,6 +189,7 @@ pub fn App() -> Element {
         sort_mode,
         toast_message,
         toast_generation,
+        test_progress,
     });
     use_context_provider(|| SharedTestResults {
         latencies,
@@ -284,6 +286,7 @@ pub fn App() -> Element {
                     sort_mode,
                     toast_message,
                     toast_generation,
+                    test_progress,
                 },
                 shared_results,
             );

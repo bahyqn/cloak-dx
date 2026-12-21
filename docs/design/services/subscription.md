@@ -10,7 +10,9 @@ consumes the parsed node list; node switching and engine selection are owned by
 Subscription content supports two types:
 
 - **Node link list**: `vless://`, `vmess://`, `trojan://`, `ss://`, `socks://`,
-  `http://`, etc., and may be base64-wrapped. Each engine filters this list to
+  `http://`, etc., and may be base64-wrapped. Base64 decoding is attempted only
+  when the body looks like base64, so YAML/JSON subscriptions are not copied and
+  decoded first. Each engine filters this list to
   the protocols it can dial (Xray excludes sing-box-only protocols such as
   Hysteria2 / TUIC / AnyTLS; sing-box and mihomo exclude ShadowsocksR). The
   Proxies page and the generated config use the same filter, so they never

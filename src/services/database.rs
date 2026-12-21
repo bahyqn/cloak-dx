@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -323,6 +326,10 @@ impl Database {
         // Older builds stored one speed per node without naming the site.
         // Attribute those rows to the currently selected site.
         migrate_legacy_speeds(&mut connection)?;
+        // Core installs were recorded as absolute paths before the data
+        // directory was renamed from `cloak-dx` to `cdx`; point those rows at
+        // the copied binaries under the new folder.
+        migrate_core_install_paths(&mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -1396,6 +1403,47 @@ fn migrate_core_installs_engines(connection: &mut Connection) -> rusqlite::Resul
     Ok(())
 }
 
+/// Moves `core_installs.executable_path` rows from the old `cloak-dx` data
+/// directory to the current `cdx` directory.
+///
+/// The binaries were copied to the new folder, but the absolute paths stored by
+/// the previous build still pointed at the old location, which made every core
+/// launch fail with "executable is missing".
+fn migrate_core_install_paths(connection: &mut Connection) -> rusqlite::Result<()> {
+    let current = data_directory();
+    let Some(parent) = current.parent() else {
+        return Ok(());
+    };
+    let legacy = parent.join("cloak-dx");
+    migrate_core_install_paths_from(connection, &legacy, &current)
+}
+
+fn migrate_core_install_paths_from(
+    connection: &mut Connection,
+    legacy_directory: &Path,
+    current_directory: &Path,
+) -> rusqlite::Result<()> {
+    let rows = {
+        let mut statement = connection.prepare("SELECT id, executable_path FROM core_installs")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let transaction = connection.transaction()?;
+    for (id, executable_path) in rows {
+        let Ok(relative) = Path::new(&executable_path).strip_prefix(legacy_directory) else {
+            continue;
+        };
+        let migrated = current_directory.join(relative);
+        transaction.execute(
+            "UPDATE core_installs SET executable_path = ?1 WHERE id = ?2",
+            params![migrated.to_string_lossy(), id],
+        )?;
+    }
+    transaction.commit()
+}
+
 /// Rebuilds `node_test_results` so the engine is part of its primary key.
 ///
 /// SQLite cannot change a primary key in place, and an older table has no
@@ -2323,6 +2371,36 @@ mod tests {
         );
         assert!(database_path().ends_with("cdx/cdx.sqlite3"));
         assert!(webview_data_directory().ends_with("cdx/webview"));
+    }
+
+    #[test]
+    fn core_install_paths_follow_the_cdx_data_directory() {
+        let database = Database::in_memory().unwrap();
+        database
+            .record_core_install(&CoreInstall {
+                engine: "mihomo".to_string(),
+                channel: "main".to_string(),
+                version: "v1.19.35".to_string(),
+                executable_path:
+                    "/home/user/.local/share/cloak-dx/cores/mihomo/main/v1.19.35/mihomo"
+                        .to_string(),
+                selected: false,
+            })
+            .unwrap();
+        {
+            let mut connection = database.connection.lock().unwrap();
+            migrate_core_install_paths_from(
+                &mut connection,
+                Path::new("/home/user/.local/share/cloak-dx"),
+                Path::new("/home/user/.local/share/cdx"),
+            )
+            .unwrap();
+        }
+        let installs = database.core_installs().unwrap();
+        assert_eq!(
+            installs[0].executable_path,
+            "/home/user/.local/share/cdx/cores/mihomo/main/v1.19.35/mihomo"
+        );
     }
 
     #[test]

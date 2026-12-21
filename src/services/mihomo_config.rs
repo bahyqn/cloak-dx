@@ -176,18 +176,7 @@ pub fn prepare_for_test(
     settings: &MihomoSettings,
 ) -> Result<PreparedConfig, String> {
     let payload = decode_subscription(raw_subscription);
-    let mut candidates = collect_candidates(&payload);
-    if candidates.is_empty() {
-        return Err("The subscription has no nodes that mihomo can run.".to_string());
-    }
-    let index = match selected_node_key {
-        Some(key) => candidates
-            .iter()
-            .position(|node| node.key == key)
-            .ok_or_else(|| "The selected node cannot be run by mihomo.".to_string())?,
-        None => 0,
-    };
-    let mut selected = candidates.swap_remove(index);
+    let mut selected = select_test_candidate(&payload, selected_node_key)?;
     selected.proxy["name"] = json!(PROXY_GROUP);
     let node_name = Some(selected.name);
     let config = json!({
@@ -1960,6 +1949,92 @@ fn yaml_candidate(proxy: &serde_yaml::Value) -> Option<NodeCandidate> {
     })
 }
 
+/// Selects the node a temporary mihomo test core should run while converting
+/// only that proxy. `collect_candidates` materializes every node in the
+/// subscription, which is a large allocation when all nodes are tested in
+/// parallel.
+fn select_test_candidate(
+    payload: &str,
+    selected_node_key: Option<&str>,
+) -> Result<NodeCandidate, String> {
+    if let Ok(value) = serde_json::from_str::<Value>(payload) {
+        let mut candidates = json_candidates(&value);
+        if candidates.is_empty() {
+            return Err("The subscription has no nodes that mihomo can run.".to_string());
+        }
+        return match selected_node_key {
+            Some(key) => candidates
+                .into_iter()
+                .find(|candidate| candidate.key == key)
+                .ok_or_else(|| "The selected node cannot be run by mihomo.".to_string()),
+            None => Ok(candidates.swap_remove(0)),
+        };
+    }
+
+    let mut saw_supported = false;
+    for line in payload.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() {
+            continue;
+        }
+        let Some(display) = parse_proxy_uri(line) else {
+            continue;
+        };
+        if !is_mihomo_protocol(&display.protocol.to_ascii_lowercase()) {
+            continue;
+        }
+        saw_supported = true;
+        let key = subscription_node_key(&display);
+        if selected_node_key.is_some_and(|wanted| wanted != key) {
+            continue;
+        }
+        if let Some(candidate) = uri_candidate(line) {
+            return Ok(candidate);
+        }
+    }
+
+    if let Ok(document) = serde_yaml::from_str::<serde_yaml::Value>(payload) {
+        if let Some(proxies) = document
+            .get("proxies")
+            .and_then(serde_yaml::Value::as_sequence)
+        {
+            for proxy in proxies {
+                let Some(key) = yaml_candidate_key(proxy) else {
+                    continue;
+                };
+                saw_supported = true;
+                if selected_node_key.is_some_and(|wanted| wanted != key) {
+                    continue;
+                }
+                if let Some(candidate) = yaml_candidate(proxy) {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+
+    if saw_supported && selected_node_key.is_some() {
+        Err("The selected node cannot be run by mihomo.".to_string())
+    } else {
+        Err("The subscription has no nodes that mihomo can run.".to_string())
+    }
+}
+
+fn yaml_candidate_key(proxy: &serde_yaml::Value) -> Option<String> {
+    let map = proxy.as_mapping()?;
+    let original_protocol = yaml_str(map, "type")?;
+    if !is_mihomo_protocol(&original_protocol.to_ascii_lowercase()) {
+        return None;
+    }
+    let name = yaml_str(map, "name").unwrap_or("Unknown");
+    let address = yaml_str(map, "server").unwrap_or("-");
+    if address == "-" {
+        return None;
+    }
+    yaml_port(map)?;
+    Some(node_key(original_protocol, name, address))
+}
+
 fn yaml_str<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a str> {
     map.get(serde_yaml::Value::String(key.to_string()))
         .and_then(serde_yaml::Value::as_str)
@@ -2116,6 +2191,19 @@ proxies:
         assert!(prepared.config.get("tun").is_none());
         assert!(prepared.config.get("external-controller").is_none());
         assert_eq!(prepared.config["rules"][0], "MATCH,proxy");
+    }
+
+    #[test]
+    fn test_config_selects_the_requested_node() {
+        let settings = MihomoSettings::default();
+        let nodes = parse_subscription_nodes(NODES);
+        let selected = subscription_node_key(&nodes[2]);
+        let prepared = prepare_for_test(NODES, Some(&selected), 2099, &settings)
+            .expect("selected test config");
+
+        assert_eq!(prepared.node_name.as_deref(), Some("Node C"));
+        assert_eq!(prepared.config["proxies"][0]["type"], "hysteria2");
+        assert_eq!(tags(&prepared.config), ["proxy"]);
     }
 
     #[test]

@@ -334,11 +334,31 @@ pub(crate) fn parse_last_updated(value: &str) -> Option<chrono::DateTime<chrono:
 }
 
 pub(crate) fn decode_subscription(body: &str) -> String {
-    let trimmed = body.trim();
+    let trimmed = body.trim().trim_start_matches('\u{feff}');
     if trimmed.lines().any(|line| is_proxy_uri(line.trim())) {
         return trimmed.to_string();
     }
-    decode_base64_text(trimmed).unwrap_or_else(|| trimmed.to_string())
+    if looks_like_base64(trimmed) {
+        if let Some(decoded) = decode_base64_text(trimmed) {
+            return decoded;
+        }
+    }
+    trimmed.to_string()
+}
+
+fn looks_like_base64(value: &str) -> bool {
+    let mut has_data = false;
+    for character in value.chars() {
+        if character.is_whitespace() {
+            continue;
+        }
+        has_data = true;
+        if !(character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '=' | '-' | '_'))
+        {
+            return false;
+        }
+    }
+    has_data
 }
 
 /// Decodes one base64 blob, accepting the padded and unpadded standard and

@@ -2092,48 +2092,65 @@ fn node_outbounds(payload: &str, settings: &XraySettings) -> (Vec<Value>, Vec<Ho
 }
 
 fn select_proxy_uri(payload: &str, selected_node_key: Option<&str>) -> Result<String, String> {
-    let proxies = payload
+    let lines = payload
         .lines()
         .map(|line| line.trim().trim_start_matches('\u{feff}'))
-        .filter_map(|line| parse_proxy_uri(line).map(|node| (line.to_string(), node)))
-        // Providers that follow the Xray link list with sing-box-only nodes
-        // (Hysteria2/TUIC/AnyTLS) put those first, so the first link is not
-        // necessarily one Xray can build. Pick the first runnable one instead
-        // of failing the whole subscription on its position in the list.
-        .filter(|(uri, _)| outbound_from_uri(uri).is_ok())
-        .collect::<Vec<_>>();
+        .filter(|line| !line.is_empty());
 
-    if proxies.is_empty() {
-        return Err(
+    if let Some(key) = selected_node_key {
+        let mut has_any_uri = false;
+        for line in lines {
+            let Some(node) = parse_proxy_uri(line) else {
+                continue;
+            };
+            has_any_uri = true;
+            if subscription_node_key(&node) != key {
+                continue;
+            }
+            // A provider can contain the selected node but with transport
+            // options Xray cannot build; prepare_test_uri rejects that below.
+            // The main config path falls back to the first runnable node.
+            let uri = line.to_string();
+            return match outbound_from_uri(&uri) {
+                Ok(_) => Ok(uri),
+                Err(_) => Err("The selected node cannot be run by Xray-core.".to_string()),
+            };
+        }
+        return Err(if has_any_uri {
+            "The selected node cannot be run by Xray-core.".to_string()
+        } else {
+            "The subscription contains no proxy links Xray can run. Xray JSON configs and \
+             proxy URI lists are supported; Clash YAML subscriptions are not supported yet."
+                .to_string()
+        });
+    }
+
+    let mut saw_buildable = false;
+    for line in lines {
+        if parse_proxy_uri(line).is_none() {
+            continue;
+        }
+        let Ok((outbound, _)) = outbound_from_uri(line) else {
+            continue;
+        };
+        saw_buildable = true;
+        if !outbound_is_unbuildable(&outbound) {
+            return Ok(line.to_string());
+        }
+    }
+    // Providers that follow the Xray link list with sing-box-only nodes
+    // (Hysteria2/TUIC/AnyTLS) put those first, so the first link is not
+    // necessarily one Xray can build. Pick the first runnable one instead
+    // of failing the whole subscription on its position in the list.
+    if saw_buildable {
+        Err("The subscription has no nodes that Xray-core can run.".to_string())
+    } else {
+        Err(
             "The subscription contains no proxy links Xray can run. Xray JSON configs and \
              proxy URI lists are supported; Clash YAML subscriptions are not supported yet."
                 .to_string(),
-        );
+        )
     }
-
-    if let Some(key) = selected_node_key {
-        // Falling back to the first link here would test (or start) a node the
-        // caller never asked for, and the result would be attributed to the
-        // requested one.
-        return proxies
-            .iter()
-            .find(|(_, node)| subscription_node_key(node) == key)
-            .map(|(uri, _)| uri.clone())
-            .ok_or_else(|| "The selected node cannot be run by Xray-core.".to_string());
-    }
-
-    // With no explicit selection, prefer the first link the core can actually
-    // build, so a list that starts with a removed transport does not produce a
-    // config Xray refuses to load.
-    proxies
-        .iter()
-        .find(|(uri, _)| {
-            outbound_from_uri(uri)
-                .map(|(outbound, _)| !outbound_is_unbuildable(&outbound))
-                .unwrap_or(false)
-        })
-        .map(|(uri, _)| uri.clone())
-        .ok_or_else(|| "The subscription has no nodes that Xray-core can run.".to_string())
 }
 
 fn outbound_from_uri(uri: &str) -> Result<(Value, Option<String>), String> {

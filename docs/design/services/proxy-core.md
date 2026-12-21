@@ -339,6 +339,9 @@ test they start a **temporary instance of the selected engine**. This:
 3. Allocates a temporary loopback proxy port (Xray additionally gets a separate
    SOCKS and HTTP port; sing-box and mihomo use one mixed port).
 4. Reads the active engine's settings and calls its `prepare_for_test`.
+   Test-config preparation selects the requested node directly instead of
+   building candidate configs for every node in the subscription, so a batch
+   test does not repeatedly allocate the whole node list per temporary core.
 5. Writes one fixed config file per engine, reused across runs:
 
    ```text

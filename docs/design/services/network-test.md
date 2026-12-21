@@ -11,6 +11,13 @@ All probes connect through the current core's SOCKS endpoint
 (`socks5h://127.0.0.1:<port>`): the running core for the active node, or a
 temporary core for any other node (see [proxy-core](proxy-core.md)).
 
+`NodeProbe` owns the SOCKS port for a target. A node target starts its
+temporary core lazily through an `Arc<OnceLock<...>>`; cloned probes for the same
+node share that one core instead of spawning one per check. The core is kept
+alive inside the probe until all checks finish, so a Test All run reuses one
+temporary core for Google Exit, IP check, DNS leak, Service Access and Google
+Ping instead of starting up to five processes for the same node.
+
 ## Google Exit
 
 Implementation: `network_test::test_google_exit` → `proxy_test::probe_google_exit`.
