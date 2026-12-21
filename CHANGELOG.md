@@ -2,6 +2,43 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.2.1] - 2026-12-21
+
+- **Release commit:** `927105c303e8d990c0e4939c51b07de83d305957`
+- **Previous release commit:** `e358553a5a9cbe1461d1b003afa84509ac8cccbe`
+- **Range:** `e358553..927105c` (4 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- mihomo (Clash Meta) engine support:
+  - New `mihomo_*` settings, validation, persistence and apply/rollback flow (`src/services/mihomo_settings.rs`), plus Clash YAML generation (`src/services/mihomo_config.rs`) for proxy URI lists, sing-box/Xray JSON and Clash YAML pass-through, with select proxy groups, rules, DNS/FakeDNS, TUN, LAN mixed listener, hot switching and traffic stats via the Clash API.
+  - Core Management downloads and installs the official `MetaCubeX/mihomo` Linux gzip binaries; `core_installs` is migrated to accept `mihomo`; mihomo reuses Xray's `geosite.dat` / `geoip.dat` geodata; subscriptions use the `clash.meta` User-Agent and mihomo protocol filtering (`src/services/core_manager.rs`, `src/services/database.rs`, `src/services/geo_assets.rs`, `src/services/subscription_manager.rs`, `src/services/proxy_core.rs`).
+  - Settings tabs and panel, Proxies engine selector, Dashboard TUN/LAN controls and MIXED address chip, sidebar engine label, and Chinese translations (`src/components/settings/mihomo_settings.rs`, `src/components/settings/mod.rs`, `src/components/proxies.rs`, `src/components/dashboard/proxy_modes.rs`, `src/components/layout/sidebar.rs`, `src/i18n/mihomo_settings.rs`).
+- Service Access expanded from 8 to 25 services grouped into AI, Streaming, Social, Developer, Gaming and Other category tabs, with per-tab Test all, category headings under All, and a per-service result UI (`src/services/service_access.rs`, `src/components/network.rs`, `src/i18n/network.rs`).
+
+### Changed
+
+- Core switching now checks and grants TUN capabilities for the target binary before stopping the running core, restarts the new core in Core Management when the previous one was running, refreshes payloads the new engine cannot read, and revokes TUN capabilities when an installation is deleted (`src/services/proxy_core.rs`, `src/services/core_manager.rs`, `src/components/settings/core_management.rs`).
+- Proxies page corrected the label `Hide no exit` to `Hide without exit` and cleaned up empty-state node-grid markup (`src/components/proxies.rs`).
+- Package version bumped to `1.1.6` in the committed range (`Cargo.toml`).
+
+### Fixed
+
+- Material 4 theme Dashboard overflow/scrollbar fixed by falling back to Inter instead of Noto Sans for matching Dark-theme font metrics and loading Roboto weights in the Google Fonts stylesheet (`assets/themes/material.css`, `src/theme.rs`).
+
+### Documentation / Tooling
+
+- Added the mihomo service design document and updated overview, pages, services, configuration matrix and `llms.txt` for mihomo, core switching and service categories (`docs/design/`, `llms.txt`).
+- Recorded the v1.1.5 changelog entry (`CHANGELOG.md`).
+
+### Commits
+
+- `927105c` feat: add mihomo (Clash Meta) engine support
+- `19771f7` feat: categorize service picker and secure core switching
+- `401d71e` fix: stop Dashboard scrolling in Material 4 theme
+- `f19b3fb` docs: update changelog
+
 ## [1.1.5] - 2026-12-17
 
 - **Release commit:** `e358553a5a9cbe1461d1b003afa84509ac8cccbe`
