@@ -2,6 +2,40 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.2.2] - 2026-12-21
+
+- **Release commit:** `6ee89120d5ca4713aef95af63a1a29c419133816`
+- **Previous release commit:** `927105c303e8d990c0e4939c51b07de83d305957`
+- **Range:** `927105c..6ee8912` (3 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- Proxy Nodes batch test selector (`src/components/proxy_test_select.rs`) replacing the separate latency/speed buttons: empty by default, with Test Latency, Speed Test All, IP Check and Test All actions plus running labels (`src/components/proxies.rs`, `src/i18n/proxies.rs`).
+- IP Check batch action runs the Network page's IPPure exit-IP check for every node through temporary cores and persists its results per node.
+- Shared all-tests runner (`src/components/test_suite.rs`) sequencing the Proxies latency pipeline, the Proxies speed pipeline, and the Network checks (Google exit, IP check, DNS leak, Service Access and Google Ping), intended for reuse by the Network page.
+- Human / Bot sort mode on Proxy Nodes, ordering nodes by descending IPPure human share with unknown values last (`src/components/proxies.rs`).
+
+### Changed
+
+- App data is pinned to `~/.local/share/cdx` (`cdx.sqlite3` and `cdx/webview`) instead of `cloak-dx` or a new WebKit `cdx-*` folder per launch (`src/main.rs`, `src/services/database.rs`, `src/services/geo_assets.rs`).
+- Core output is captured in memory for the Logs page instead of writing `runtime/<engine>.log`; temporary test cores reuse one fixed config per engine (and one fixed `mihomo-test-home`), serialized by a start lock, and obsolete runtime logs/test files are cleaned up at startup (`src/services/proxy_core.rs`).
+- Mihomo test configs disable `store-selected` and `store-fake-ip` (`src/services/mihomo_config.rs`).
+- Polkit rule path renamed to `49-cdx-resolved.rules`, removing the legacy `49-cloak-dx-resolved.rules` on install/remove (`src/services/proxy_core.rs`).
+- Proxy Nodes header right padding now matches the page's left inset (`assets/themes/default.css`).
+- Crate version bumped to `1.2.2` (`Cargo.toml`).
+
+### Documentation / Tooling
+
+- Updated design docs for the fixed `cdx` paths, in-memory core logs, fixed test cores, the batch test selector and all-tests runner, and the Human / Bot sort (`docs/design/`).
+- Recorded the v1.2.1 changelog entry and release commit (`c17da23`, `97445c8`).
+
+### Commits
+
+- `6ee8912` feat: add all-tests runner and pin app data to cdx
+- `97445c8` chore(release): v1.2.1
+- `c17da23` docs: add changelog for v1.2.1
+
 ## [1.2.1] - 2026-12-21
 
 - **Release commit:** `927105c303e8d990c0e4939c51b07de83d305957`
