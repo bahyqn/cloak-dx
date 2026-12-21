@@ -12,20 +12,26 @@ Subscription content supports two types:
 - **Node link list**: `vless://`, `vmess://`, `trojan://`, `ss://`, `socks://`,
   `http://`, etc., and may be base64-wrapped. Each engine filters this list to
   the protocols it can dial (Xray excludes sing-box-only protocols such as
-  Hysteria2 / TUIC / AnyTLS; sing-box excludes ShadowsocksR). The Proxies page
-  and the generated config use the same filter, so the two never disagree.
+  Hysteria2 / TUIC / AnyTLS; sing-box and mihomo exclude ShadowsocksR). The
+  Proxies page and the generated config use the same filter, so they never
+  disagree.
 - **Full Xray JSON config**: includes an `outbounds` array whose elements have a
   `protocol` field. This type is treated as a complete config; see
-  [xray-core](xray-core.md#full-xray-json-subscriptions).
+  [xray-core](xray-core.md#full-xray-json-subscriptions). mihomo translates its
+  `vnext` / `servers` entries into Clash proxies; sing-box JSON outbounds are
+  translated the same way.
+- **Clash YAML config**: a `proxies:` list; mihomo passes each entry through as
+  a Clash proxy, while Xray/sing-box parse it for display and refetch a format
+  they can dial.
 
 A subscription refresh is sent with the client identity of the core that will
-run it (`sing-box` for sing-box, `v2rayNG/1.9.16` for Xray), because providers
-answer different User-Agents with different formats — and each engine only reads
-some of them. An explicit per-subscription User-Agent overrides this; if Xray
-still cannot read the result, the refresh retries once with the Xray identity
-instead of storing a payload the core could not dial. Switching cores re-fetches
-the selected subscription when its stored payload is not readable by the new
-engine.
+run it (`sing-box` for sing-box, `clash.meta` for mihomo, `v2rayNG/1.9.16` for
+Xray), because providers answer different User-Agents with different formats —
+and each engine only reads some of them. An explicit per-subscription
+User-Agent overrides this; if Xray still cannot read the result, the refresh
+retries once with the Xray identity instead of storing a payload the core could
+not dial. Switching cores re-fetches the selected subscription when its stored
+payload is not readable by the new engine.
 
 ## Node identifier
 

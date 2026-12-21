@@ -6,6 +6,7 @@ use crate::{
     i18n::I18n,
     services::{
         database::Database,
+        mihomo_settings::{self, MihomoSettings},
         proxy_core::{local_lan_ipv4, ProxyCoreService},
         sing_box_settings::{self, SingBoxSettings},
         xray_settings::{XraySettings, DEFAULT_LAN_HTTP_PORT, DEFAULT_LAN_SOCKS_PORT},
@@ -30,6 +31,7 @@ pub(super) fn ProxyModes() -> Element {
     let mut system_proxy_error = use_signal(String::new);
     let mut xray = use_signal(|| XraySettings::load(&database));
     let mut sing_box = use_signal(|| SingBoxSettings::load(&database));
+    let mut mihomo = use_signal(|| MihomoSettings::load(&database));
     let mut busy = use_signal(|| false);
     let mut settings_error = use_signal(String::new);
 
@@ -52,9 +54,10 @@ pub(super) fn ProxyModes() -> Element {
 
     let engine = proxy_core.active_engine(&database);
     let sing_box_engine = engine == "sing-box";
+    let mihomo_engine = engine == "mihomo";
 
-    // TUN and LAN exist in both engines. The card reads and writes whichever
-    // engine is selected, so a toggle can never edit the other engine's keys.
+    // TUN and LAN exist in every engine. The card reads and writes whichever
+    // engine is selected, so a toggle can never edit another engine's keys.
     let apply_engine = engine.clone();
     let apply = {
         let database = Arc::clone(&database);
@@ -65,7 +68,45 @@ pub(super) fn ProxyModes() -> Element {
             }
             settings_error.set(String::new());
 
-            if apply_engine == "sing-box" {
+            if apply_engine == "mihomo" {
+                let previous = mihomo();
+                let mut next = previous.clone();
+                match toggle {
+                    ModeToggle::Tun(enabled) => next.tun_enabled = enabled,
+                    ModeToggle::Lan(enabled) => next.lan_enabled = enabled,
+                }
+                if previous == next {
+                    return;
+                }
+                busy.set(true);
+                let database = Arc::clone(&database);
+                let proxy_core = Arc::clone(&proxy_core);
+                spawn_forever(async move {
+                    let blocking_previous = previous.clone();
+                    let blocking_next = next.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        mihomo_settings::apply_settings(
+                            &proxy_core,
+                            &database,
+                            &blocking_previous,
+                            &blocking_next,
+                        )
+                    })
+                    .await;
+                    match outcome {
+                        Ok(Ok(_)) => mihomo.set(next),
+                        Ok(Err(message)) => {
+                            mihomo.set(previous);
+                            settings_error.set(message);
+                        }
+                        Err(error) => {
+                            mihomo.set(previous);
+                            settings_error.set(error.to_string());
+                        }
+                    }
+                    busy.set(false);
+                });
+            } else if apply_engine == "sing-box" {
                 let previous = sing_box();
                 let mut next = previous.clone();
                 match toggle {
@@ -148,12 +189,17 @@ pub(super) fn ProxyModes() -> Element {
     let status = core_status();
     let xray_settings = xray();
     let sing_box_settings = sing_box();
-    let tun_enabled = if sing_box_engine {
+    let mihomo_settings_snapshot = mihomo();
+    let tun_enabled = if mihomo_engine {
+        mihomo_settings_snapshot.tun_enabled
+    } else if sing_box_engine {
         sing_box_settings.tun_enabled
     } else {
         xray_settings.tun_enabled
     };
-    let lan_enabled = if sing_box_engine {
+    let lan_enabled = if mihomo_engine {
+        mihomo_settings_snapshot.lan_enabled
+    } else if sing_box_engine {
         sing_box_settings.lan_enabled
     } else {
         xray_settings.lan_enabled
@@ -165,11 +211,19 @@ pub(super) fn ProxyModes() -> Element {
         .map(|address| address.to_string())
         .unwrap_or_else(|| i18n.t("LAN IP").to_string());
     let sing_box_running = status.running && status.engine.as_deref() == Some("sing-box");
+    let mihomo_running = status.running && status.engine.as_deref() == Some("mihomo");
     let xray_running = status.running && status.engine.as_deref() == Some("xray");
     let sing_box_lan_port = if sing_box_running {
         status.lan_socks_port.unwrap_or(sing_box_settings.lan_port)
     } else {
         sing_box_settings.lan_port
+    };
+    let mihomo_lan_port = if mihomo_running {
+        status
+            .lan_socks_port
+            .unwrap_or(mihomo_settings_snapshot.lan_port)
+    } else {
+        mihomo_settings_snapshot.lan_port
     };
     // Xray does not let the user change its LAN ports; the running core may
     // still pick a free one when the defaults are busy.
@@ -276,6 +330,11 @@ pub(super) fn ProxyModes() -> Element {
                             span { class: "lan-port-value",
                                 span { class: "lan-port-label", "MIXED" }
                                 code { "{lan_host}:{sing_box_lan_port}" }
+                            }
+                        } else if mihomo_engine {
+                            span { class: "lan-port-value",
+                                span { class: "lan-port-label", "MIXED" }
+                                code { "{lan_host}:{mihomo_lan_port}" }
                             }
                         } else {
                             span { class: "lan-port-value",

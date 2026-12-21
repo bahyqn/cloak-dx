@@ -15,6 +15,7 @@ pub(crate) mod dashboard;
 pub(crate) mod failover;
 pub(crate) mod layout;
 pub(crate) mod logs;
+pub(crate) mod mihomo_settings;
 pub(crate) mod network;
 pub(crate) mod proxies;
 pub(crate) mod settings;
@@ -66,6 +67,7 @@ static MESSAGES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|
         failover::MESSAGES,
         layout::MESSAGES,
         logs::MESSAGES,
+        mihomo_settings::MESSAGES,
         network::MESSAGES,
         proxies::MESSAGES,
         settings::MESSAGES,
@@ -157,6 +159,7 @@ mod tests {
             failover::MESSAGES,
             layout::MESSAGES,
             logs::MESSAGES,
+            mihomo_settings::MESSAGES,
             network::MESSAGES,
             proxies::MESSAGES,
             settings::MESSAGES,

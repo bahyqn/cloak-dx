@@ -1,4 +1,5 @@
 mod core_management;
+mod mihomo_settings;
 mod preferences;
 mod sing_box_settings;
 mod xray_settings;
@@ -9,6 +10,7 @@ use dioxus::prelude::*;
 
 use self::{
     core_management::CoreManagement,
+    mihomo_settings::{MihomoSettingsPanel, MihomoSettingsSection},
     preferences::PreferencesSettings,
     sing_box_settings::{SingBoxSettingsPanel, SingBoxSettingsSection},
     xray_settings::{XraySettingsPanel, XraySettingsSection},
@@ -16,13 +18,14 @@ use self::{
 use crate::{i18n::I18n, services::database::Database};
 
 /// Each engine owns its own tab variants. A section can only be selected while
-/// that engine is the selected core, so adding sing-box pages cannot change how
-/// the Xray pages render or which tab is active.
+/// that engine is the selected core, so adding mihomo pages cannot change how
+/// the Xray or sing-box pages render or which tab is active.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     General,
     Xray(XraySettingsSection),
     SingBox(SingBoxSettingsSection),
+    Mihomo(MihomoSettingsSection),
     CoreManagement,
 }
 
@@ -42,11 +45,15 @@ pub fn SettingsPage() -> Element {
         SettingsTab::SingBox(_) if selected_engine.as_deref() != Some("sing-box") => {
             SettingsTab::General
         }
+        SettingsTab::Mihomo(_) if selected_engine.as_deref() != Some("mihomo") => {
+            SettingsTab::General
+        }
         tab => tab,
     };
     let header_hint = match selected_engine.as_deref() {
         Some("xray") => i18n.t("Xray settings apply immediately to the running core"),
         Some("sing-box") => i18n.t("sing-box settings apply immediately to the running core"),
+        Some("mihomo") => i18n.t("mihomo settings apply immediately to the running core"),
         _ => i18n.t("Select a core in Core Management to configure it"),
     };
 
@@ -86,6 +93,15 @@ pub fn SettingsPage() -> Element {
                             "{i18n.t(section.label())}"
                         }
                     }
+                } else if selected_engine.as_deref() == Some("mihomo") {
+                    for section in MihomoSettingsSection::TABS.iter().copied() {
+                        button {
+                            class: if active_tab == SettingsTab::Mihomo(section) { "s-tab-btn active" } else { "s-tab-btn" },
+                            onclick: move |_| tab.set(SettingsTab::Mihomo(section)),
+                            i { class: section.icon() }
+                            "{i18n.t(section.label())}"
+                        }
+                    }
                 }
                 button {
                     class: if active_tab == SettingsTab::CoreManagement { "s-tab-btn active" } else { "s-tab-btn" },
@@ -107,6 +123,9 @@ pub fn SettingsPage() -> Element {
                                 Some("sing-box") => rsx! {
                                     SingBoxSettingsPanel { section: SingBoxSettingsSection::General }
                                 },
+                                Some("mihomo") => rsx! {
+                                    MihomoSettingsPanel { section: MihomoSettingsSection::General }
+                                },
                                 _ => rsx! {},
                             }
                         }
@@ -123,6 +142,13 @@ pub fn SettingsPage() -> Element {
                     div { class: "s-tab-content active",
                         div { class: "settings-grid settings-grid-centered",
                             SingBoxSettingsPanel { section }
+                        }
+                    }
+                },
+                SettingsTab::Mihomo(section) => rsx! {
+                    div { class: "s-tab-content active",
+                        div { class: "settings-grid settings-grid-centered",
+                            MihomoSettingsPanel { section }
                         }
                     }
                 },

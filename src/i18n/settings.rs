@@ -43,14 +43,18 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "sing-box settings apply immediately to the running core",
         "sing-box 设置会立即应用到正在运行的核心",
     ),
+    (
+        "mihomo settings apply immediately to the running core",
+        "mihomo 设置会立即应用到正在运行的核心",
+    ),
     ("General", "通用"),
     ("Routing", "路由"),
     ("Advanced", "高级"),
     ("Core Management", "核心管理"),
     // Core management
     (
-        "Cloak DX runs on an external proxy engine. Download Xray-core or sing-box here, choose which installed build to use, and keep the geodata its routing rules depend on up to date. The selected core is what the sidebar shows and what every subscription starts.",
-        "Cloak DX 依赖外部代理核心运行。可在此下载 Xray-core 或 sing-box，选择要使用的已安装版本，并保持其路由规则所依赖的地理数据为最新。所选核心会显示在侧边栏，并作为每个订阅启动时使用的核心。",
+        "Cloak DX runs on an external proxy engine. Download Xray-core, sing-box or mihomo here, choose which installed build to use, and keep the geodata its routing rules depend on up to date. The selected core is what the sidebar shows and what every subscription starts.",
+        "Cloak DX 依赖外部代理核心运行。可在此下载 Xray-core、sing-box 或 mihomo，选择要使用的已安装版本，并保持其路由规则所依赖的地理数据为最新。所选核心会显示在侧边栏，并作为每个订阅启动时使用的核心。",
     ),
     ("Download Core", "下载核心"),
     (
@@ -110,6 +114,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ),
     ("Xray-core geodata", "Xray-core 地理数据"),
     ("sing-box geodata", "sing-box 地理数据"),
+    ("mihomo geodata", "mihomo 地理数据"),
     (
         "Download the latest official geodata files",
         "下载最新的官方地理数据文件",

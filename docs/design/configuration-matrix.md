@@ -2,10 +2,10 @@
 
 | Setting category                                 | Save to DB | Requires core restart to take effect | Notes                                                                                                                   |
 | ------------------------------------------------ | ---------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| Log level                                        | Yes        | Yes                                  | Both engines read config only at startup                                                                                |
+| Log level                                        | Yes        | Yes                                  | All engines read config only at startup                                                                                 |
 | Mux / XUDP / UDP443                              | Yes        | Yes                                  | Xray: mux / XUDP / UDP443; sing-box: multiplex / TFO                                                                    |
 | Test concurrency                                 | Yes        | **No**                               | Xray only; not part of the Xray config                                                                                  |
-| Local SOCKS/HTTP ports                           | Yes        | Yes                                  | Xray uses a SOCKS+HTTP pair; sing-box uses one mixed port. Preferred on next startup; a free port is chosen if occupied |
+| Local SOCKS/HTTP ports                           | Yes        | Yes                                  | Xray uses a SOCKS+HTTP pair; sing-box and mihomo use one mixed port. Preferred on next startup; a free port is chosen if occupied |
 | LAN on/off / credentials                         | Yes        | Yes                                  |                                                                                                                         |
 | Routing / bypass / ads / QUIC                    | Yes        | Yes                                  |                                                                                                                         |
 | Domain strategy                                  | Yes        | Yes                                  |                                                                                                                         |
@@ -23,15 +23,17 @@
 When the core is not running: all settings are saved only; no core startup
 occurs.
 
-sing-box follows the same rule with one difference: there is no
+sing-box and mihomo follow the same rule with one difference: there is no
 test-concurrency exception, so every saved change restarts a running sing-box
-core. Saving sing-box settings while Xray is running stores them only, and
-selecting a different engine stops the running core, so the two panels never
-apply changes to each other's process. Switching the engine in Core Management
-stops the current core and saves its node under that engine, but does not start
-the other engine until the user presses Start; the equivalent selector in the
-Proxies header restarts it automatically when a core was running.
+or mihomo core. Saving one engine's settings while another is running stores
+them only, and selecting a different engine stops the running core, so the
+panels never apply changes to each other's process. Switching the engine in
+Core Management stops the current core and saves its node under that engine,
+but does not start the other engine until the user presses Start; the
+equivalent selector in the Proxies header restarts it automatically when a
+core was running.
 
 The per-engine save/apply flows are documented in
-[xray-core](services/xray-core.md) and [sing-box](services/sing-box.md); the
-settings page is documented in [Settings](pages/settings.md).
+[xray-core](services/xray-core.md), [sing-box](services/sing-box.md) and
+[mihomo](services/mihomo.md); the settings page is documented in
+[Settings](pages/settings.md).

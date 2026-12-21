@@ -6,8 +6,10 @@ Implementation: `src/services/core_manager.rs` and
 
 ## Core binaries
 
-- The app does not embed either engine; it downloads the official **Xray-core**
-  or **sing-box** binary from GitHub Releases and runs it as a child process.
+- The app does not embed any engine; it downloads the official **Xray-core**,
+  **sing-box** or **mihomo** binary from GitHub Releases and runs it as a child
+  process. Xray and sing-box ship `.zip` / `.tar.gz` archives; mihomo publishes a
+  single gzip-compressed executable (`mihomo-linux-<arch>-<tag>.gz`).
 - Installed binaries live under
   `$XDG_DATA_HOME/cloak-dx/cores/<engine>/<channel>/<version>/<binary>`, organized
   by engine / channel / version (see the
@@ -22,8 +24,11 @@ Implementation: `src/services/core_manager.rs` and
 
 - Shared geodata lives under `$XDG_DATA_HOME/cloak-dx/geo/`.
 - Xray reads the `.dat` files through `XRAY_LOCATION_ASSET`; sing-box reads the
-  SagerNet `.srs` rule-sets by absolute path from the generated config. Each
-  engine ignores the other engine's files.
+  SagerNet `.srs` rule-sets by absolute path from the generated config; mihomo
+  uses the same `geosite.dat` / `geoip.dat` files as Xray through its `-d`
+  home directory with `geodata-mode: true` (startup creates `GeoIP.dat` /
+  `GeoSite.dat` aliases for case-sensitive filesystems). Each engine ignores the
+  other engine's files.
 - Downloads are optional. When the relevant files are missing, rules that depend
   on geodata are skipped automatically instead of causing the core to fail to
   start. This is a known limitation (see [limitations](../limitations.md)).

@@ -3,14 +3,14 @@
 `ProxyCoreService` (`src/services/proxy_core.rs`) owns the main proxy core
 process, engine selection, port allocation, hot-switch orchestration, traffic
 sampling, temporary test cores, and Linux TUN permission handling. Engine
-specific config generation lives in [xray-core](xray-core.md) and
-[sing-box](sing-box.md); system proxy integration lives in
-[system-proxy](system-proxy.md).
+specific config generation lives in [xray-core](xray-core.md),
+[sing-box](sing-box.md) and [mihomo](mihomo.md); system proxy integration lives
+in [system-proxy](system-proxy.md).
 
 ## Engine selection
 
-The engine is chosen in **Settings → Core Management** (`xray` or `sing-box`),
-or from the core selector in the Proxies page header, and stored in
+The engine is chosen in **Settings → Core Management** (`xray`, `sing-box` or
+`mihomo`), or from the core selector in the Proxies page header, and stored in
 `app_settings.selected_engine`. That single choice drives four things:
 
 - which binary `ProxyCoreService` resolves and launches;
@@ -27,17 +27,18 @@ a subscription starts. Engines without an installed binary are not offered,
 because selecting one could not start a core.
 
 Sections below describe the Xray path; the operational differences under
-sing-box are in [sing-box](sing-box.md#runtime).
+sing-box are in [sing-box](sing-box.md#runtime) and under mihomo in
+[mihomo](mihomo.md#runtime).
 
 ## Prerequisites
 
 1. Install at least one version of the selected engine in **Settings → Core
    Management** (see [core-management](core-management.md)).
 2. Add and refresh a subscription in **Subscribes**, then select one.
-3. (Optional) Download geodata in Core Management: `.dat` files for Xray, `.srs`
-   rule-sets for sing-box. When they are missing, the rules that depend on
-   geodata are skipped automatically instead of causing the core to fail to
-   start.
+3. (Optional) Download geodata in Core Management: `.dat` files for Xray and
+   mihomo, `.srs` rule-sets for sing-box. When they are missing, the rules that
+   depend on geodata are skipped automatically instead of causing the core to
+   fail to start.
 
 Subscription formats and refresh/User-Agent behavior are documented in
 [subscription](subscription.md).
@@ -58,7 +59,8 @@ Start
  └─ resolve the executable: the selected installation of that engine,
     otherwise its first installation
  └─ Check that the subscription raw_config is not empty
- └─ Load + validate that engine's settings (XraySettings / SingBoxSettings)
+ └─ Load + validate that engine's settings
+    (XraySettings / SingBoxSettings / MihomoSettings)
  └─ prepare_runtime(...) preflight
       · Build a config using the configured loopback ports and default LAN ports
       · No process is launched here; only the config generation is validated
@@ -68,10 +70,12 @@ Start
  └─ stop() stop old core (and restore system proxy)
  └─ Allocate actual ports
  └─ prepare_runtime(...) generate the final config
- └─ Write runtime/xray-config.json or runtime/sing-box-config.json
- └─ Start xray run -c <config> or sing-box run -c <config>
+ └─ Write runtime/<engine>-config.json (or .yaml for mihomo)
+ └─ Start xray run -c <config>, sing-box run -c <config>, or
+    mihomo -d <data>/geo -f <config>
       · Xray gets XRAY_LOCATION_ASSET=<data>/geo
       · sing-box reads .srs rule-sets by absolute path
+      · mihomo reads geosite.dat/geoip.dat from its -d home directory
       · Redirect stdout/stderr to runtime/<engine>.log
  └─ wait_until_running: process must not exit within 300ms
  └─ wait_for_listening: wait up to 10s for each required listening port
@@ -80,7 +84,9 @@ Start
       · API port (if enabled)
  └─ Point the engine at the selected node
       · Xray: xray api bo ... cloak-node-N
-      · sing-box: PUT /proxies/proxy with the node tag
+      · mihomo: PUT /proxies/proxy with the node tag (guards against a
+        cached store-selected choice)
+      · sing-box: already starts its selector on the node tag
  └─ Persist effective_node_key under this engine (engine_node_selection)
  └─ If system proxy is enabled and TUN is off, write GNOME system proxy settings
  └─ Return ProxyCoreStatus
@@ -113,21 +119,23 @@ Defaults (`src/services/xray_settings.rs`):
 | LAN HTTP    | `2091`    | `0.0.0.0`      |
 | Xray API    | temp port | `127.0.0.1`    |
 
-sing-box uses a different port model (`src/services/sing_box_settings.rs`): one
+sing-box and mihomo use a different port model
+(`src/services/sing_box_settings.rs`, `src/services/mihomo_settings.rs`): one
 **mixed** inbound serves both SOCKS and HTTP on the same loopback port (default
 `2080`), and the LAN side has its own single mixed port (default `2090`,
-configurable as `sing_box_lan_port`) with optional username/password. Its Clash
-API port is allocated per start like the Xray API port. The actual ports are
-exposed in `ProxyCoreStatus` as `socks_port` / `http_port`, both pointing at the
-mixed port, so the system proxy and the Network checks work unchanged. The LAN
-port is reported the same way: `lan_socks_port` and `lan_http_port` both carry
-the LAN mixed port, so both engines expose a single LAN endpoint to the UI.
+configurable as `sing_box_lan_port` / `mihomo_lan_port`); sing-box also has
+optional username/password. Their Clash API port is allocated per start like
+the Xray API port. The actual ports are exposed in `ProxyCoreStatus` as
+`socks_port` / `http_port`, both pointing at the mixed port, so the system
+proxy and the Network checks work unchanged. The LAN port is reported the same
+way: `lan_socks_port` and `lan_http_port` both carry the LAN mixed port, so all
+three engines expose a single LAN endpoint to the UI.
 
 Allocation rules (`available_port` / `available_lan_port`):
 
 1. Prefer the configured port first. Xray has no LAN port setting, so its LAN
-   side starts at the fixed defaults 2090/2091; sing-box uses
-   `sing_box_lan_port` (default 2090) for its single LAN mixed inbound.
+   side starts at the fixed defaults 2090/2091; sing-box and mihomo use their
+   `*_lan_port` setting (default 2090) for the single LAN mixed inbound.
 2. If it is occupied, bind port `0` on loopback or on `0.0.0.0`, retrying up to
    20 times.
 3. All assigned ports avoid each other (SOCKS, HTTP, LAN SOCKS, LAN HTTP, API).
@@ -167,7 +175,7 @@ observed behavior reflects what the site sees after going through the proxy.
   - restores the original settings if the system proxy was written by the app.
 - Graceful termination is required, not cosmetic: with TUN enabled the core owns
   a TUN interface, routes and (with `auto_route` / `auto_redirect`)
-  policy-routing and nftables entries that only `sing-box` / Xray themselves can
+  policy-routing and nftables entries that only the core itself can
   remove. A `SIGKILL` skips that cleanup and leaves redirect rules pointing at a
   process that no longer exists, which takes the whole machine offline.
   `terminate_core` is therefore shared by `stop()`, the startup-failure paths and
@@ -182,7 +190,8 @@ observed behavior reflects what the site sees after going through the proxy.
 - On window close, `use_wry_event_handler` calls `stop()` before the event loop
   exits to prevent stale system proxy settings.
 - Before spawning, `foreign_core` scans `/proc/*/cmdline` for a process started
-  with this data directory's `runtime/<engine>-config.json`. Such a core
+  with this data directory's `runtime/<engine>-config.json` (or
+  `runtime/mihomo-config.yaml`). Such a core
   (another app window, or one left behind by a window that crashed) already owns
   the TUN device, the sing-box cache file and the core log, so a second core can
   only wait for those locks and die. The start is refused with the running
@@ -207,8 +216,8 @@ observed behavior reflects what the site sees after going through the proxy.
 
 The goal of hot update is: switch nodes without restarting the core process or
 disconnecting existing connections. The generated balancer/selector config is
-engine-specific and documented in [xray-core](xray-core.md#hot-switch-config)
-and [sing-box](sing-box.md#hot-switching).
+engine-specific and documented in [xray-core](xray-core.md#hot-switch-config),
+[sing-box](sing-box.md#hot-switching) and [mihomo](mihomo.md#runtime).
 
 ### Pointing the balancer to the selected node at startup
 
@@ -302,9 +311,9 @@ unavailable:
   `xray api statsquery -s 127.0.0.1:<api_port>`, counting only
   `inbound>>>...>>>traffic>>>uplink/downlink` and excluding the `api` inbound
   itself.
-- sing-box: the cards read `GET http://127.0.0.1:<api_port>/connections` and
-  accumulate `uploadTotal` / `downloadTotal`, including when the response is
-  chunked.
+- sing-box and mihomo: the cards read
+  `GET http://127.0.0.1:<api_port>/connections` and accumulate `uploadTotal` /
+  `downloadTotal`, including when the response is chunked.
 - The difference between two samples divided by time yields B/s; the first
   sample only establishes a baseline and is displayed as 0.
 - If there is no API (for example, when a full JSON config conflicts), the
@@ -328,7 +337,7 @@ test they start a **temporary instance of the selected engine**. This:
 1. Resolves the selected binary for the active engine.
 2. Checks the subscription raw text is not empty.
 3. Allocates a temporary loopback proxy port (Xray additionally gets a separate
-   SOCKS and HTTP port; sing-box uses one mixed port).
+   SOCKS and HTTP port; sing-box and mihomo use one mixed port).
 4. Reads the active engine's settings and calls its `prepare_for_test`.
 5. Generates a unique file name:
 
@@ -337,22 +346,27 @@ test they start a **temporary instance of the selected engine**. This:
    runtime/xray-test-<pid>-<unix_nanos>-<sequence>.log
    runtime/sing-box-test-<pid>-<unix_nanos>-<sequence>.json
    runtime/sing-box-test-<pid>-<unix_nanos>-<sequence>.log
+   runtime/mihomo-test-<pid>-<unix_nanos>-<sequence>.yaml
+   runtime/mihomo-test-<pid>-<unix_nanos>-<sequence>.log
    ```
 
-6. Starts `xray run -c <temp-config>` (with `XRAY_LOCATION_ASSET`) or
-   `sing-box run -c <temp-config>`.
+   mihomo additionally gets a unique private home directory
+   `runtime/mihomo-home-<pid>-<nanos>-<seq>` passed via `-d`.
+6. Starts `xray run -c <temp-config>` (with `XRAY_LOCATION_ASSET`),
+   `sing-box run -c <temp-config>` or `mihomo -d <temp-home> -f <temp-config>`.
 7. Waits for the process to stabilize and for the proxy port to begin
    listening.
 8. Returns `TemporaryCore`; its `Drop` kills the process, waits, and deletes the
-   temp config and log.
+   temp config, log, and (for mihomo) home directory.
 
 ### Test config versus main config
 
-The shared principle is the same for both engines: keep what affects
+The shared principle is the same for all engines: keep what affects
 reachability (protocol, TLS, mux, sniffing), and drop what only adds overhead or
 privilege requirements (routing, DNS, FakeDNS, TUN, LAN, API/balancer).
 Engine-specific derivations are documented in
-[xray-core](xray-core.md#test-config) and [sing-box](sing-box.md#test-config).
+[xray-core](xray-core.md#test-config), [sing-box](sing-box.md#test-config) and
+[mihomo](mihomo.md#test-config).
 
 ## TUN mode permission files on Linux
 
@@ -375,6 +389,7 @@ capabilities on the **selected engine's binary**:
 ```bash
 setcap cap_net_admin,cap_net_raw+ep /path/to/xray
 setcap cap_net_admin,cap_net_raw+ep /path/to/sing-box
+setcap cap_net_admin,cap_net_raw+ep /path/to/mihomo
 ```
 
 - `+ep` means effective + permitted.
@@ -547,7 +562,6 @@ FakeDNS then simply does not capture system DNS. The takeover is only attempted
 on Linux with TUN and FakeDNS enabled, and only when the app installed its own
 DNS section (a subscription providing its own `dns` may use `localhost`).
 
-In the sing-box config, DNS takeover is expressed differently: the TUN stack
-receives DNS queries because of the TUN route itself, and a
-`{"port": [53], "action": "hijack-dns"}` route rule sends them to the sing-box
-DNS servers configured in the DNS tab.
+In the sing-box and mihomo configs, DNS takeover is expressed differently:
+the TUN stack receives DNS queries because of the TUN route itself, and their
+generated configs hijack DNS into the core's own DNS tab settings.

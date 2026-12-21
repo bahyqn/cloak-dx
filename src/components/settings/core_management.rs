@@ -42,6 +42,7 @@ pub(super) fn CoreManagement() -> Element {
     let installed = database.core_installs().unwrap_or_default();
     let xray_geo_status = geo_asset_status(Engine::Xray);
     let sing_box_geo_status = geo_asset_status(Engine::SingBox);
+    let mihomo_geo_status = geo_asset_status(Engine::Mihomo);
 
     let release_list = releases();
     let selected_release = release_list
@@ -66,11 +67,7 @@ pub(super) fn CoreManagement() -> Element {
             );
             return;
         };
-        let selected_engine = if engine() == "xray" {
-            Engine::Xray
-        } else {
-            Engine::SingBox
-        };
+        let selected_engine = engine_from_id(&engine());
         let selected_channel = if channel() == "preview" {
             Channel::Preview
         } else {
@@ -116,11 +113,7 @@ pub(super) fn CoreManagement() -> Element {
         let database = Arc::clone(&refresh_database);
         let engine_id = engine();
         let channel_id = channel();
-        let selected_engine = if engine_id == "xray" {
-            Engine::Xray
-        } else {
-            Engine::SingBox
-        };
+        let selected_engine = engine_from_id(&engine_id);
         let selected_channel = if channel_id == "preview" {
             Channel::Preview
         } else {
@@ -196,7 +189,7 @@ pub(super) fn CoreManagement() -> Element {
             }
             p { class: "settings-hint",
                 i { class: "fa-solid fa-circle-info" }
-                "{i18n.t(\"Cloak DX runs on an external proxy engine. Download Xray-core or sing-box here, choose which installed build to use, and keep the geodata its routing rules depend on up to date. The selected core is what the sidebar shows and what every subscription starts.\")}"
+                "{i18n.t(\"Cloak DX runs on an external proxy engine. Download Xray-core, sing-box or mihomo here, choose which installed build to use, and keep the geodata its routing rules depend on up to date. The selected core is what the sidebar shows and what every subscription starts.\")}"
             }
             div { class: "setting-divider", "{i18n.t(\"Download Core\")}" }
             p { class: "settings-hint",
@@ -228,16 +221,17 @@ pub(super) fn CoreManagement() -> Element {
                     options: vec![
                         SelectOption::new("xray", "Xray-core"),
                         SelectOption::new("sing-box", "sing-box"),
+                        SelectOption::new("mihomo", "mihomo"),
                     ],
                     onchange: move |value: String| {
                         engine.set(value.clone());
                         selected_version.set(String::new());
-                        let engine_id = if value == "xray" { "xray" } else { "sing-box" };
+                        let engine_id = value;
                         let channel_id = if channel() == "preview" { "preview" } else { "main" };
                         releases
                             .set(
                                 engine_cache_database
-                                    .cached_core_releases(engine_id, channel_id)
+                                    .cached_core_releases(&engine_id, channel_id)
                                     .unwrap_or_default(),
                             );
                     },
@@ -258,12 +252,12 @@ pub(super) fn CoreManagement() -> Element {
                     onchange: move |value: String| {
                         channel.set(value.clone());
                         selected_version.set(String::new());
-                        let engine_id = if engine() == "xray" { "xray" } else { "sing-box" };
+                        let engine_id = engine();
                         let channel_id = if value == "preview" { "preview" } else { "main" };
                         releases
                             .set(
                                 channel_cache_database
-                                    .cached_core_releases(engine_id, channel_id)
+                                    .cached_core_releases(&engine_id, channel_id)
                                     .unwrap_or_default(),
                             );
                     },
@@ -398,6 +392,14 @@ pub(super) fn CoreManagement() -> Element {
                     busy: geo_busy() == Some(Engine::SingBox),
                     on_update: update_geo,
                 }
+                GeoAssetRow {
+                    engine: Engine::Mihomo,
+                    title: i18n.t("mihomo geodata").to_string(),
+                    summary: geo_asset_summary(&mihomo_geo_status, i18n),
+                    installed: mihomo_geo_status.iter().all(|status| status.size.is_some()),
+                    busy: geo_busy() == Some(Engine::Mihomo),
+                    on_update: update_geo,
+                }
             }
             if !geo_status().is_empty() {
                 p { class: "core-status-message", role: "status", "{geo_status}" }
@@ -447,6 +449,14 @@ fn GeoAssetRow(
                 }
             }
         }
+    }
+}
+
+fn engine_from_id(value: &str) -> Engine {
+    match value {
+        "xray" => Engine::Xray,
+        "mihomo" => Engine::Mihomo,
+        _ => Engine::SingBox,
     }
 }
 

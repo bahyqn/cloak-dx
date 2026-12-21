@@ -4,7 +4,8 @@
 speed, and node-switch reachability probes. Every latency/speed test starts a
 temporary core per node through [proxy-core](proxy-core.md); the generated test
 config is engine-specific and documented in
-[xray-core](xray-core.md#test-config) and [sing-box](sing-box.md#test-config).
+[xray-core](xray-core.md#test-config), [sing-box](sing-box.md#test-config) and
+[mihomo](mihomo.md#test-config).
 
 ## Latency test
 

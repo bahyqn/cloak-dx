@@ -21,6 +21,11 @@ const MAX_SUBSCRIPTION_BYTES: usize = 16 * 1024 * 1024;
 /// JSON config (Hysteria, TUIC and AnyTLS nodes included).
 pub const DEFAULT_SING_BOX_USER_AGENT: &str = "sing-box";
 
+/// User-Agent used when mihomo is the engine that will run the subscription.
+/// Providers answer a Clash-compatible client with Clash YAML, which mihomo
+/// reads natively.
+pub const DEFAULT_MIHOMO_USER_AGENT: &str = "clash.meta";
+
 /// User-Agent used when Xray is the engine that will run the subscription.
 ///
 /// Xray cannot read sing-box JSON, so the provider has to be asked for the
@@ -35,10 +40,10 @@ pub const DEFAULT_XRAY_USER_AGENT: &str = "v2rayNG/1.9.16";
 /// only reads some of those formats. Asking for the wrong one leaves the core
 /// with nodes it cannot run.
 pub fn default_user_agent(engine: &str) -> &'static str {
-    if engine == "xray" {
-        DEFAULT_XRAY_USER_AGENT
-    } else {
-        DEFAULT_SING_BOX_USER_AGENT
+    match engine {
+        "xray" => DEFAULT_XRAY_USER_AGENT,
+        "mihomo" => DEFAULT_MIHOMO_USER_AGENT,
+        _ => DEFAULT_SING_BOX_USER_AGENT,
     }
 }
 
@@ -270,8 +275,8 @@ pub fn engine_understands(engine: &str, payload: &str) -> bool {
     }
     match engine {
         "xray" => xray_understands(payload),
-        // sing-box reads its own JSON, Clash YAML and proxy link lists, which
-        // covers every payload a provider sends.
+        // sing-box and mihomo read JSON configs, Clash YAML and proxy link
+        // lists, which covers every payload a provider sends.
         _ => true,
     }
 }
@@ -447,6 +452,31 @@ pub fn sing_box_supports_protocol(protocol: &str) -> bool {
     )
 }
 
+/// Protocols mihomo can dial from a subscription node.
+///
+/// Matches what the mihomo config builder can translate from URI links and
+/// JSON configs. Clash YAML entries outside this list are passed through by
+/// the builder, so restriction here matches sing-box: SSR and other formats
+/// without a mihomo proxy type are hidden.
+pub fn mihomo_supports_protocol(protocol: &str) -> bool {
+    matches!(
+        protocol.to_ascii_lowercase().as_str(),
+        "vless"
+            | "vmess"
+            | "trojan"
+            | "ss"
+            | "shadowsocks"
+            | "socks"
+            | "socks5"
+            | "http"
+            | "https"
+            | "hysteria2"
+            | "hy2"
+            | "tuic"
+            | "anytls"
+    )
+}
+
 /// Drops the nodes the selected engine cannot run, so the Proxies page never
 /// offers a node that is guaranteed to fail its test or start. Engines without
 /// a protocol restriction keep every parsed node.
@@ -462,6 +492,10 @@ pub fn filter_nodes_for_engine(
         Some("sing-box") => nodes
             .into_iter()
             .filter(|node| sing_box_supports_protocol(&node.protocol))
+            .collect(),
+        Some("mihomo") => nodes
+            .into_iter()
+            .filter(|node| mihomo_supports_protocol(&node.protocol))
             .collect(),
         _ => nodes,
     }
@@ -1117,6 +1151,8 @@ mod tests {
         assert_eq!(stats.usable_node_count, 1);
         let sing_box = ConfiguredNodeCounter.statistics(&encoded, "sing-box");
         assert_eq!(sing_box.usable_node_count, 2);
+        let mihomo = ConfiguredNodeCounter.statistics(&encoded, "mihomo");
+        assert_eq!(mihomo.usable_node_count, 2);
     }
 
     #[test]
@@ -1404,6 +1440,10 @@ mod tests {
         assert_eq!(
             super::default_user_agent("sing-box"),
             super::DEFAULT_SING_BOX_USER_AGENT
+        );
+        assert_eq!(
+            super::default_user_agent("mihomo"),
+            super::DEFAULT_MIHOMO_USER_AGENT
         );
         assert_eq!(super::DEFAULT_XRAY_USER_AGENT, "v2rayNG/1.9.16");
     }

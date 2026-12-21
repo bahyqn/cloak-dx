@@ -4,6 +4,8 @@ pub(crate) mod country;
 pub mod database;
 pub mod failover;
 pub mod geo_assets;
+mod mihomo_config;
+pub mod mihomo_settings;
 pub mod network_test;
 pub mod proxy_core;
 pub mod proxy_test;

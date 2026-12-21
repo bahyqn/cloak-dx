@@ -16,9 +16,14 @@ in-memory per-node result store. The data directory is described in the
   [subscription](subscription.md#node-identifier).
 - `app_settings` stores all preferences and engine settings key by key. Xray keys
   are listed in [xray-core](xray-core.md#setting-keys-overview); sing-box keys
-  are `sing_box_*` and documented in [sing-box](sing-box.md#settings).
+  are `sing_box_*` and documented in [sing-box](sing-box.md#settings); mihomo
+  keys are `mihomo_*` and documented in [mihomo](mihomo.md#settings).
   `save` writes all keys after validation, so a partial update cannot land
   (see the [configuration matrix](../configuration-matrix.md)).
+- `core_installs` stores one row per installed core with an
+  `engine IN ('xray', 'sing-box', 'mihomo')` check; opening a database from an
+  older build rebuilds the table to accept `mihomo` while preserving ids and
+  the `core_selection` reference.
 
 ## Failover groups
 
@@ -70,8 +75,8 @@ in-memory per-node result store. The data directory is described in the
 
 ## Runtime state
 
-- Runtime configs, logs, temp test configs, the sing-box cache file and the
-  system proxy backup live under `runtime/` (see the
-  [overview](../overview.md#data-directory)).
+- Runtime configs, logs, temp test configs, the sing-box cache file, temporary
+  mihomo home directories and the system proxy backup live under `runtime/` (see
+  the [overview](../overview.md#data-directory)).
 - Core binaries and geo assets live under `cores/` and `geo/`; see
   [core-management](core-management.md).

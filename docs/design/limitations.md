@@ -12,8 +12,9 @@
    human/bot ratios stay in `node_test_results`.
 5. **System proxy support is Linux + GNOME only.**
 6. **Geo rules depend on manually downloaded geodata.** When the relevant files
-   are missing (`geosite.dat` / `geoip.dat` for Xray, `geosite-cn.srs` and
-   friends for sing-box), those rules are skipped instead of erroring.
+   are missing (`geosite.dat` / `geoip.dat` for Xray and mihomo,
+   `geosite-cn.srs` and friends for sing-box), those rules are skipped instead
+   of erroring.
 7. **TUN capability is tied to the specific binary file.** After updating the
    core, the permission must be re-granted.
 8. **DNS Leak detection is heuristic**: it compares resolver country to exit

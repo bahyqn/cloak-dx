@@ -28,7 +28,8 @@ core serves.
   without an installed binary are not offered.
 - The page lists only the nodes the active engine can dial. Xray hides protocols
   it has no outbound for (Hysteria/Hysteria2, TUIC, AnyTLS, ShadowsocksR, SSH);
-  sing-box keeps Hysteria2/TUIC/AnyTLS/SSH and hides ShadowsocksR. A previously
+  sing-box keeps Hysteria2/TUIC/AnyTLS/SSH and hides ShadowsocksR; mihomo keeps
+  Hysteria2/TUIC/AnyTLS and hides ShadowsocksR, SSH and WireGuard. A previously
   selected node that disappears falls back to the first visible node.
 - Clicking a node card persists the selection and asks the running core to switch.
   The hot-switch/restart behavior and toast/probe handling are owned by

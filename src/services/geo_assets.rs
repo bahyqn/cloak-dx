@@ -46,6 +46,20 @@ pub const SING_BOX_GEO_ASSETS: &[GeoAsset] = &[
     },
 ];
 
+/// mihomo reads the same V2Fly `.dat` geodata as Xray (`geodata-mode`), so the
+/// files are shared with the Xray geodata download. Only the two files its
+/// rules reference are listed for mihomo.
+pub const MIHOMO_GEO_ASSETS: &[GeoAsset] = &[
+    GeoAsset {
+        file_name: "geosite.dat",
+        url: "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat",
+    },
+    GeoAsset {
+        file_name: "geoip.dat",
+        url: "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat",
+    },
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeoAssetStatus {
     pub file_name: &'static str,
@@ -57,6 +71,7 @@ pub fn geo_assets_for(engine: Engine) -> &'static [GeoAsset] {
     match engine {
         Engine::Xray => XRAY_GEO_ASSETS,
         Engine::SingBox => SING_BOX_GEO_ASSETS,
+        Engine::Mihomo => MIHOMO_GEO_ASSETS,
     }
 }
 
@@ -64,6 +79,7 @@ pub fn engine_label(engine: Engine) -> &'static str {
     match engine {
         Engine::Xray => "Xray-core",
         Engine::SingBox => "sing-box",
+        Engine::Mihomo => "mihomo",
     }
 }
 
@@ -162,6 +178,13 @@ mod tests {
                 "geosite-category-ads-all.srs"
             ]
         );
+        assert_eq!(
+            geo_assets_for(Engine::Mihomo)
+                .iter()
+                .map(|asset| asset.file_name)
+                .collect::<Vec<_>>(),
+            ["geosite.dat", "geoip.dat"]
+        );
     }
 
     #[test]
@@ -183,6 +206,13 @@ mod tests {
             assert!(
                 asset.url.starts_with("https://"),
                 "{} does not use HTTPS",
+                asset.file_name
+            );
+        }
+        for asset in MIHOMO_GEO_ASSETS {
+            assert!(
+                asset.url.starts_with("https://") && asset.url.contains("/v2fly/"),
+                "{} does not point at an official geodata release",
                 asset.file_name
             );
         }

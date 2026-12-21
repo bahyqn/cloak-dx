@@ -1650,7 +1650,7 @@ fn tr(i18n: Option<I18n>, text: &'static str) -> &'static str {
 /// because selecting them could not start a core.
 fn core_engine_choices(database: &Database) -> Vec<(String, String, String)> {
     let installs = database.core_installs().unwrap_or_default();
-    ["xray", "sing-box"]
+    ["xray", "sing-box", "mihomo"]
         .into_iter()
         .filter_map(|engine| {
             let install = installs
@@ -1669,6 +1669,7 @@ fn core_engine_choices(database: &Database) -> Vec<(String, String, String)> {
 fn engine_option_label(engine: &str) -> &'static str {
     match engine {
         "sing-box" => "sing-box",
+        "mihomo" => "mihomo",
         _ => "Xray-core",
     }
 }

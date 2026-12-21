@@ -30,8 +30,8 @@ connections**.
 
 - The LAN switch stores the selected engine's `lan_enabled` and, while it is on,
   reveals the address other devices can use — SOCKS5 and HTTP `ip:port` chips for
-  Xray, one MIXED chip for sing-box — using the ports the running core actually
-  bound and the configured port while it is stopped.
+  Xray, one MIXED chip for sing-box and mihomo — using the ports the running core
+  actually bound and the configured port while it is stopped.
 - The address row holds the port chips only, keeping its layout while LAN is off
   (only visibility changes), so toggling it never shifts the dashboard; when the
   row is too narrow for both chips, they stack right-aligned.
@@ -45,9 +45,9 @@ connections**.
 - The Dashboard follows the running core state; when the child exits or the
   status poll notices it, the page returns to the not-running state.
 - Traffic cards read the engine's API: Xray cumulative counters via
-  `xray api statsquery`, sing-box `GET /connections`. The first sample only
-  establishes a baseline and is displayed as 0; without an API the cards show
-  idle. Sampling details are in
+  `xray api statsquery`, sing-box and mihomo `GET /connections`. The first sample
+  only establishes a baseline and is displayed as 0; without an API the cards
+  show idle. Sampling details are in
   [proxy-core](../services/proxy-core.md#traffic-statistics).
 - The Connectivity Test card reads the same live signals and the same
   `node_test_results` rows as the Proxies page, so a latency / packet-loss result

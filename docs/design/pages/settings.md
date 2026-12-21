@@ -2,9 +2,10 @@
 
 Settings is scoped to the selected core. With no core selected, only **General**
 (preferences) and **Core Management** are shown; choosing a core adds that
-engine's tabs. Xray-specific sections live in `settings/xray_settings.rs` and
-sing-box sections in `settings/sing_box_settings.rs`, so adding options to one
-engine cannot change the other engine's tabs or rendering.
+engine's tabs. Xray-specific sections live in `settings/xray_settings.rs`,
+sing-box sections in `settings/sing_box_settings.rs`, and mihomo sections in
+`settings/mihomo_settings.rs`, so adding options to one engine cannot change
+another engine's tabs or rendering.
 
 ## Services used
 
@@ -12,6 +13,8 @@ engine cannot change the other engine's tabs or rendering.
   config generation.
 - [sing-box](../services/sing-box.md) — sing-box settings, validation, apply
   flow, config generation.
+- [mihomo](../services/mihomo.md) — mihomo settings, validation, apply flow,
+  Clash YAML config generation.
 - [proxy-core](../services/proxy-core.md) — restart on apply, TUN permission,
   FakeDNS authorization, engine selection.
 - [session-lock](../services/session-lock.md) — restart-after-unlock option.
@@ -86,6 +89,21 @@ When the sing-box core is selected:
 
 Defaults, validation rules and the tab-to-config mapping are documented in
 [sing-box](../services/sing-box.md#settings).
+
+## mihomo tabs
+
+When the mihomo core is selected the panel mirrors the sing-box layout:
+
+- **General** — log level, IPv6, mixed port, dynamic local ports, LAN
+  access/port and LAN address readout.
+- **Routing** — routing mode, bypass rules, ads/QUIC, custom rules.
+- **DNS** — local/remote resolvers, FakeDNS ranges.
+- **TUN** — enable, interface name, MTU, stack, auto route, auto detect
+  interface, strict route, and the **Grant TUN permission** button.
+- **Advanced** — sniffing and remembering the selected node.
+
+Defaults, validation rules and the tab-to-config mapping are documented in
+[mihomo](../services/mihomo.md#settings).
 
 ## Saving and feedback
 

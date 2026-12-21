@@ -183,7 +183,7 @@ impl Database {
              );
              CREATE TABLE IF NOT EXISTS core_installs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                engine TEXT NOT NULL CHECK(engine IN ('xray', 'sing-box')),
+                engine TEXT NOT NULL CHECK(engine IN ('xray', 'sing-box', 'mihomo')),
                 channel TEXT NOT NULL CHECK(channel IN ('main', 'preview')),
                 version TEXT NOT NULL,
                 executable_path TEXT NOT NULL,
@@ -311,6 +311,9 @@ impl Database {
             }
         }
         transaction.commit()?;
+        // Older builds only allowed Xray and sing-box in the core_installs
+        // CHECK constraint; rebuild the table so mihomo can be installed too.
+        migrate_core_installs_engines(&mut connection)?;
         // Results recorded by an older build predate the engine column and can
         // only have come from Xray, which was the only engine it could start.
         migrate_node_test_results_engine(&mut connection)?;
@@ -1346,6 +1349,53 @@ impl Database {
     }
 }
 
+/// Rebuilds `core_installs` so its engine CHECK constraint accepts `mihomo`.
+///
+/// SQLite cannot change a CHECK constraint in place, so the table is copied
+/// into a replacement with the same row ids. `core_selection.install_id`
+/// references those ids, so they are preserved and the foreign keys that point
+/// at this table survive the rename. Foreign keys are switched off for the
+/// rebuild because dropping the old table would otherwise cascade the
+/// selection row.
+fn migrate_core_installs_engines(connection: &mut Connection) -> rusqlite::Result<()> {
+    let table_sql: Option<String> = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'core_installs'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(table_sql) = table_sql else {
+        return Ok(());
+    };
+    if table_sql.contains("'mihomo'") {
+        return Ok(());
+    }
+
+    connection.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(
+        "CREATE TABLE core_installs_new (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             engine TEXT NOT NULL CHECK(engine IN ('xray', 'sing-box', 'mihomo')),
+             channel TEXT NOT NULL CHECK(channel IN ('main', 'preview')),
+             version TEXT NOT NULL,
+             executable_path TEXT NOT NULL,
+             installed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+             UNIQUE(engine, channel, version)
+         );
+         INSERT INTO core_installs_new
+             (id, engine, channel, version, executable_path, installed_at)
+         SELECT id, engine, channel, version, executable_path, installed_at
+         FROM core_installs;
+         DROP TABLE core_installs;
+         ALTER TABLE core_installs_new RENAME TO core_installs;",
+    )?;
+    transaction.commit()?;
+    connection.execute_batch("PRAGMA foreign_keys = ON;")?;
+    Ok(())
+}
+
 /// Rebuilds `node_test_results` so the engine is part of its primary key.
 ///
 /// SQLite cannot change a primary key in place, and an older table has no
@@ -2176,6 +2226,46 @@ mod tests {
             .node_test_results(1, "sing-box")
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn adding_a_mihomo_install_works_on_a_database_from_an_older_build() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE core_installs (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     engine TEXT NOT NULL CHECK(engine IN ('xray', 'sing-box')),
+                     channel TEXT NOT NULL CHECK(channel IN ('main', 'preview')),
+                     version TEXT NOT NULL,
+                     executable_path TEXT NOT NULL,
+                     installed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                     UNIQUE(engine, channel, version)
+                 );
+                 INSERT INTO core_installs (engine, channel, version, executable_path)
+                 VALUES ('xray', 'main', 'v25.1.1', '/tmp/xray/xray');",
+            )
+            .unwrap();
+
+        let database = Database::from_connection(connection).unwrap();
+        let mihomo = CoreInstall {
+            engine: "mihomo".to_string(),
+            channel: "main".to_string(),
+            version: "v1.19.0".to_string(),
+            executable_path: "/tmp/mihomo/mihomo".to_string(),
+            selected: false,
+        };
+        database.record_core_install(&mihomo).unwrap();
+        database
+            .select_core(&mihomo.engine, &mihomo.channel, &mihomo.version)
+            .unwrap();
+
+        let installed = database.core_installs().unwrap();
+        assert_eq!(installed.len(), 2);
+        assert!(installed
+            .iter()
+            .any(|install| install.engine == "mihomo" && install.selected));
+        assert!(installed.iter().any(|install| install.engine == "xray"));
     }
 
     #[test]

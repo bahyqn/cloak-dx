@@ -1,6 +1,6 @@
 # cloack-dx Engineering Specification & LLM Refactoring Guidelines
 
-> **Project Overview**: cloack-dx is a proxy client integrating xray-core and sing-box, explicitly optimized for Debian GNOME desktop environment.
+> **Project Overview**: cloack-dx is a proxy client integrating xray-core, sing-box and mihomo, explicitly optimized for Debian GNOME desktop environment.
 > **Core Mission**: AI coding assistants must treat the existing Dioxus components under `src/components/` and the theme styles under `assets/themes/` as the Single Source of Truth for UI design and interaction, extending them in a high-performance native Rust desktop application.
 
 ---
@@ -56,7 +56,7 @@ The logging subsystem must run independently and be divided into two isolated co
    - Implement a categorised logging rule-set (e.g., system events, network changes, errors).
    - Provide multi-dimensional filtering for log inspection in UI.
 2. **Proxy Core Logging**:
-   - Capture stdout/stderr directly from proxy core engines (xray-core / sing-box).
+   - Capture stdout/stderr directly from proxy core engines (xray-core / sing-box / mihomo).
    - Implement log trimming/ring-buffer storage to persist only a designated length of log output, avoiding memory/disk overflow.
 
 ### D. Independent Benchmark & Analytics Engine

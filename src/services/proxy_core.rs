@@ -17,6 +17,8 @@ use serde_json::Value;
 use super::{
     database::{data_directory, Database, Subscription},
     geo_assets::geo_asset_directory,
+    mihomo_config::{self, HotSwitch as MihomoHotSwitch, PreparedConfig as MihomoPreparedConfig},
+    mihomo_settings::MihomoSettings,
     sing_box_config::{
         self, HotSwitch as SingBoxHotSwitch, PreparedConfig as SingBoxPreparedConfig,
     },
@@ -38,6 +40,7 @@ pub const DEFAULT_HTTP_PORT: u16 = 2081;
 const LAST_DYNAMIC_SOCKS_PORT_KEY: &str = "xray_dynamic_last_socks_port";
 const LAST_DYNAMIC_HTTP_PORT_KEY: &str = "xray_dynamic_last_http_port";
 const LAST_DYNAMIC_MIXED_PORT_KEY: &str = "sing_box_dynamic_last_mixed_port";
+const LAST_DYNAMIC_MIHOMO_MIXED_PORT_KEY: &str = "mihomo_dynamic_last_mixed_port";
 
 const START_TIMEOUT: Duration = Duration::from_millis(300);
 /// How long a core may take to open a port it is expected to listen on.
@@ -152,6 +155,9 @@ pub struct TemporaryCore {
     child: Child,
     config_path: PathBuf,
     log_path: PathBuf,
+    /// Private mihomo home directory for this test instance, when one was
+    /// created so concurrent test cores do not share a cache database.
+    home_path: Option<PathBuf>,
     socks_port: Option<u16>,
 }
 
@@ -170,6 +176,9 @@ impl Drop for TemporaryCore {
         let _ = self.child.wait();
         let _ = fs::remove_file(&self.config_path);
         let _ = fs::remove_file(&self.log_path);
+        if let Some(home_path) = self.home_path.as_ref() {
+            let _ = fs::remove_dir_all(home_path);
+        }
     }
 }
 
@@ -300,7 +309,7 @@ impl ProxyCoreService {
             (core.engine.clone(), core.executable.clone(), core.api_port?)
         };
 
-        let (uplink, downlink) = if engine == "sing-box" {
+        let (uplink, downlink) = if engine == "sing-box" || engine == "mihomo" {
             clash_connection_totals(api_port)?
         } else {
             let server = format!("127.0.0.1:{api_port}");
@@ -517,7 +526,8 @@ impl ProxyCoreService {
         let stop_marker = generation_before_stop.wrapping_add(1);
 
         let stem = engine_file_stem(engine);
-        let config_path = runtime_directory.join(format!("{stem}-config.json"));
+        let config_path =
+            runtime_directory.join(format!("{stem}-config.{}", config_extension(engine)));
         let log_path = runtime_directory.join(format!("{stem}.log"));
         let mut child = spawn_core(
             engine,
@@ -525,6 +535,7 @@ impl ProxyCoreService {
             &prepared.config,
             &config_path,
             &log_path,
+            None,
         )?;
 
         wait_until_running(engine, &mut child, &log_path, &config_path)
@@ -548,12 +559,32 @@ impl ProxyCoreService {
 
         // Xray's balancer has to be pointed at the selected node before any
         // system traffic is routed through the core. sing-box already starts
-        // its selector with that node as the default.
+        // its selector with that node as the default. mihomo also lists the
+        // selected node first, but `profile.store-selected` can restore a
+        // previous choice from its cache database, so the selection is applied
+        // through the Clash API to keep the running node equal to the one the
+        // app persisted.
         if engine == "xray" {
             if let Some(hot) = prepared.hot_switch.as_ref() {
                 if let Err(error) =
                     override_balancer(&executable, hot.api_port, &hot.group, &hot.selected_tag)
                 {
+                    terminate_core(&mut child);
+                    let _ = fs::remove_file(&config_path);
+                    return Err(format!(
+                        "The proxy started, but the selected node could not be activated: {error}"
+                    ));
+                }
+            }
+        } else if engine == "mihomo" {
+            if let Some(hot) = prepared.hot_switch.as_ref() {
+                if let Err(error) = override_group(
+                    engine,
+                    &executable,
+                    hot.api_port,
+                    &hot.group,
+                    &hot.selected_tag,
+                ) {
                     terminate_core(&mut child);
                     let _ = fs::remove_file(&config_path);
                     return Err(format!(
@@ -923,16 +954,49 @@ impl ProxyCoreService {
                 )?
                 .config
             }
+            "mihomo" => {
+                let settings = MihomoSettings::load(database);
+                settings.validate()?;
+                mihomo_config::prepare_for_test(
+                    &subscription.raw_config,
+                    Some(node_key),
+                    mixed_port,
+                    &settings,
+                )?
+                .config
+            }
             other => return Err(format!("Unknown proxy core engine: {other}")),
         };
 
         let runtime_directory = runtime_directory()?;
         let unique = unique_suffix();
-        let config_path =
-            runtime_directory.join(format!("{}-test-{unique}.json", engine_file_stem(&engine)));
+        let extension = config_extension(&engine);
+        let config_path = runtime_directory.join(format!(
+            "{}-test-{unique}.{extension}",
+            engine_file_stem(&engine)
+        ));
         let log_path =
             runtime_directory.join(format!("{}-test-{unique}.log", engine_file_stem(&engine)));
-        let mut child = spawn_core(&engine, &executable, &config, &config_path, &log_path)?;
+        // mihomo keeps its cache database in its home directory. Give every
+        // test core its own home so concurrent tests do not contend for the
+        // main core's cache file; the main core uses the shared geodata folder.
+        let home_path = if engine == "mihomo" {
+            let path = runtime_directory.join(format!("mihomo-home-{unique}"));
+            fs::create_dir_all(&path).map_err(|error| {
+                format!("Could not create the mihomo test home directory: {error}")
+            })?;
+            Some(path)
+        } else {
+            None
+        };
+        let mut child = spawn_core(
+            &engine,
+            &executable,
+            &config,
+            &config_path,
+            &log_path,
+            home_path.as_deref(),
+        )?;
         wait_until_running(&engine, &mut child, &log_path, &config_path)?;
         wait_for_listening(&engine, &mut child, mixed_port, &log_path, &config_path)?;
 
@@ -940,6 +1004,7 @@ impl ProxyCoreService {
             child,
             config_path,
             log_path,
+            home_path,
             socks_port: Some(mixed_port),
         })
     }
@@ -983,8 +1048,8 @@ impl Drop for ProxyCoreService {
 
 /// Stops a core process without skipping its cleanup.
 ///
-/// Both engines install network state while they run (a TUN interface, routes
-/// and, with `auto_redirect`, nftables rules) and remove it in their own
+/// All engines install network state while they run (a TUN interface, routes
+/// and, with redirect support, nftables rules) and remove it in their own
 /// shutdown path. On Unix `Child::kill` sends SIGKILL, which skips that path
 /// and leaves the machine with rules pointing at a proxy that no longer
 /// exists, so the core is asked to quit first. Only a core that ignores
@@ -1191,6 +1256,40 @@ fn prepare_runtime(
             let tun_enabled = settings.tun_enabled;
             Ok((runtime_from_sing_box(prepared), executable, tun_enabled))
         }
+        "mihomo" => {
+            let settings = MihomoSettings::load(database);
+            settings.validate()?;
+            let mixed_port = if settings.dynamic_local_ports {
+                let avoid = if settings.lan_enabled {
+                    vec![settings.lan_port]
+                } else {
+                    Vec::new()
+                };
+                dynamic_port(database, LAST_DYNAMIC_MIHOMO_MIXED_PORT_KEY, &avoid)?
+            } else {
+                available_port(settings.mixed_port, &[])?
+            };
+            let lan_port = if settings.lan_enabled {
+                Some(available_lan_port(settings.lan_port, &[mixed_port])?)
+            } else {
+                None
+            };
+            let mut reserved = vec![mixed_port];
+            if let Some(lan_port) = lan_port {
+                reserved.push(lan_port);
+            }
+            let api_port = available_port(0, &reserved)?;
+            let prepared = mihomo_config::prepare_with_settings(
+                &subscription.raw_config,
+                selected_node_key,
+                mixed_port,
+                lan_port,
+                Some(api_port),
+                &settings,
+            )?;
+            let tun_enabled = settings.tun_enabled;
+            Ok((runtime_from_mihomo(prepared), executable, tun_enabled))
+        }
         other => Err(format!("Unknown proxy core engine: {other}")),
     }
 }
@@ -1223,6 +1322,20 @@ fn runtime_from_sing_box(prepared: SingBoxPreparedConfig) -> PreparedRuntime {
     }
 }
 
+fn runtime_from_mihomo(prepared: MihomoPreparedConfig) -> PreparedRuntime {
+    PreparedRuntime {
+        config: prepared.config,
+        socks_port: Some(prepared.mixed_port),
+        http_port: Some(prepared.mixed_port),
+        lan_socks_port: prepared.lan_port,
+        lan_http_port: prepared.lan_port,
+        node_name: prepared.node_name,
+        api_port: prepared.api_port,
+        hot_switch: prepared.hot_switch.map(live_switch_from_mihomo),
+        fake_dns_takeover: None,
+    }
+}
+
 fn live_switch_from_xray(hot: HotSwitch) -> LiveSwitch {
     LiveSwitch {
         api_port: hot.api_port,
@@ -1241,6 +1354,23 @@ fn live_switch_from_xray(hot: HotSwitch) -> LiveSwitch {
 }
 
 fn live_switch_from_sing_box(hot: SingBoxHotSwitch) -> LiveSwitch {
+    LiveSwitch {
+        api_port: hot.api_port,
+        group: hot.selector,
+        selected_tag: hot.selected_tag,
+        nodes: hot
+            .nodes
+            .into_iter()
+            .map(|node| LiveNode {
+                key: node.key,
+                name: node.name,
+                tag: node.tag,
+            })
+            .collect(),
+    }
+}
+
+fn live_switch_from_mihomo(hot: MihomoHotSwitch) -> LiveSwitch {
     LiveSwitch {
         api_port: hot.api_port,
         group: hot.selector,
@@ -1318,6 +1448,7 @@ fn resolve_install_executable(
 fn engine_label(engine: &str) -> &'static str {
     match engine {
         "sing-box" => "sing-box",
+        "mihomo" => "mihomo",
         _ => "Xray-core",
     }
 }
@@ -1325,7 +1456,17 @@ fn engine_label(engine: &str) -> &'static str {
 fn engine_file_stem(engine: &str) -> &'static str {
     match engine {
         "sing-box" => "sing-box",
+        "mihomo" => "mihomo",
         _ => "xray",
+    }
+}
+
+/// mihomo reads YAML; the other engines read JSON.
+fn config_extension(engine: &str) -> &'static str {
+    if engine == "mihomo" {
+        "yaml"
+    } else {
+        "json"
     }
 }
 
@@ -1801,14 +1942,18 @@ fn spawn_core(
     config: &serde_json::Value,
     config_path: &Path,
     log_path: &Path,
+    home_directory: Option<&Path>,
 ) -> Result<Child, String> {
     // The generated config carries node credentials, so it must not be
     // world-readable like a default `fs::write` would leave it.
-    write_private(
-        config_path,
-        &serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| {
+    let serialized = if engine == "mihomo" {
+        serde_yaml::to_string(config)
+            .map_err(|error| error.to_string())?
+            .into_bytes()
+    } else {
+        serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?
+    };
+    write_private(config_path, &serialized).map_err(|error| {
         format!(
             "Could not write the {} config: {error}",
             engine_label(engine)
@@ -1830,10 +1975,30 @@ fn spawn_core(
         .map_err(|error| format!("Could not open the {} log: {error}", engine_label(engine)))?;
 
     let mut command = Command::new(executable);
+    if engine == "mihomo" {
+        // mihomo uses its home directory to find the geodata files and write
+        // its cache database, and reads the Clash YAML config via `-f`. The
+        // main core shares the geodata folder; temporary test cores pass their
+        // own private home directory.
+        let geodata_directory;
+        let home = match home_directory {
+            Some(home) => home,
+            None => {
+                geodata_directory = geo_asset_directory();
+                let _ = fs::create_dir_all(&geodata_directory);
+                // The shared files use the lowercase names the other engines
+                // expect, while mihomo looks for `GeoIP.dat` / `GeoSite.dat` on
+                // case-sensitive filesystems. Point the capitalized names at
+                // the same files so both engines can share one download.
+                ensure_mihomo_geodata_aliases(&geodata_directory);
+                geodata_directory.as_path()
+            }
+        };
+        command.arg("-d").arg(home).arg("-f").arg(config_path);
+    } else {
+        command.arg("run").arg("-c").arg(config_path);
+    }
     command
-        .arg("run")
-        .arg("-c")
-        .arg(config_path)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(error_log));
@@ -1851,6 +2016,26 @@ fn spawn_core(
     })
 }
 
+fn ensure_mihomo_geodata_aliases(directory: &Path) {
+    for (lowercase, capitalized) in [("geoip.dat", "GeoIP.dat"), ("geosite.dat", "GeoSite.dat")] {
+        let source = directory.join(lowercase);
+        let alias = directory.join(capitalized);
+        if !source.is_file() || alias.exists() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            if std::os::unix::fs::symlink(lowercase, &alias).is_err() {
+                let _ = fs::copy(&source, &alias);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fs::copy(&source, &alias);
+        }
+    }
+}
+
 /// Points the running core's group at one node without restarting it.
 fn override_group(
     engine: &str,
@@ -1859,7 +2044,7 @@ fn override_group(
     group: &str,
     tag: &str,
 ) -> Result<(), String> {
-    if engine == "sing-box" {
+    if engine == "sing-box" || engine == "mihomo" {
         let body = serde_json::to_vec(&serde_json::json!({"name": tag}))
             .map_err(|error| error.to_string())?;
         let path = format!("/proxies/{group}");
@@ -1898,7 +2083,7 @@ fn override_balancer(
     })
 }
 
-/// Minimal HTTP/1.1 client for sing-box's loopback Clash API.
+/// Minimal HTTP/1.1 client for a core's loopback Clash API.
 ///
 /// The responses are tiny JSON documents (or an empty 204), and keeping this
 /// local avoids adding an HTTP server dependency to the sync core service.
@@ -1910,7 +2095,7 @@ fn clash_api_request(
 ) -> Result<Vec<u8>, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
-        .map_err(|error| format!("Could not reach the sing-box API: {error}"))?;
+        .map_err(|error| format!("Could not reach the core API: {error}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
@@ -1923,31 +2108,31 @@ fn clash_api_request(
     request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
-        .map_err(|error| format!("Could not write to the sing-box API: {error}"))?;
+        .map_err(|error| format!("Could not write to the core API: {error}"))?;
     if let Some(body) = body {
         stream
             .write_all(body)
-            .map_err(|error| format!("Could not write to the sing-box API: {error}"))?;
+            .map_err(|error| format!("Could not write to the core API: {error}"))?;
     }
 
     let mut response = Vec::new();
     stream
         .read_to_end(&mut response)
-        .map_err(|error| format!("Could not read from the sing-box API: {error}"))?;
+        .map_err(|error| format!("Could not read from the core API: {error}"))?;
     let header_end = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| "The sing-box API returned an incomplete response.".to_string())?;
+        .ok_or_else(|| "The core API returned an incomplete response.".to_string())?;
     let headers = String::from_utf8_lossy(&response[..header_end]);
     let status = headers
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| "The sing-box API returned an invalid status line.".to_string())?;
+        .ok_or_else(|| "The core API returned an invalid status line.".to_string())?;
     if !(200..300).contains(&status) {
         return Err(format!(
-            "The sing-box API returned HTTP {status} for {method} {path}."
+            "The core API returned HTTP {status} for {method} {path}."
         ));
     }
     let body = &response[header_end + 4..];
@@ -1973,18 +2158,18 @@ fn decode_chunked(mut input: &[u8]) -> Result<Vec<u8>, String> {
         let line_end = input
             .windows(2)
             .position(|window| window == b"\r\n")
-            .ok_or_else(|| "The sing-box API returned a truncated chunk.".to_string())?;
+            .ok_or_else(|| "The core API returned a truncated chunk.".to_string())?;
         let size = std::str::from_utf8(&input[..line_end])
             .ok()
             .and_then(|line| line.split(';').next())
             .and_then(|size| usize::from_str_radix(size.trim(), 16).ok())
-            .ok_or_else(|| "The sing-box API returned an invalid chunk size.".to_string())?;
+            .ok_or_else(|| "The core API returned an invalid chunk size.".to_string())?;
         input = &input[line_end + 2..];
         if size == 0 {
             return Ok(output);
         }
         if input.len() < size {
-            return Err("The sing-box API returned a truncated chunk.".to_string());
+            return Err("The core API returned a truncated chunk.".to_string());
         }
         output.extend_from_slice(&input[..size]);
         input = &input[size..];
@@ -2100,11 +2285,14 @@ fn foreign_core(runtime_directory: &Path, own_pid: Option<u32>) -> Option<(u32, 
                 continue;
             };
             // Temporary test cores end in `-test-<id>.json`, so this suffix
-            // only matches the main core.
-            let Some(engine) = name.strip_suffix("-config.json") else {
+            // only matches the main core. mihomo writes its config as YAML.
+            let Some(engine) = name
+                .strip_suffix("-config.json")
+                .or_else(|| name.strip_suffix("-config.yaml"))
+            else {
                 continue;
             };
-            if engine == "sing-box" || engine == "xray" {
+            if engine == "sing-box" || engine == "xray" || engine == "mihomo" {
                 // A viewer or editor that merely has the config path open is
                 // not a running core. Require the process to actually be the
                 // engine binary (argv[0] or /proc/<pid>/exe).
@@ -2290,6 +2478,11 @@ pub fn last_dynamic_mixed_port(database: &Database) -> Option<u16> {
     stored_port(database, LAST_DYNAMIC_MIXED_PORT_KEY)
 }
 
+/// Dynamic mixed port remembered from the last mihomo start.
+pub fn last_dynamic_mihomo_mixed_port(database: &Database) -> Option<u16> {
+    stored_port(database, LAST_DYNAMIC_MIHOMO_MIXED_PORT_KEY)
+}
+
 /// Picks a fresh ephemeral loopback port and remembers it so the next core
 /// start does not reuse the same port.
 fn dynamic_port(database: &Database, key: &str, avoid: &[u16]) -> Result<u16, String> {
@@ -2354,7 +2547,7 @@ fn lan_defaults(settings: &XraySettings) -> Option<(u16, u16)> {
 }
 
 fn newest_core_log(directory: &Path) -> Option<PathBuf> {
-    ["xray.log", "sing-box.log"]
+    ["xray.log", "sing-box.log", "mihomo.log"]
         .into_iter()
         .filter_map(|file| {
             let path = directory.join(file);

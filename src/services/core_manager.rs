@@ -13,6 +13,7 @@ use super::database::{data_directory, CoreInstall, Database};
 pub enum Engine {
     Xray,
     SingBox,
+    Mihomo,
 }
 
 impl Engine {
@@ -20,6 +21,7 @@ impl Engine {
         match self {
             Self::Xray => "xray",
             Self::SingBox => "sing-box",
+            Self::Mihomo => "mihomo",
         }
     }
 
@@ -27,6 +29,7 @@ impl Engine {
         match self {
             Self::Xray => "XTLS/Xray-core",
             Self::SingBox => "SagerNet/sing-box",
+            Self::Mihomo => "MetaCubeX/mihomo",
         }
     }
 
@@ -34,6 +37,7 @@ impl Engine {
         match self {
             Self::Xray => "xray",
             Self::SingBox => "sing-box",
+            Self::Mihomo => "mihomo",
         }
     }
 }
@@ -211,8 +215,13 @@ fn is_preview_tag(tag: &str) -> bool {
 
 fn release_asset(engine: Engine, version: &str) -> (String, String) {
     let tag = version.trim_start_matches('v');
+    let version_tag = if version.starts_with('v') {
+        version.to_string()
+    } else {
+        format!("v{version}")
+    };
     let release_tag = match engine {
-        Engine::SingBox if !version.starts_with('v') => format!("v{version}"),
+        Engine::SingBox | Engine::Mihomo if !version.starts_with('v') => format!("v{version}"),
         _ => version.to_string(),
     };
     let name = match (engine, cfg!(target_arch = "aarch64")) {
@@ -220,6 +229,10 @@ fn release_asset(engine: Engine, version: &str) -> (String, String) {
         (Engine::Xray, false) => "Xray-linux-64.zip".to_string(),
         (Engine::SingBox, true) => format!("sing-box-{tag}-linux-arm64.tar.gz"),
         (Engine::SingBox, false) => format!("sing-box-{tag}-linux-amd64.tar.gz"),
+        // Mihomo publishes one gzip-compressed executable per platform whose
+        // name embeds the version tag, e.g. `mihomo-linux-amd64-v1.19.0.gz`.
+        (Engine::Mihomo, true) => format!("mihomo-linux-arm64-{version_tag}.gz"),
+        (Engine::Mihomo, false) => format!("mihomo-linux-amd64-{version_tag}.gz"),
     };
     let url = format!(
         "https://github.com/{}/releases/download/{release_tag}/{name}",
@@ -334,6 +347,8 @@ fn find_asset(release: &Value, engine: Engine) -> Result<Value, String> {
         (Engine::Xray, false) => name.contains("linux-64"),
         (Engine::SingBox, true) => name.contains("linux-arm64"),
         (Engine::SingBox, false) => name.contains("linux-amd64"),
+        (Engine::Mihomo, true) => name.contains("linux-arm64"),
+        (Engine::Mihomo, false) => name.contains("linux-amd64"),
     };
     release["assets"]
         .as_array()
@@ -351,6 +366,13 @@ fn find_asset(release: &Value, engine: Engine) -> Result<Value, String> {
                                 && name.ends_with(".tar.gz")
                                 && !name.contains("-musl")
                                 && !name.contains("-glibc")
+                        }
+                        Engine::Mihomo => {
+                            name.starts_with("mihomo-linux-")
+                                && name.ends_with(".gz")
+                                && !name.ends_with(".tar.gz")
+                                && !name.contains("compatible")
+                                && !name.contains("-go1")
                         }
                     }
             })
@@ -409,6 +431,13 @@ fn extract_executable(
                 return Ok(());
             }
         }
+    } else if archive_name.ends_with(".gz") {
+        // mihomo ships a single gzip-compressed executable rather than an
+        // archive folder.
+        let mut decoder = GzDecoder::new(Cursor::new(bytes));
+        let mut file = fs::File::create(output).map_err(|error| error.to_string())?;
+        std::io::copy(&mut decoder, &mut file).map_err(|error| error.to_string())?;
+        return Ok(());
     }
     Err(format!(
         "Executable {target} was not found in release archive"
@@ -463,6 +492,34 @@ mod tests {
         assert_eq!(
             find_asset(&sing_box_release, Engine::SingBox).unwrap()["name"],
             "sing-box-1.14.3-linux-amd64.tar.gz"
+        );
+
+        let mihomo_release = serde_json::json!({
+            "assets": [
+                {"name": "mihomo-linux-amd64-compatible-v1.19.0.gz", "browser_download_url": "https://example.com/compatible.gz"},
+                {"name": "mihomo-linux-amd64-v1.19.0.gz", "browser_download_url": "https://example.com/mihomo.gz"}
+            ]
+        });
+        assert_eq!(
+            find_asset(&mihomo_release, Engine::Mihomo).unwrap()["name"],
+            "mihomo-linux-amd64-v1.19.0.gz"
+        );
+    }
+
+    #[test]
+    fn mihomo_release_assets_use_their_gzip_name() {
+        let (name, url) = release_asset(Engine::Mihomo, "v1.19.0");
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        assert_eq!(name, format!("mihomo-linux-{arch}-v1.19.0.gz"));
+        assert_eq!(
+            url,
+            format!(
+                "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-linux-{arch}-v1.19.0.gz"
+            )
         );
     }
 

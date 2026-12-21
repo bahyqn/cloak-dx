@@ -254,6 +254,7 @@ fn core_display_name(engine: Option<&str>) -> &str {
     match engine {
         Some("xray") => "xray",
         Some("sing-box") => "sing-box",
+        Some("mihomo") => "mihomo",
         Some(other) => other,
         None => "cloak-dx",
     }
@@ -268,6 +269,7 @@ mod tests {
     fn core_names_are_short_engine_labels() {
         assert_eq!(core_display_name(Some("xray")), "xray");
         assert_eq!(core_display_name(Some("sing-box")), "sing-box");
+        assert_eq!(core_display_name(Some("mihomo")), "mihomo");
         assert_eq!(core_display_name(Some("other-core")), "other-core");
         assert_eq!(core_display_name(None), "cloak-dx");
     }

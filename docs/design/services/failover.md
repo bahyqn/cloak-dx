@@ -5,12 +5,14 @@ The Failover page provides application-level automatic failover. A subscription
 can have several named groups, each holding a primary and a pool of backups.
 
 The engine-level `auto_failover` switch (Xray observatory `leastPing` / sing-box
-`urltest`) was removed: it fought manual node selection and could not express a
-user-defined backup order. Automatic failover now lives in the application, as
-an ordered primary/backup chain managed on the Failover page.
+`urltest` / mihomo `url-test`) was removed: it fought manual node selection and
+could not express a user-defined backup order. Automatic failover now lives in
+the application, as an ordered primary/backup chain managed on the Failover
+page.
 
-Every hot-switchable config keeps its `HotSwitch` metadata, so both the Proxies
-page and the failover monitor can move the running core without a restart (see
+Every hot-switchable config (Xray balancer, sing-box selector, mihomo select
+group) keeps its `HotSwitch` metadata, so the Proxies page and the failover
+monitor can move the running core without a restart (see
 [proxy-core](proxy-core.md#hot-update-for-node-switching)).
 
 ## Data model
