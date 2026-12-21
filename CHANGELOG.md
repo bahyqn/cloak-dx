@@ -2,6 +2,40 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.3.1] - 2026-12-22
+
+- **Release commit:** `6ac91d9fd4605bb177355e200bf4a1314fe15460`
+- **Previous release commit:** `6ee89120d5ca4713aef95af63a1a29c419133816`
+- **Range:** `6ee8912..6ac91d9` (2 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- Proxy Nodes header progress toast while a batch test runs, showing `completed / total` where `total` is the active engine's dialable node count, with spacing around the slash; it clears when the run finishes or is cancelled (`src/components/proxies.rs`, `assets/themes/default.css`, `src/app.rs`).
+
+### Fixed
+
+- All-node test memory growth substantially reduced:
+  - `NodeProbe` lazily starts one temporary core per node and shares it across cloned Network-pipeline checks, so Test All no longer starts a separate core for each check (`src/components/network.rs`, `src/components/test_suite.rs`).
+  - Proxy Nodes caches the selected subscription and parsed node list in memos and shares the subscription through an `Arc`, avoiding database re-queries and full subscription re-parsing on every test result/progress update (`src/components/proxies.rs`).
+  - mihomo, sing-box and Xray test-config preparation selects the requested node directly instead of materializing every node candidate, with regression tests for selected-node configs (`src/services/mihomo_config.rs`, `src/services/sing_box_config.rs`, `src/services/xray_config.rs`).
+  - Subscription decoding skips base64 copying/decoding for content that does not look like base64 and trims a leading BOM before detection (`src/services/subscription_manager.rs`).
+- Stored `core_installs` executable paths are migrated from the legacy `cloak-dx` data directory to `cdx` when the database opens, keeping copied core binaries launchable (`src/services/database.rs`).
+
+### Changed
+
+- Crate version bumped to `1.3.1` (`Cargo.toml`, `Cargo.lock`).
+
+### Documentation / Tooling
+
+- Updated design docs for the shared per-node probe core, memoized subscription parsing, targeted test-config selection, base64 precheck and release behavior (`docs/design/`).
+- Recorded the v1.2.2 changelog entry and synced `Cargo.lock` to 1.2.2 while at that release (`46f902c`).
+
+### Commits
+
+- `46f902c` docs: add changelog for v1.2.2
+- `6ac91d9` fix: reduce memory use during all-node tests
+
 ## [1.2.2] - 2026-12-21
 
 - **Release commit:** `6ee89120d5ca4713aef95af63a1a29c419133816`
