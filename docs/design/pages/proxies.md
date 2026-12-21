@@ -58,9 +58,22 @@ shows two per row; wider windows add columns.
 
 ## Batch actions
 
-- **Test Latency**: runs latency + Google exit for all nodes.
-- **Speed Test All**: runs download/upload plus the IPPure human/bot
-  classification for all nodes.
+- The toolbar exposes one **Batch test** selector whose default (empty) option is
+  selected. Picking **Test Latency** starts a latency + Google exit run for all
+  nodes; picking **Speed Test All** starts download/upload plus the IPPure
+  human/bot classification for all nodes; picking **IP Check** runs the Network
+  page's exit-IP check for every node through temporary cores. After an action
+  starts the selector returns to its empty option.
+- **Test All** runs the full suite for every node through the shared runner in
+  `src/components/test_suite.rs`: the Proxies latency pipeline, the Proxies
+  speed pipeline, and the Network checks (Google exit, IP check, DNS leak,
+  Service Access and Google Ping). The Network page can call the same runner
+  with a single node later without duplicating the sequencing.
+- **IP Check** reuses the Network page's IPPure check, publishing the human/bot
+  share, risk score and persisted IPPure row per node rather than starting a
+  second implementation.
+- While a batch run is active the selector is disabled and its empty option
+  label shows which test is running.
 - Test concurrency is configured in Settings (**Node Testing → Test
   concurrency**) and read at the start of each run; see
   [proxy-test](../services/proxy-test.md#speed-test-concurrency-control).
@@ -90,6 +103,8 @@ Sorting:
 
 - **Latency**: ascending latency, failures / untested at the end;
 - **Download speed**: descending download, untested / failed at the end;
+- **Human / Bot**: descending IPPure human share, nodes without a human ratio
+  at the end;
 - **Address & exit**: one primary key decides the block — nodes whose Google
   exit country matches the node region come first, mismatches second, nodes
   without exit data last. Inside each of the two known blocks the nodes are

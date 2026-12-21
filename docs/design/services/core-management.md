@@ -11,7 +11,7 @@ Implementation: `src/services/core_manager.rs` and
   process. Xray and sing-box ship `.zip` / `.tar.gz` archives; mihomo publishes a
   single gzip-compressed executable (`mihomo-linux-<arch>-<tag>.gz`).
 - Installed binaries live under
-  `$XDG_DATA_HOME/cloak-dx/cores/<engine>/<channel>/<version>/<binary>`, organized
+  `$XDG_DATA_HOME/cdx/cores/<engine>/<channel>/<version>/<binary>`, organized
   by engine / channel / version (see the
   [overview](../overview.md#data-directory)).
 - At least one version of the selected engine must be installed before a core can
@@ -22,7 +22,7 @@ Implementation: `src/services/core_manager.rs` and
 
 ## Geo assets
 
-- Shared geodata lives under `$XDG_DATA_HOME/cloak-dx/geo/`.
+- Shared geodata lives under `$XDG_DATA_HOME/cdx/geo/`.
 - Xray reads the `.dat` files through `XRAY_LOCATION_ASSET`; sing-box reads the
   SagerNet `.srs` rule-sets by absolute path from the generated config; mihomo
   uses the same `geosite.dat` / `geoip.dat` files as Xray through its `-d`

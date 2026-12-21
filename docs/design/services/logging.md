@@ -12,15 +12,17 @@ logs are captured by [proxy-core](proxy-core.md).
 
 ## Proxy-core logging
 
-- The main core's stdout/stderr is redirected to
-  `runtime/<engine>.log` (`xray.log` or `sing-box.log`), and the core truncates
-  that file on startup.
+- Proxy core stdout/stderr is captured in memory by `CoreLog`; no log file is
+  created under `runtime/`. The main core's buffer is retained after it stops
+  so the Logs page can still show its last output.
 - The Logs page reads only the last 500 lines, capped at 256 KiB.
-- On startup failure, the app reads the tail of the engine log, strips ANSI
+- On startup failure, the app reads the tail of the captured output, strips ANSI
   color/control sequences and NUL padding, and attaches it to the error
   (see [proxy-core](proxy-core.md#stop-and-error-handling)).
-- Temporary test cores write their own
-  `runtime/<engine>-test-<pid>-<nanos>-<seq>.log` files, which are deleted with
-  the temp config.
+- Temporary test cores use the same in-memory capture, so they create no test
+  log files either.
+- On startup, obsolete `runtime/<engine>.log` files and unique
+  `runtime/*-test-<pid>-...` files left by older builds are removed; the fixed
+  reusable test configs are not touched.
 
 The data directory layout is in the [overview](../overview.md#data-directory).

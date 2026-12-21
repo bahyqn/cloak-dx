@@ -4,6 +4,8 @@ pub mod layout;
 pub mod logs;
 pub mod network;
 pub mod proxies;
+pub mod proxy_test_select;
 pub mod select;
 pub mod settings;
 pub mod subscriptions;
+pub mod test_suite;

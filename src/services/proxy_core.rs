@@ -1,15 +1,15 @@
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -57,6 +57,10 @@ const PORT_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// a core that is serving traffic can take a moment, so the wait is long
 /// enough to let that finish; a core that is truly stuck still gets killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// Test cores share one fixed config path per engine, so only one may be
+/// written and started at a time; after the new core has read its config and
+/// opened its port, later tests can reuse the same file safely.
+static TEMP_CORE_START_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProxyCoreStatus {
@@ -94,6 +98,7 @@ struct RunningCore {
     executable: PathBuf,
     engine: String,
     pid: u32,
+    log: CoreLog,
     socks_port: Option<u16>,
     http_port: Option<u16>,
     lan_socks_port: Option<u16>,
@@ -147,17 +152,13 @@ struct TrafficSample {
     at: Instant,
 }
 
-/// A short-lived Xray process used to test a single node.
+/// A short-lived engine process used to test a single node.
 ///
-/// The process and its temporary config are cleaned up when this value is
-/// dropped.
+/// The process is cleaned up when this value is dropped. Test configs use a
+/// fixed file name per engine under `runtime/` and are reused, so a test run
+/// never creates a growing set of `*-test-*` files.
 pub struct TemporaryCore {
     child: Child,
-    config_path: PathBuf,
-    log_path: PathBuf,
-    /// Private mihomo home directory for this test instance, when one was
-    /// created so concurrent test cores do not share a cache database.
-    home_path: Option<PathBuf>,
     socks_port: Option<u16>,
 }
 
@@ -174,12 +175,103 @@ impl Drop for TemporaryCore {
         // keeps batch tests from waiting on a graceful shutdown per node.
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = fs::remove_file(&self.config_path);
-        let _ = fs::remove_file(&self.log_path);
-        if let Some(home_path) = self.home_path.as_ref() {
-            let _ = fs::remove_dir_all(home_path);
+    }
+}
+
+/// Captures a core's stdout/stderr in memory for the Logs page and startup
+/// error messages, without creating a log file under `runtime/`.
+#[derive(Clone, Default)]
+struct CoreLog {
+    buffer: Arc<Mutex<Vec<u8>>>,
+    readers: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
+}
+
+impl CoreLog {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn attach<R: Read + Send + 'static>(&self, mut reader: R) {
+        let buffer = Arc::clone(&self.buffer);
+        let handle = thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => append_core_log(&buffer, &chunk[..read]),
+                }
+            }
+        });
+        self.readers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(handle);
+    }
+
+    fn join_readers(&self) {
+        let handles = std::mem::take(
+            &mut *self
+                .readers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for handle in handles {
+            let _ = handle.join();
         }
     }
+
+    fn page_text(&self) -> String {
+        let bytes = self
+            .buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let start = bytes.len().saturating_sub(CORE_LOG_PAGE_BYTES);
+        let text = String::from_utf8_lossy(&bytes[start..]);
+        let mut lines: Vec<&str> = text.lines().collect();
+        // The first line is likely cut in half when the buffer was trimmed.
+        if start > 0 && !lines.is_empty() {
+            lines.remove(0);
+        }
+        let first = lines.len().saturating_sub(CORE_LOG_PAGE_LINES);
+        lines[first..].join("\n")
+    }
+
+    fn error_tail(&self) -> String {
+        let bytes = self
+            .buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        trim_log_tail(&String::from_utf8_lossy(&bytes))
+    }
+}
+
+const CORE_LOG_PAGE_BYTES: usize = 256 * 1024;
+const CORE_LOG_PAGE_LINES: usize = 500;
+const CORE_LOG_MEMORY_LIMIT: usize = 512 * 1024;
+
+fn append_core_log(buffer: &Arc<Mutex<Vec<u8>>>, chunk: &[u8]) {
+    let mut buffer = buffer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    buffer.extend_from_slice(chunk);
+    if buffer.len() > CORE_LOG_MEMORY_LIMIT {
+        let overflow = buffer.len() - CORE_LOG_MEMORY_LIMIT;
+        buffer.drain(..overflow);
+    }
+}
+
+/// Fixed file name for a temporary core's config, one per engine.
+fn temporary_config_path(runtime_directory: &Path, engine: &str) -> PathBuf {
+    runtime_directory.join(format!(
+        "{}-test.{}",
+        engine_file_stem(engine),
+        config_extension(engine)
+    ))
+}
+
+/// Fixed mihomo home directory reused by temporary test cores.
+fn temporary_mihomo_home(runtime_directory: &Path) -> PathBuf {
+    runtime_directory.join("mihomo-test-home")
 }
 
 /// Owns the running proxy core process.
@@ -198,6 +290,9 @@ pub struct ProxyCoreService {
     /// Previous statistics sample, so the dashboard can show rates instead of
     /// the cumulative counters Xray exposes.
     last_traffic: Mutex<Option<TrafficSample>>,
+    /// Tail of the last core started in this session, kept after it stops so
+    /// the Logs page still has something to show without a log file.
+    last_core_log: Mutex<Option<CoreLog>>,
 }
 
 impl Default for ProxyCoreService {
@@ -216,6 +311,7 @@ impl ProxyCoreService {
             system_proxy: AtomicBool::new(true),
             system_proxy_applied: AtomicBool::new(false),
             last_traffic: Mutex::new(None),
+            last_core_log: Mutex::new(None),
         }
     }
 
@@ -351,32 +447,18 @@ impl ProxyCoreService {
 
     /// Tail of the core's own log, shown on the Logs page.
     ///
-    /// The file is truncated on every start, so this is always the current
-    /// run. Only the last 500 lines (and at most 256 KiB) are returned to keep
-    /// a long-running core from bloating the UI.
+    /// Core output is captured in memory instead of a file under `runtime/`.
+    /// Only the last 500 lines (and at most 256 KiB) are returned to keep a
+    /// long-running core from bloating the UI.
     pub fn core_log(&self) -> Option<String> {
-        let running_engine = self.lock().as_ref().map(|core| core.engine.clone());
-        let directory = runtime_directory().ok()?;
-        let path = match running_engine {
-            Some(engine) => directory.join(format!("{}.log", engine_file_stem(&engine))),
-            None => newest_core_log(&directory)?,
-        };
-        let mut file = fs::File::open(path).ok()?;
-        let len = file.metadata().ok()?.len();
-        let start = len.saturating_sub(256 * 1024);
-        // Seek to the tail instead of loading the whole log: the Logs page
-        // polls this and a verbose core log can grow very large.
-        file.seek(SeekFrom::Start(start)).ok()?;
-        let mut bytes = Vec::with_capacity((len - start) as usize);
-        file.read_to_end(&mut bytes).ok()?;
-        let text = String::from_utf8_lossy(&bytes);
-        let mut lines: Vec<&str> = text.lines().collect();
-        // The first line is likely cut in half when the file was too big.
-        if start > 0 && !lines.is_empty() {
-            lines.remove(0);
+        if let Some(core) = self.lock().as_ref() {
+            return Some(core.log.page_text());
         }
-        let first = lines.len().saturating_sub(500);
-        Some(lines[first..].join("\n"))
+        self.last_core_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(CoreLog::page_text)
     }
 
     pub fn start_selected_subscription(
@@ -528,17 +610,14 @@ impl ProxyCoreService {
         let stem = engine_file_stem(engine);
         let config_path =
             runtime_directory.join(format!("{stem}-config.{}", config_extension(engine)));
-        let log_path = runtime_directory.join(format!("{stem}.log"));
-        let mut child = spawn_core(
-            engine,
-            &executable,
-            &prepared.config,
-            &config_path,
-            &log_path,
-            None,
-        )?;
+        let (mut child, core_log) =
+            spawn_core(engine, &executable, &prepared.config, &config_path, None)?;
+        *self
+            .last_core_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(core_log.clone());
 
-        wait_until_running(engine, &mut child, &log_path, &config_path)
+        wait_until_running(engine, &mut child, &core_log, &config_path)
             .map_err(|error| tun_error_hint(engine, &executable, tun_enabled, error))?;
 
         let mut listening_ports = [
@@ -554,7 +633,7 @@ impl ProxyCoreService {
         listening_ports.sort_unstable();
         listening_ports.dedup();
         for port in listening_ports {
-            wait_for_listening(engine, &mut child, port, &log_path, &config_path)?;
+            wait_for_listening(engine, &mut child, port, &core_log, &config_path)?;
         }
 
         // Xray's balancer has to be pointed at the selected node before any
@@ -676,6 +755,7 @@ impl ProxyCoreService {
             hot_switch: prepared.hot_switch,
             child,
             config_path,
+            log: core_log,
         });
         Ok(status)
     }
@@ -968,20 +1048,17 @@ impl ProxyCoreService {
             other => return Err(format!("Unknown proxy core engine: {other}")),
         };
 
+        // The config path is fixed per engine so repeated tests reuse one file
+        // instead of leaving a growing set of xray-test-* files. Serialize the
+        // write/spawn/listen window so a second test cannot overwrite the file
+        // before this core has parsed it.
+        let _start_lock = TEMP_CORE_START_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let runtime_directory = runtime_directory()?;
-        let unique = unique_suffix();
-        let extension = config_extension(&engine);
-        let config_path = runtime_directory.join(format!(
-            "{}-test-{unique}.{extension}",
-            engine_file_stem(&engine)
-        ));
-        let log_path =
-            runtime_directory.join(format!("{}-test-{unique}.log", engine_file_stem(&engine)));
-        // mihomo keeps its cache database in its home directory. Give every
-        // test core its own home so concurrent tests do not contend for the
-        // main core's cache file; the main core uses the shared geodata folder.
+        let config_path = temporary_config_path(&runtime_directory, &engine);
         let home_path = if engine == "mihomo" {
-            let path = runtime_directory.join(format!("mihomo-home-{unique}"));
+            let path = temporary_mihomo_home(&runtime_directory);
             fs::create_dir_all(&path).map_err(|error| {
                 format!("Could not create the mihomo test home directory: {error}")
             })?;
@@ -989,22 +1066,18 @@ impl ProxyCoreService {
         } else {
             None
         };
-        let mut child = spawn_core(
+        let (mut child, core_log) = spawn_core(
             &engine,
             &executable,
             &config,
             &config_path,
-            &log_path,
             home_path.as_deref(),
         )?;
-        wait_until_running(&engine, &mut child, &log_path, &config_path)?;
-        wait_for_listening(&engine, &mut child, mixed_port, &log_path, &config_path)?;
+        wait_until_running(&engine, &mut child, &core_log, &config_path)?;
+        wait_for_listening(&engine, &mut child, mixed_port, &core_log, &config_path)?;
 
         Ok(TemporaryCore {
             child,
-            config_path,
-            log_path,
-            home_path,
             socks_port: Some(mixed_port),
         })
     }
@@ -1641,7 +1714,11 @@ pub(crate) fn revoke_tun_capabilities(executable: &Path) -> Result<(), String> {
 
 /// Polkit rule installed once so later starts do not ask for a password.
 #[cfg(target_os = "linux")]
-const RESOLVECTL_POLKIT_RULE: &str = "/etc/polkit-1/rules.d/49-cloak-dx-resolved.rules";
+const RESOLVECTL_POLKIT_RULE: &str = "/etc/polkit-1/rules.d/49-cdx-resolved.rules";
+/// Rule path used by older builds; removed alongside the current rule so an
+/// upgrade does not leave a stale authorization behind.
+#[cfg(target_os = "linux")]
+const LEGACY_RESOLVECTL_POLKIT_RULE: &str = "/etc/polkit-1/rules.d/49-cloak-dx-resolved.rules";
 
 /// Marker written after a successful authorization.
 ///
@@ -1732,7 +1809,8 @@ pub(crate) fn install_fake_dns_authorization() -> Result<(), String> {
     // The here-doc delimiter is quoted, so the rule text is written verbatim.
     let script = format!(
         "mkdir -p /etc/polkit-1/rules.d && \
-         cat > {RESOLVECTL_POLKIT_RULE} <<'CLOAK_DX_RULE'\n{rule}\nCLOAK_DX_RULE\n"
+         cat > {RESOLVECTL_POLKIT_RULE} <<'CDX_RULE'\n{rule}\nCDX_RULE\n\
+         rm -f {LEGACY_RESOLVECTL_POLKIT_RULE}"
     );
     run_pkexec_command(&script)?;
     let data_directory = data_directory();
@@ -1754,7 +1832,9 @@ pub(crate) fn install_fake_dns_authorization() -> Result<(), String> {
 /// can still be cleaned up when the rule file is already gone.
 #[cfg(target_os = "linux")]
 pub(crate) fn remove_fake_dns_authorization() -> Result<(), String> {
-    run_pkexec_command(&format!("rm -f {RESOLVECTL_POLKIT_RULE}"))?;
+    run_pkexec_command(&format!(
+        "rm -f {RESOLVECTL_POLKIT_RULE} {LEGACY_RESOLVECTL_POLKIT_RULE}"
+    ))?;
     match fs::remove_file(data_directory().join(FAKE_DNS_AUTH_MARKER)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1849,7 +1929,7 @@ fn resolvectl_polkit_rule() -> String {
         _ => "subject.local && subject.active".to_string(),
     };
     let mut rule = String::from(
-        "// Installed by cloak-dx: allow the desktop user to point systemd-resolved\n\
+        "// Installed by cdx: allow the desktop user to point systemd-resolved\n\
          // at the TUN for FakeDNS without a password on every core start.\n",
     );
     rule.push_str("polkit.addRule(function(action, subject) {\n");
@@ -1888,14 +1968,15 @@ fn take_over_system_dns(_interface: &str, _dns: &str) -> Result<(), String> {
 fn wait_until_running(
     engine: &str,
     child: &mut Child,
-    log_path: &Path,
+    log: &CoreLog,
     config_path: &Path,
 ) -> Result<(), String> {
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let log_tail = read_log_tail(log_path);
+                log.join_readers();
+                let log_tail = log.error_tail();
                 let _ = fs::remove_file(config_path);
                 return Err(if log_tail.is_empty() {
                     format!("{} exited immediately with {status}.", engine_label(engine))
@@ -1941,9 +2022,8 @@ fn spawn_core(
     executable: &Path,
     config: &serde_json::Value,
     config_path: &Path,
-    log_path: &Path,
     home_directory: Option<&Path>,
-) -> Result<Child, String> {
+) -> Result<(Child, CoreLog), String> {
     // The generated config carries node credentials, so it must not be
     // world-readable like a default `fs::write` would leave it.
     let serialized = if engine == "mihomo" {
@@ -1959,20 +2039,6 @@ fn spawn_core(
             engine_label(engine)
         )
     })?;
-
-    let mut log_options = fs::OpenOptions::new();
-    log_options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        log_options.mode(0o600);
-    }
-    let log = log_options
-        .open(log_path)
-        .map_err(|error| format!("Could not open the {} log: {error}", engine_label(engine)))?;
-    let error_log = log
-        .try_clone()
-        .map_err(|error| format!("Could not open the {} log: {error}", engine_label(engine)))?;
 
     let mut command = Command::new(executable);
     if engine == "mihomo" {
@@ -2000,20 +2066,28 @@ fn spawn_core(
     }
     command
         .stdin(Stdio::null())
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(error_log));
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if engine == "xray" {
         // GeoIP/GeoSite files managed in Settings live in one shared folder.
         command.env("XRAY_LOCATION_ASSET", geo_asset_directory());
     }
-    command.spawn().map_err(|error| {
+    let mut child = command.spawn().map_err(|error| {
         let _ = fs::remove_file(config_path);
         format!(
             "Could not start {} at {}: {error}",
             engine_label(engine),
             executable.display()
         )
-    })
+    })?;
+    let log = CoreLog::new();
+    if let Some(stdout) = child.stdout.take() {
+        log.attach(stdout);
+    }
+    if let Some(stderr) = child.stderr.take() {
+        log.attach(stderr);
+    }
+    Ok((child, log))
 }
 
 fn ensure_mihomo_geodata_aliases(directory: &Path) {
@@ -2191,7 +2265,7 @@ fn wait_for_listening(
     engine: &str,
     child: &mut Child,
     port: u16,
-    log_path: &Path,
+    log: &CoreLog,
     config_path: &Path,
 ) -> Result<(), String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
@@ -2201,7 +2275,8 @@ fn wait_for_listening(
             return Ok(());
         }
         if let Ok(Some(status)) = child.try_wait() {
-            let log_tail = read_log_tail(log_path);
+            log.join_readers();
+            let log_tail = log.error_tail();
             let _ = fs::remove_file(config_path);
             return Err(if log_tail.is_empty() {
                 format!(
@@ -2218,7 +2293,7 @@ fn wait_for_listening(
         if Instant::now() >= deadline {
             // The log tail says whether the core was still initializing (for
             // example stuck on TUN/nftables state) or had already failed.
-            let log_tail = read_log_tail(log_path);
+            let log_tail = log.error_tail();
             terminate_core(child);
             let _ = fs::remove_file(config_path);
             return Err(if log_tail.is_empty() {
@@ -2237,7 +2312,10 @@ fn wait_for_listening(
     }
 }
 
+#[cfg(test)]
 fn unique_suffix() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = SystemTime::now()
@@ -2327,10 +2405,7 @@ fn foreign_core(_runtime_directory: &Path, _own_pid: Option<u32>) -> Option<(u32
     None
 }
 
-fn read_log_tail(path: &Path) -> String {
-    let Ok(content) = fs::read_to_string(path) else {
-        return String::new();
-    };
+fn trim_log_tail(content: &str) -> String {
     // Cores color their output, and a log that two processes have written
     // through a truncated file contains NUL padding. Neither belongs in an
     // error shown in the app.
@@ -2546,20 +2621,6 @@ fn lan_defaults(settings: &XraySettings) -> Option<(u16, u16)> {
         .then_some((DEFAULT_LAN_SOCKS_PORT, DEFAULT_LAN_HTTP_PORT))
 }
 
-fn newest_core_log(directory: &Path) -> Option<PathBuf> {
-    ["xray.log", "sing-box.log", "mihomo.log"]
-        .into_iter()
-        .filter_map(|file| {
-            let path = directory.join(file);
-            let modified = fs::metadata(&path)
-                .and_then(|metadata| metadata.modified())
-                .ok()?;
-            Some((modified, path))
-        })
-        .max_by_key(|(modified, _)| *modified)
-        .map(|(_, path)| path)
-}
-
 fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.create(true).write(true).truncate(true);
@@ -2570,6 +2631,36 @@ fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     }
     let mut file = options.open(path)?;
     file.write_all(contents)
+}
+
+/// Removes log and per-run test files left by older builds.
+///
+/// New builds keep core logs in memory and reuse one fixed test config per
+/// engine (`xray-test.json`, etc.), so the old `*.log` files and unique
+/// `*-test-<pid>-...` files are dead weight. The patterns deliberately do not
+/// match the current fixed files or main configs.
+pub fn cleanup_legacy_runtime_files() {
+    let Ok(directory) = runtime_directory() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        let legacy_log = matches!(name.as_ref(), "xray.log" | "sing-box.log" | "mihomo.log");
+        let legacy_test = ["xray-test-", "sing-box-test-", "mihomo-test-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            && (name.ends_with(".json") || name.ends_with(".yaml") || name.ends_with(".log"));
+        let legacy_home = name.starts_with("mihomo-home-");
+        if legacy_log || legacy_test {
+            let _ = fs::remove_file(entry.path());
+        } else if legacy_home {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 pub(crate) fn runtime_directory() -> Result<PathBuf, String> {
@@ -2670,8 +2761,8 @@ mod tests {
     #[test]
     fn stopping_a_core_asks_it_to_shut_down_before_killing_it() {
         let suffix = unique_suffix();
-        let ready = std::env::temp_dir().join(format!("cloak-dx-sigterm-{suffix}.ready"));
-        let marker = std::env::temp_dir().join(format!("cloak-dx-sigterm-{suffix}.marker"));
+        let ready = std::env::temp_dir().join(format!("cdx-sigterm-{suffix}.ready"));
+        let marker = std::env::temp_dir().join(format!("cdx-sigterm-{suffix}.marker"));
         let _ = fs::remove_file(&ready);
         let _ = fs::remove_file(&marker);
         // The trap only exists once the shell has run the command, so the
@@ -2862,19 +2953,24 @@ mod tests {
 
     #[test]
     fn core_log_tails_are_plain_text() {
-        let path = std::env::temp_dir().join(format!("cdx-log-{}.log", unique_suffix()));
         let content = concat!(
             "\u{1b}[36mINFO\u{1b}[0m inbound/tun[tun-in]: started\n",
             "\0\0\0\u{1b}[31mFATAL\u{1b}[0m start service: initialize cache-file: timeout\n",
         );
-        fs::write(&path, content).unwrap();
-
-        let tail = read_log_tail(&path);
-        let _ = fs::remove_file(&path);
 
         assert_eq!(
-            tail,
+            trim_log_tail(content),
             "INFO inbound/tun[tun-in]: started\nFATAL start service: initialize cache-file: timeout"
         );
+    }
+
+    #[test]
+    fn core_logs_are_kept_in_memory() {
+        let log = CoreLog::new();
+        log.attach(std::io::Cursor::new(b"first line\nsecond line\n".to_vec()));
+        log.join_readers();
+
+        assert_eq!(log.error_tail(), "first line\nsecond line");
+        assert_eq!(log.page_text(), "first line\nsecond line");
     }
 }

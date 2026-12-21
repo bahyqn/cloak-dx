@@ -21,8 +21,9 @@ mihomo -d <data>/geo -f runtime/mihomo-config.yaml
 `geodata-mode: true`. Because mihomo looks for `GeoIP.dat` / `GeoSite.dat` on
 case-sensitive filesystems, the start creates capitalized aliases (symlinks on
 Unix) next to the lowercase files when they are missing. Temporary test cores
-instead get a private home directory under `runtime/` so concurrent tests do not
-share a cache database.
+reuse one fixed `runtime/mihomo-test-home/` directory so repeated tests do not
+create a growing set of `mihomo-home-*` directories. Legacy per-run test files
+are cleaned on startup.
 
 Operational differences from the other engines:
 
@@ -84,5 +85,5 @@ CIDR pools when FakeDNS is enabled, TUN name/MTU/stack when TUN is enabled.
 ## Test config
 
 `mihomo_config::prepare_for_test` emits only the tested proxy named `proxy`, a
-minimal system DNS section and `MATCH,proxy`. TUN, LAN, rules, sniffer and the
-Clash API are omitted.
+minimal system DNS section, `profile.store-selected/store-fake-ip` disabled,
+and `MATCH,proxy`. TUN, LAN, rules, sniffer and the Clash API are omitted.

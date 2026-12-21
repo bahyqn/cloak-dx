@@ -22,10 +22,18 @@ fn main() {
         window = window.with_window_icon(Some(icon));
     }
 
+    // Pin WebKit's profile to one directory under ~/.local/share/cdx instead
+    // of letting it create a new random cdx-* folder on every launch.
+    let webview_data_directory = services::database::webview_data_directory();
+    let _ = std::fs::create_dir_all(&webview_data_directory);
+    // Drop obsolete per-run core logs and test files from older builds.
+    services::proxy_core::cleanup_legacy_runtime_files();
+
     dioxus::LaunchBuilder::new()
         .with_cfg(
             dioxus::desktop::Config::default()
                 .with_menu(None)
+                .with_data_directory(webview_data_directory)
                 .with_window(window),
         )
         .launch(App);

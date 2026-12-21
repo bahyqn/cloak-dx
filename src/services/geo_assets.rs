@@ -236,6 +236,6 @@ mod tests {
     fn asset_directory_is_absolute_and_shared() {
         let directory = geo_asset_directory();
         assert!(directory.is_absolute());
-        assert!(directory.ends_with("cloak-dx/geo"));
+        assert!(directory.ends_with("cdx/geo"));
     }
 }

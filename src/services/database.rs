@@ -1561,7 +1561,15 @@ fn table_has_column(connection: &Connection, table: &str, column: &str) -> rusql
 pub fn data_directory() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("cloak-dx")
+        .join("cdx")
+}
+
+/// Fixed WebView profile directory inside the app data directory.
+///
+/// Without an explicit directory WebKit creates a new `cdx-*` profile folder
+/// for every launch; pinning it here keeps one stable folder across restarts.
+pub fn webview_data_directory() -> PathBuf {
+    data_directory().join("webview")
 }
 
 fn query_selected_engine(connection: &Connection) -> rusqlite::Result<Option<String>> {
@@ -1591,7 +1599,7 @@ fn record_engine_node_selection(
 }
 
 pub fn database_path() -> PathBuf {
-    data_directory().join("cloak-dx.sqlite3")
+    data_directory().join("cdx.sqlite3")
 }
 
 #[cfg(test)]
@@ -2305,6 +2313,16 @@ mod tests {
     #[test]
     fn persistent_database_path_is_absolute() {
         assert!(database_path().is_absolute());
+    }
+
+    #[test]
+    fn app_directories_use_the_fixed_cdx_folder() {
+        assert_eq!(
+            data_directory().file_name().and_then(|name| name.to_str()),
+            Some("cdx")
+        );
+        assert!(database_path().ends_with("cdx/cdx.sqlite3"));
+        assert!(webview_data_directory().ends_with("cdx/webview"));
     }
 
     #[test]

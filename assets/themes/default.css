@@ -743,6 +743,9 @@
 
 .proxies-page .view-header {
     flex: 0 0 auto;
+    /* The page column keeps only 0.5rem on the right for the scrollbar, so
+       add 1.5rem here to match the 2rem left padding of `.main-content`. */
+    padding-right: 1.5rem;
 }
 
 .proxies-page .node-grid {

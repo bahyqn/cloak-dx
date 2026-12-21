@@ -92,6 +92,8 @@ pub fn App() -> Element {
     let exits = use_root_signal(HashMap::<String, GoogleExitResult>::new);
     let testing = use_root_signal(HashMap::<String, TestKind>::new);
     let batch_running = use_root_signal(|| None::<TestKind>);
+    let ip_check_running = use_root_signal(|| false);
+    let all_tests_running = use_root_signal(|| false);
     let sort_mode = use_root_signal(|| SortMode::Region);
     let toast_message = use_root_signal(String::new);
     let toast_generation = use_root_signal(|| 0_u64);
@@ -181,6 +183,8 @@ pub fn App() -> Element {
         exits,
         testing,
         batch_running,
+        ip_check_running,
+        all_tests_running,
         sort_mode,
         toast_message,
         toast_generation,
@@ -275,6 +279,8 @@ pub fn App() -> Element {
                     exits,
                     testing,
                     batch_running,
+                    ip_check_running,
+                    all_tests_running,
                     sort_mode,
                     toast_message,
                     toast_generation,

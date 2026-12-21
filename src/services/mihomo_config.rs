@@ -203,6 +203,10 @@ pub fn prepare_for_test(
             "nameserver": ["system"]
         },
         "proxies": [selected.proxy],
+        "profile": {
+            "store-selected": false,
+            "store-fake-ip": false
+        },
         "rules": [format!("MATCH,{PROXY_GROUP}")]
     });
     Ok(PreparedConfig {

@@ -1,6 +1,6 @@
 # Service: storage
 
-The persistence layer is SQLite (`cloak-dx.sqlite3`), owned by
+The persistence layer is SQLite (`cdx.sqlite3`), owned by
 `src/services/database.rs`; `src/services/test_results.rs` holds the app-scoped
 in-memory per-node result store. The data directory is described in the
 [overview](../overview.md#data-directory).
@@ -75,8 +75,9 @@ in-memory per-node result store. The data directory is described in the
 
 ## Runtime state
 
-- Runtime configs, logs, temp test configs, the sing-box cache file, temporary
-  mihomo home directories and the system proxy backup live under `runtime/` (see
-  the [overview](../overview.md#data-directory)).
+- Runtime configs, one fixed test config per engine, the fixed mihomo test
+  home, the sing-box cache file and the system proxy backup live under
+  `runtime/` (see the [overview](../overview.md#data-directory)). Core logs
+  live in memory only; no log file is written there.
 - Core binaries and geo assets live under `cores/` and `geo/`; see
   [core-management](core-management.md).

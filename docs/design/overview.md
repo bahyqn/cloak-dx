@@ -14,7 +14,7 @@
   **Xray-core**, **sing-box** or **mihomo** binary from GitHub Releases and
   runs it as a child process. The engine chosen in Settings is the one that
   starts, serves the Proxies page, and runs node tests.
-- Data storage: SQLite (`cloak-dx.sqlite3`), which stores subscriptions, core
+- Data storage: SQLite (`cdx.sqlite3`), which stores subscriptions, core
   installation records, node test results, per-engine node selection, and all app
   settings.
 - Only one main core is allowed to run at a time. The main core is an
@@ -34,48 +34,45 @@ Behavior of the main core is documented in
 This is determined uniformly by `data_directory()`. On Linux, it is:
 
 ```text
-$XDG_DATA_HOME/cloak-dx        # usually ~/.local/share/cloak-dx
-$XDG_DATA_HOME/cloak-dx/cloak-dx.sqlite3
-$XDG_DATA_HOME/cloak-dx/cores/<engine>/<channel>/<version>/xray
-$XDG_DATA_HOME/cloak-dx/cores/sing-box/<channel>/<version>/sing-box
-$XDG_DATA_HOME/cloak-dx/cores/mihomo/<channel>/<version>/mihomo
-$XDG_DATA_HOME/cloak-dx/geo/geosite.dat
-$XDG_DATA_HOME/cloak-dx/geo/geoip.dat
-$XDG_DATA_HOME/cloak-dx/geo/geoip-only-cn-private.dat
-$XDG_DATA_HOME/cloak-dx/geo/geosite-cn.srs
-$XDG_DATA_HOME/cloak-dx/geo/geoip-cn.srs
-$XDG_DATA_HOME/cloak-dx/geo/geosite-category-ads-all.srs
-$XDG_DATA_HOME/cloak-dx/runtime/xray-config.json
-$XDG_DATA_HOME/cloak-dx/runtime/xray.log
-$XDG_DATA_HOME/cloak-dx/runtime/xray-test-<pid>-<nanos>-<seq>.json
-$XDG_DATA_HOME/cloak-dx/runtime/xray-test-<pid>-<nanos>-<seq>.log
-$XDG_DATA_HOME/cloak-dx/runtime/sing-box-config.json
-$XDG_DATA_HOME/cloak-dx/runtime/sing-box.log
-$XDG_DATA_HOME/cloak-dx/runtime/sing-box-test-<pid>-<nanos>-<seq>.json
-$XDG_DATA_HOME/cloak-dx/runtime/sing-box-test-<pid>-<nanos>-<seq>.log
-$XDG_DATA_HOME/cloak-dx/runtime/sing-box-cache.db
-$XDG_DATA_HOME/cloak-dx/runtime/mihomo-config.yaml
-$XDG_DATA_HOME/cloak-dx/runtime/mihomo.log
-$XDG_DATA_HOME/cloak-dx/runtime/mihomo-test-<pid>-<nanos>-<seq>.yaml
-$XDG_DATA_HOME/cloak-dx/runtime/mihomo-test-<pid>-<nanos>-<seq>.log
-$XDG_DATA_HOME/cloak-dx/runtime/mihomo-home-<pid>-<nanos>-<seq>
-$XDG_DATA_HOME/cloak-dx/runtime/system-proxy-backup.json
+$XDG_DATA_HOME/cdx        # usually ~/.local/share/cdx
+$XDG_DATA_HOME/cdx/cdx.sqlite3
+$XDG_DATA_HOME/cdx/webview/                   # fixed WebKit profile (cookies, cache)
+$XDG_DATA_HOME/cdx/cores/<engine>/<channel>/<version>/xray
+$XDG_DATA_HOME/cdx/cores/sing-box/<channel>/<version>/sing-box
+$XDG_DATA_HOME/cdx/cores/mihomo/<channel>/<version>/mihomo
+$XDG_DATA_HOME/cdx/geo/geosite.dat
+$XDG_DATA_HOME/cdx/geo/geoip.dat
+$XDG_DATA_HOME/cdx/geo/geoip-only-cn-private.dat
+$XDG_DATA_HOME/cdx/geo/geosite-cn.srs
+$XDG_DATA_HOME/cdx/geo/geoip-cn.srs
+$XDG_DATA_HOME/cdx/geo/geosite-category-ads-all.srs
+$XDG_DATA_HOME/cdx/runtime/xray-config.json
+$XDG_DATA_HOME/cdx/runtime/xray-test.json
+$XDG_DATA_HOME/cdx/runtime/sing-box-config.json
+$XDG_DATA_HOME/cdx/runtime/sing-box-test.json
+$XDG_DATA_HOME/cdx/runtime/sing-box-cache.db
+$XDG_DATA_HOME/cdx/runtime/mihomo-config.yaml
+$XDG_DATA_HOME/cdx/runtime/mihomo-test.yaml
+$XDG_DATA_HOME/cdx/runtime/mihomo-test-home/
+$XDG_DATA_HOME/cdx/runtime/system-proxy-backup.json
 ```
 
 - `cores/`: binaries downloaded by the core management page, organized by engine /
   channel / version. See [core-management](services/core-management.md).
+- `webview/`: the fixed WebKit profile directory passed to Dioxus as its data
+  directory, so the webview does not create a new `cdx-*` profile folder on every
+  launch.
 - `geo/`: shared geodata for all cores. Xray reads the `.dat` files through the
   environment variable `XRAY_LOCATION_ASSET`; sing-box reads the SagerNet `.srs`
   rule-sets by absolute path from the generated config; mihomo uses the same
   `.dat` files through its `-d` home directory (startup aliases them as
   `GeoIP.dat` / `GeoSite.dat`). Each engine ignores the other engine's files.
-- `runtime/`: runtime files, including the current config, logs, temp test
-  configs, and system proxy backup. `sing-box-cache.db` is sing-box's own cache
-  file (DNS and selector state), created only when "Cache file" is enabled;
-  mihomo keeps its cache in its `-d` home (main: `geo/`, test cores: their
-  temporary `mihomo-home-*` directory).
-- The main core truncates its log on startup; the log page reads only the last
-  500 lines (and at most 256 KiB). See [logging](services/logging.md).
+- `runtime/`: runtime files, including the current config, one fixed test config
+  per engine, the sing-box cache file, the fixed `mihomo-test-home/` directory
+  used by test cores, and the system proxy backup. Core stdout/stderr is
+  captured in memory, not written to log files.
+- The log page reads the last 500 lines (and at most 256 KiB) of that in-memory
+  capture. See [logging](services/logging.md).
 
 ## Page structure
 

@@ -40,8 +40,8 @@ in [Network](../pages/network.md#google-exit).
 The detection site is selected in `app_settings.ip_check_provider`. Only
 **IPPure** is implemented today; additional sites can be added to
 `network_test::IpCheckProvider::ALL` without changing the page layout. The
-choice is used by the Network page, the Dashboard's Test All, and the Failover
-group test.
+choice is used by the Network page, the Dashboard's Test All, the Failover
+group test, and the Proxy Nodes **IP Check** batch action.
 
 Implementation: `network_test::test_ip_check` → `network_test::test_ippure`.
 
@@ -77,9 +77,9 @@ Implementation: `network_test::test_ip_check` → `network_test::test_ippure`.
 - The same result is published to the Proxies card's human/bot row and persisted
   in `node_test_results.human_ratio` / `bot_ratio`, and the risk coefficient is
   persisted in `node_test_results.risk_score`, so testing from the Network page
-  (or the Dashboard's Test All, a failover group test, or the background failover
-  cycle) updates the Proxies page immediately and survives a restart. See
-  [storage](storage.md).
+  (or the Dashboard's Test All, a failover group test, the Proxy Nodes IP Check
+  batch action, or the background failover cycle) updates the Proxies page
+  immediately and survives a restart. See [storage](storage.md).
 
 Card rendering (score meter, badges, detection-site select) is described in
 [Network](../pages/network.md#ip-check-ippure).

@@ -47,6 +47,9 @@ this document describes the page's behavior and the fields it renders.
   - IP check (the site selected in the card; IPPure today);
   - DNS Leak;
   - Service Access (including Google Ping).
+- The shared all-tests runner in `src/components/test_suite.rs` owns the
+  full-suite sequencing used by the Proxy Nodes **Test All** option and is
+  designed to be called from this page for a single node as well.
 - Each card has its own **Test / Re-test** button.
 - The Service Access card has a **Choose** button next to its test button; it
   opens the service picker modal described below, so the watched services are

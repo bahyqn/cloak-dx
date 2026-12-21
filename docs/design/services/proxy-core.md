@@ -76,7 +76,7 @@ Start
       · Xray gets XRAY_LOCATION_ASSET=<data>/geo
       · sing-box reads .srs rule-sets by absolute path
       · mihomo reads geosite.dat/geoip.dat from its -d home directory
-      · Redirect stdout/stderr to runtime/<engine>.log
+      · stdout/stderr is captured in memory (no runtime/<engine>.log file)
  └─ wait_until_running: process must not exit within 300ms
  └─ wait_for_listening: wait up to 10s for each required listening port
       · SOCKS / mixed port
@@ -339,25 +339,26 @@ test they start a **temporary instance of the selected engine**. This:
 3. Allocates a temporary loopback proxy port (Xray additionally gets a separate
    SOCKS and HTTP port; sing-box and mihomo use one mixed port).
 4. Reads the active engine's settings and calls its `prepare_for_test`.
-5. Generates a unique file name:
+5. Writes one fixed config file per engine, reused across runs:
 
    ```text
-   runtime/xray-test-<pid>-<unix_nanos>-<sequence>.json
-   runtime/xray-test-<pid>-<unix_nanos>-<sequence>.log
-   runtime/sing-box-test-<pid>-<unix_nanos>-<sequence>.json
-   runtime/sing-box-test-<pid>-<unix_nanos>-<sequence>.log
-   runtime/mihomo-test-<pid>-<unix_nanos>-<sequence>.yaml
-   runtime/mihomo-test-<pid>-<unix_nanos>-<sequence>.log
+   runtime/xray-test.json
+   runtime/sing-box-test.json
+   runtime/mihomo-test.yaml
+   runtime/mihomo-test-home/
    ```
 
-   mihomo additionally gets a unique private home directory
-   `runtime/mihomo-home-<pid>-<nanos>-<seq>` passed via `-d`.
-6. Starts `xray run -c <temp-config>` (with `XRAY_LOCATION_ASSET`),
-   `sing-box run -c <temp-config>` or `mihomo -d <temp-home> -f <temp-config>`.
+   A start lock serializes the config write/spawn/listen window so concurrent
+   tests cannot overwrite the file before the previous core has parsed it;
+   afterward the tested cores run concurrently as usual. Test stdout/stderr is
+   captured in memory and no test log files are created.
+6. Starts `xray run -c <test-config>` (with `XRAY_LOCATION_ASSET`),
+   `sing-box run -c <test-config>` or `mihomo -d <runtime>/mihomo-test-home -f
+   <test-config>`.
 7. Waits for the process to stabilize and for the proxy port to begin
    listening.
-8. Returns `TemporaryCore`; its `Drop` kills the process, waits, and deletes the
-   temp config, log, and (for mihomo) home directory.
+8. Returns `TemporaryCore`; its `Drop` kills and reaps the process. The fixed
+   test config/home remains as one reusable copy under `runtime/`.
 
 ### Test config versus main config
 
@@ -518,7 +519,7 @@ The app points systemd-resolved at the TUN link itself:
   `10.0.0.2`): the gateway itself is a local address, so a query to it never
   enters the tunnel. A `/32` gateway has no neighbour and is not used;
 - authorization is explicit: Settings → General has an **Authorize FakeDNS**
-  button that installs `/etc/polkit-1/rules.d/49-cloak-dx-resolved.rules` behind
+  button that installs `/etc/polkit-1/rules.d/49-cdx-resolved.rules` behind
   one `pkexec` prompt. The rules directory is not traversable by a normal user,
   so the app records a successful install with a `fake-dns-authorized` marker in
   its own data directory. Core starts never prompt: when the marker exists they
