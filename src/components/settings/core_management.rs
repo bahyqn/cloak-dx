@@ -8,8 +8,8 @@ use crate::{
     services::{
         app_log::{AppLog, LogLevel},
         core_manager::{
-            available_releases, core_storage_directory, install_release, remove_install, Channel,
-            Engine,
+            available_releases, core_storage_directory, default_release, install_release,
+            remove_install, with_default_release, Channel, Engine,
         },
         database::{database_path, CoreInstall, Database},
         geo_assets::{
@@ -29,9 +29,13 @@ pub(super) fn CoreManagement() -> Element {
     let mut engine = use_signal(|| "xray".to_string());
     let mut channel = use_signal(|| "main".to_string());
     let mut selected_version = use_signal(String::new);
-    let initial_releases = database
-        .cached_core_releases("xray", "main")
-        .unwrap_or_default();
+    let initial_releases = with_default_release(
+        Engine::Xray,
+        Channel::Main,
+        database
+            .cached_core_releases("xray", "main")
+            .unwrap_or_default(),
+    );
     let mut releases = use_signal(|| initial_releases);
     let mut release_busy = use_signal(|| false);
     let mut status = use_signal(String::new);
@@ -44,6 +48,14 @@ pub(super) fn CoreManagement() -> Element {
     let sing_box_geo_status = geo_asset_status(Engine::SingBox);
     let mihomo_geo_status = geo_asset_status(Engine::Mihomo);
 
+    let current_engine = engine_from_id(&engine());
+    let current_channel = if channel() == "preview" {
+        Channel::Preview
+    } else {
+        Channel::Main
+    };
+    let default_version =
+        default_release(current_engine, current_channel).map(|release| release.version);
     let release_list = releases();
     let selected_release = release_list
         .iter()
@@ -194,7 +206,7 @@ pub(super) fn CoreManagement() -> Element {
             div { class: "setting-divider", "{i18n.t(\"Download Core\")}" }
             p { class: "settings-hint",
                 i { class: "fa-solid fa-circle-info" }
-                "{i18n.t(\"Pick a core, release channel, and version, then download it. Versions are listed from the official release pages for this system's architecture; refresh the list after switching core or channel.\")}"
+                "{i18n.t(\"Pick a core, release channel, and version, then download it. Versions are listed from the official release pages for this system's architecture; the built-in default is always kept first as a rollback version. Refresh the list after switching core or channel.\")}"
             }
             div { class: "setting-item storage-path-item",
                 div { class: "setting-info",
@@ -227,13 +239,20 @@ pub(super) fn CoreManagement() -> Element {
                         engine.set(value.clone());
                         selected_version.set(String::new());
                         let engine_id = value;
+                        let selected_engine = engine_from_id(&engine_id);
                         let channel_id = if channel() == "preview" { "preview" } else { "main" };
-                        releases
-                            .set(
-                                engine_cache_database
-                                    .cached_core_releases(&engine_id, channel_id)
-                                    .unwrap_or_default(),
-                            );
+                        let selected_channel = if channel_id == "preview" {
+                            Channel::Preview
+                        } else {
+                            Channel::Main
+                        };
+                        releases.set(with_default_release(
+                            selected_engine,
+                            selected_channel,
+                            engine_cache_database
+                                .cached_core_releases(&engine_id, channel_id)
+                                .unwrap_or_default(),
+                        ));
                     },
                 }
             }
@@ -253,13 +272,20 @@ pub(super) fn CoreManagement() -> Element {
                         channel.set(value.clone());
                         selected_version.set(String::new());
                         let engine_id = engine();
+                        let selected_engine = engine_from_id(&engine_id);
                         let channel_id = if value == "preview" { "preview" } else { "main" };
-                        releases
-                            .set(
-                                channel_cache_database
-                                    .cached_core_releases(&engine_id, channel_id)
-                                    .unwrap_or_default(),
-                            );
+                        let selected_channel = if channel_id == "preview" {
+                            Channel::Preview
+                        } else {
+                            Channel::Main
+                        };
+                        releases.set(with_default_release(
+                            selected_engine,
+                            selected_channel,
+                            channel_cache_database
+                                .cached_core_releases(&engine_id, channel_id)
+                                .unwrap_or_default(),
+                        ));
                     },
                 }
             }
@@ -291,10 +317,18 @@ pub(super) fn CoreManagement() -> Element {
                         options: release_list
                             .iter()
                             .map(|release| {
-                                SelectOption::new(
-                                    release.version.clone(),
-                                    format!("{} · {}", release.version, release.published_at),
-                                )
+                                let label = if default_version.as_deref()
+                                    == Some(release.version.as_str())
+                                {
+                                    format!(
+                                        "{} · {}",
+                                        release.version,
+                                        i18n.t("Built-in default")
+                                    )
+                                } else {
+                                    format!("{} · {}", release.version, release.published_at)
+                                };
+                                SelectOption::new(release.version.clone(), label)
                             })
                             .collect::<Vec<_>>(),
                         onchange: move |value: String| selected_version.set(value),

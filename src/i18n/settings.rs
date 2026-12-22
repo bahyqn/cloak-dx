@@ -57,9 +57,10 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "Cloak DX 依赖外部代理核心运行。可在此下载 Xray-core、sing-box 或 mihomo，选择要使用的已安装版本，并保持其路由规则所依赖的地理数据为最新。所选核心会显示在侧边栏，并作为每个订阅启动时使用的核心。",
     ),
     ("Download Core", "下载核心"),
+    ("Built-in default", "内置默认"),
     (
-        "Pick a core, release channel, and version, then download it. Versions are listed from the official release pages for this system's architecture; refresh the list after switching core or channel.",
-        "选择核心、发布通道和版本后即可下载。版本列表来自适用于本系统架构的官方发布页面；切换核心或通道后请刷新列表。",
+        "Pick a core, release channel, and version, then download it. Versions are listed from the official release pages for this system's architecture; the built-in default is always kept first as a rollback version. Refresh the list after switching core or channel.",
+        "选择核心、发布通道和版本后即可下载。版本列表来自适用于本系统架构的官方发布页面；内置默认版本始终保留在首位作为回退版本。切换核心或通道后请刷新列表。",
     ),
     ("Proxy core storage", "代理核心存储位置"),
     ("Downloaded core binaries", "已下载的核心二进制文件"),

@@ -1,4 +1,4 @@
-## This library just a dioxus practice demo in linux
+## This library just a dioxus practice demo on linux
 
 ### Serving Your App
 

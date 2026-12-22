@@ -123,7 +123,9 @@ Defaults, validation rules and the tab-to-config mapping are documented in
 ## Core Management
 
 - Install at least one version of the selected engine here before starting a
-  core; the page also offers geodata downloads.
+  core; the page also offers geodata downloads. Main-channel lists put the
+  app's pinned built-in default first and select it by default, so the core
+  can be rolled back to a known-good release.
 - Choosing another engine goes through the same `select_core` path as the Proxies
   header: the running node is stored under the old engine and the process is
   stopped. Core Management does not start the new engine immediately; the Proxies

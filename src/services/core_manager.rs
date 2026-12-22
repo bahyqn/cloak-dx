@@ -115,6 +115,7 @@ pub async fn available_releases(
                 .to_string(),
         });
     }
+    ensure_default_release(engine, channel, &mut available);
     Ok(available)
 }
 
@@ -135,7 +136,9 @@ async fn available_releases_from_atom(
         .text()
         .await
         .map_err(|error| error.to_string())?;
-    parse_atom_releases(&xml, engine, channel)
+    let mut releases = parse_atom_releases(&xml, engine, channel)?;
+    ensure_default_release(engine, channel, &mut releases);
+    Ok(releases)
 }
 
 fn parse_atom_releases(
@@ -239,6 +242,50 @@ fn release_asset(engine: Engine, version: &str) -> (String, String) {
         engine.repository()
     );
     (name, url)
+}
+
+/// Last known-good stable release for each engine, pinned in the app.
+///
+/// These are the versions the app is verified against; keeping them in the
+/// release list lets users roll back when a future upstream release cannot
+/// start or drops a config option the app still generates.
+const DEFAULT_XRAY_VERSION: &str = "v26.11.9";
+const DEFAULT_SING_BOX_VERSION: &str = "v1.14.10";
+const DEFAULT_MIHOMO_VERSION: &str = "v1.19.35";
+
+pub fn default_release(engine: Engine, channel: Channel) -> Option<CoreRelease> {
+    if channel != Channel::Main {
+        return None;
+    }
+    let version = match engine {
+        Engine::Xray => DEFAULT_XRAY_VERSION,
+        Engine::SingBox => DEFAULT_SING_BOX_VERSION,
+        Engine::Mihomo => DEFAULT_MIHOMO_VERSION,
+    };
+    let (asset_name, download_url) = release_asset(engine, version);
+    Some(CoreRelease {
+        version: version.to_string(),
+        asset_name,
+        download_url,
+        published_at: String::new(),
+    })
+}
+
+pub fn with_default_release(
+    engine: Engine,
+    channel: Channel,
+    mut releases: Vec<CoreRelease>,
+) -> Vec<CoreRelease> {
+    ensure_default_release(engine, channel, &mut releases);
+    releases
+}
+
+fn ensure_default_release(engine: Engine, channel: Channel, releases: &mut Vec<CoreRelease>) {
+    let Some(default) = default_release(engine, channel) else {
+        return;
+    };
+    releases.retain(|release| release.version != default.version);
+    releases.insert(0, default);
 }
 
 pub async fn install_release(
@@ -558,5 +605,76 @@ mod tests {
             "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-amd64.tar.gz"
         );
         assert_eq!(preview[0].version, "v1.15.0-alpha.12");
+    }
+
+    #[test]
+    fn built_in_defaults_pin_the_supported_releases() {
+        let xray = default_release(Engine::Xray, Channel::Main).unwrap();
+        let sing_box = default_release(Engine::SingBox, Channel::Main).unwrap();
+        let mihomo = default_release(Engine::Mihomo, Channel::Main).unwrap();
+        let (xray_asset, sing_box_asset, mihomo_asset) = if cfg!(target_arch = "aarch64") {
+            (
+                "Xray-linux-arm64-v8a.zip",
+                "sing-box-1.14.10-linux-arm64.tar.gz",
+                "mihomo-linux-arm64-v1.19.35.gz",
+            )
+        } else {
+            (
+                "Xray-linux-64.zip",
+                "sing-box-1.14.10-linux-amd64.tar.gz",
+                "mihomo-linux-amd64-v1.19.35.gz",
+            )
+        };
+
+        assert_eq!(xray.version, "v26.11.9");
+        assert_eq!(xray.asset_name, xray_asset);
+        assert_eq!(
+            xray.download_url,
+            format!("https://github.com/XTLS/Xray-core/releases/download/v26.11.9/{xray_asset}")
+        );
+        assert_eq!(sing_box.version, "v1.14.10");
+        assert_eq!(sing_box.asset_name, sing_box_asset);
+        assert_eq!(
+            sing_box.download_url,
+            format!(
+                "https://github.com/SagerNet/sing-box/releases/download/v1.14.10/{sing_box_asset}"
+            )
+        );
+        assert_eq!(mihomo.version, "v1.19.35");
+        assert_eq!(mihomo.asset_name, mihomo_asset);
+        assert_eq!(
+            mihomo.download_url,
+            format!(
+                "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/{mihomo_asset}"
+            )
+        );
+        assert!(default_release(Engine::Xray, Channel::Preview).is_none());
+    }
+
+    #[test]
+    fn default_release_stays_first_without_duplicating() {
+        let newer = CoreRelease {
+            version: "v99.0.0".to_string(),
+            asset_name: "newer.zip".to_string(),
+            download_url: "https://example.com/newer.zip".to_string(),
+            published_at: "2027-01-01T00:00:00Z".to_string(),
+        };
+        let default = default_release(Engine::Xray, Channel::Main).unwrap();
+        let merged =
+            with_default_release(Engine::Xray, Channel::Main, vec![newer.clone(), default]);
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].version, "v26.11.9");
+        assert_eq!(
+            merged[0].download_url,
+            default_release(Engine::Xray, Channel::Main)
+                .unwrap()
+                .download_url
+        );
+        assert_eq!(merged[1].version, "v99.0.0");
+
+        let preview = with_default_release(Engine::Xray, Channel::Preview, vec![newer]);
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].version, "v99.0.0");
     }
 }

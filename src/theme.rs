@@ -10,10 +10,15 @@ const BASE_STYLES: &str = concat!(
 );
 const GNOME_LIGHT_STYLES: &str = include_str!("../assets/themes/gnome-light.css");
 const GNOME_DARK_STYLES: &str = include_str!("../assets/themes/gnome-dark.css");
-const MATERIAL_STYLES: &str = concat!(
+const MATERIAL3_STYLES: &str = concat!(
     include_str!("../assets/themes/gnome-light.css"),
     "\n",
-    include_str!("../assets/themes/material.css")
+    include_str!("../assets/themes/material3.css")
+);
+const MATERIAL4_STYLES: &str = concat!(
+    include_str!("../assets/themes/gnome-light.css"),
+    "\n",
+    include_str!("../assets/themes/material4.css")
 );
 const MACOS_LIGHT_STYLES: &str = concat!(
     include_str!("../assets/themes/gnome-light.css"),
@@ -27,25 +32,27 @@ const MACOS_DARK_STYLES: &str = concat!(
 );
 
 /// Available application themes. `Dark` is the look the app shipped with.
-/// The GNOME variants follow Adwaita, `Material` follows a Material 4-style
-/// Google-blue scheme and the `Macos*` variants follow the macOS appearance.
+/// The GNOME variants follow Adwaita, `Material 3` and `Material 4` follow
+/// Google-style Material schemes, and the `Macos*` variants follow macOS.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
     Dark,
     GnomeLight,
     GnomeDark,
-    Material,
+    Material3,
+    Material4,
     MacosLight,
     MacosDark,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 6] = [
+    pub const ALL: [Theme; 7] = [
         Theme::Dark,
         Theme::GnomeLight,
         Theme::GnomeDark,
-        Theme::Material,
+        Theme::Material3,
+        Theme::Material4,
         Theme::MacosLight,
         Theme::MacosDark,
     ];
@@ -55,7 +62,8 @@ impl Theme {
             Theme::Dark => "dark",
             Theme::GnomeLight => "gnome-light",
             Theme::GnomeDark => "gnome-dark",
-            Theme::Material => "material",
+            Theme::Material3 => "material-3",
+            Theme::Material4 => "material-4",
             Theme::MacosLight => "macos-light",
             Theme::MacosDark => "macos-dark",
         }
@@ -66,7 +74,8 @@ impl Theme {
             Theme::Dark => "Dark",
             Theme::GnomeLight => "GNOME Light",
             Theme::GnomeDark => "GNOME Dark",
-            Theme::Material => "Material 4",
+            Theme::Material3 => "Material 3",
+            Theme::Material4 => "Material 4",
             Theme::MacosLight => "macOS Light",
             Theme::MacosDark => "macOS Dark",
         }
@@ -74,12 +83,15 @@ impl Theme {
 
     /// Unknown or missing values fall back to the default theme, so a database
     /// written by a newer build never leaves the window unstyled. The old
-    /// `gnome` key keeps resolving to the light variant.
+    /// `gnome` key keeps resolving to the light variant and `material` keeps
+    /// resolving to Material 4, which is what it selected before Material 3
+    /// was introduced.
     pub fn from_key(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "gnome-light" | "gnome" => Theme::GnomeLight,
             "gnome-dark" => Theme::GnomeDark,
-            "material" | "material-4" => Theme::Material,
+            "material-3" | "material3" => Theme::Material3,
+            "material" | "material-4" | "material4" => Theme::Material4,
             "macos-light" | "macos" | "mac" => Theme::MacosLight,
             "macos-dark" => Theme::MacosDark,
             _ => Theme::Dark,
@@ -101,7 +113,8 @@ pub fn ThemeStyles(theme: Theme) -> Element {
         Theme::Dark => "",
         Theme::GnomeLight => GNOME_LIGHT_STYLES,
         Theme::GnomeDark => GNOME_DARK_STYLES,
-        Theme::Material => MATERIAL_STYLES,
+        Theme::Material3 => MATERIAL3_STYLES,
+        Theme::Material4 => MATERIAL4_STYLES,
         Theme::MacosLight => MACOS_LIGHT_STYLES,
         Theme::MacosDark => MACOS_DARK_STYLES,
     };

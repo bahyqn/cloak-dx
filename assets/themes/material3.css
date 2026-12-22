@@ -1,0 +1,1124 @@
+/*
+ * Material 3 theme — Google blue baseline
+ *
+ * A Google-style Material 3 skin built on the shared light base:
+ *   - primary seed #0b57d0 with tonal containers (#d3e3fd, #e8f0fe)
+ *   - surface #f8fafd, surface container #f0f4f9, cards #ffffff
+ *   - outline #747775, outline variant #c4c7c5, text #1f1f1f / #444746
+ *   - M3 shapes: 16px cards, 28px dialogs, pill buttons and navigation
+ *   - M3 state layers and soft tonal elevation, no purple
+ *
+ * Layout geometry stays identical to the Dark theme; only colour tokens,
+ * surfaces, shadows, typography and corner shapes are changed.
+ */
+
+:root {
+    color-scheme: light;
+
+    /* Material 3 colour roles (Google blue seed) */
+    --m3-primary: #0b57d0;
+    --m3-on-primary: #ffffff;
+    --m3-primary-container: #d3e3fd;
+    --m3-on-primary-container: #041e49;
+    --m3-secondary-container: #e8f0fe;
+    --m3-on-secondary-container: #001d35;
+    --m3-surface: #ffffff;
+    --m3-surface-container-lowest: #ffffff;
+    --m3-surface-container-low: #f7f9fc;
+    --m3-surface-container: #f0f4f9;
+    --m3-surface-container-high: #e9eef6;
+    --m3-surface-container-highest: #e1e8f0;
+    --m3-outline: #747775;
+    --m3-outline-variant: #c4c7c5;
+    --m3-on-surface: #1f1f1f;
+    --m3-on-surface-variant: #444746;
+    --m3-error: #b3261e;
+    --m3-error-container: #f9dedc;
+    --m3-on-error-container: #410e0b;
+    --m3-success: #146c2e;
+    --m3-success-container: #c4eed0;
+    --m3-on-success-container: #072711;
+    --m3-warning: #8f5000;
+    --m3-warning-container: #ffddb0;
+    --m3-on-warning-container: #2e1500;
+
+    /* Shared theme variables consumed by the base skin */
+    --bg-color: #f8fafd;
+    --sidebar-bg: #f0f4f9;
+    --glass-bg: #ffffff;
+    --glass-border: #e1e3e1;
+    --gnome-panel-bg: #f0f4f9;
+
+    --text-primary: #1f1f1f;
+    --text-secondary: #444746;
+
+    --accent-color: #0b57d0;
+    --accent-glow: transparent;
+    --success-color: #146c2e;
+    --warning-color: #8f5000;
+    --danger-color: #b3261e;
+
+    --font-family:
+        "Google Sans", "Roboto", "Noto Sans", "DejaVu Sans", sans-serif;
+
+    --gnome-input-bg: #ffffff;
+    --gnome-inset-bg: #f0f4f9;
+    --gnome-hover-bg: rgba(11, 87, 208, 0.08);
+    --gnome-active-bg: rgba(11, 87, 208, 0.12);
+    --gnome-divider: #c4c7c5;
+    --gnome-border: #e1e3e1;
+    --gnome-button-bg: #d3e3fd;
+    --gnome-button-hover: #c2d7fa;
+    --gnome-button-active: #b1caef;
+    --gnome-button-border: transparent;
+    --gnome-shadow:
+        0 1px 2px rgba(31, 31, 31, 0.08),
+        0 1px 3px rgba(31, 31, 31, 0.06);
+    --gnome-raised-shadow:
+        0 2px 6px rgba(31, 31, 31, 0.12),
+        0 1px 2px rgba(31, 31, 31, 0.08);
+    --gnome-popover-shadow:
+        0 2px 6px rgba(31, 31, 31, 0.16),
+        0 1px 2px rgba(31, 31, 31, 0.1);
+    --gnome-focus-ring: 0 0 0 3px rgba(11, 87, 208, 0.22);
+    --gnome-selection: #d3e3fd;
+    --gnome-selection-strong: #0b57d0;
+
+    --app-select-menu-bg: #ffffff;
+    --app-select-hover-bg: rgba(11, 87, 208, 0.08);
+    --app-select-selected-bg: #d3e3fd;
+    --app-select-shadow: var(--gnome-popover-shadow);
+}
+
+body {
+    background-color: var(--bg-color);
+    background-image: none;
+    color: var(--text-primary);
+    font-family: var(--font-family);
+}
+
+::selection {
+    background: rgba(11, 87, 208, 0.18);
+}
+
+input::placeholder {
+    color: var(--m3-on-surface-variant);
+}
+
+/* ---------------------------------------------------------------- Sidebar */
+
+.sidebar {
+    background: var(--sidebar-bg);
+    border-right-color: transparent;
+    backdrop-filter: none;
+}
+
+.logo {
+    font-weight: 500;
+}
+
+.logo i {
+    color: var(--m3-primary);
+}
+
+.sidebar-toggle {
+    border-radius: 999px;
+}
+
+.sidebar-toggle:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--m3-primary);
+}
+
+.nav-links a,
+.nav-links button {
+    border-radius: 999px;
+    font-weight: 500;
+}
+
+.nav-links a:hover,
+.nav-links button:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--m3-on-surface);
+    border-color: transparent;
+}
+
+.nav-links a.active,
+.nav-links button.active,
+.nav-links a.active:hover,
+.nav-links button.active:hover {
+    background: var(--m3-primary-container);
+    color: var(--m3-on-primary-container);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.status-indicator {
+    background: var(--m3-surface-container-high);
+    border-color: transparent;
+    border-radius: 16px;
+}
+
+.status-indicator .dot {
+    background-color: var(--m3-on-surface-variant);
+    box-shadow: none;
+}
+
+.status-indicator.connected .dot {
+    background-color: var(--m3-success);
+    box-shadow: none;
+}
+
+/* ------------------------------------------------------------------ Cards */
+
+.card {
+    background: var(--m3-surface);
+    border-color: transparent;
+    border-radius: 16px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.card h3 {
+    color: var(--m3-on-surface);
+    font-weight: 500;
+}
+
+.status-card {
+    background: var(--m3-surface-container-low);
+    border-color: transparent;
+}
+
+.status-badge {
+    border-radius: 8px;
+}
+
+.status-badge.connected {
+    background: var(--m3-success-container);
+    color: var(--m3-on-success-container);
+}
+
+.sub-item {
+    background: var(--m3-surface-container);
+    border-radius: 8px;
+}
+
+.country-badge {
+    border-color: var(--m3-outline-variant);
+    background: transparent;
+}
+
+.mode-item {
+    background: var(--m3-surface-container);
+    border-radius: 12px;
+}
+
+.mode-icon {
+    background: transparent;
+    color: var(--m3-primary);
+}
+
+.mode-divider {
+    background: var(--m3-outline-variant);
+}
+
+.mode-selector {
+    background: var(--m3-surface-container);
+    border-radius: 999px;
+}
+
+.mode-btn.active {
+    background: var(--m3-primary-container);
+    color: var(--m3-on-primary-container);
+    box-shadow: none;
+}
+
+.mode-btn:hover:not(.active) {
+    background: var(--gnome-hover-bg);
+    color: var(--m3-on-surface);
+}
+
+.traffic-item i {
+    background: var(--m3-secondary-container);
+    color: var(--m3-primary);
+}
+
+.traffic-item.up i {
+    color: var(--m3-success);
+}
+
+.traffic-item.down i {
+    color: var(--m3-primary);
+}
+
+.traffic-val.down {
+    color: var(--m3-on-surface-variant);
+}
+
+.test-results {
+    background: var(--m3-surface-container);
+    border-radius: 12px;
+}
+
+.result-item {
+    border-bottom-color: var(--m3-outline-variant);
+}
+
+.result-item .label {
+    color: var(--m3-on-surface-variant);
+}
+
+.result-item .value {
+    color: var(--m3-on-surface);
+}
+
+.test-header-small {
+    color: var(--m3-primary);
+}
+
+.btn-text {
+    color: var(--m3-primary);
+}
+
+.btn-text:hover {
+    color: #0842a0;
+}
+
+.setting-info-overlay {
+    background: var(--m3-primary-container);
+    border-left-color: var(--m3-primary);
+    color: var(--m3-on-primary-container);
+    border-radius: 6px;
+}
+
+.setting-info-overlay span {
+    color: var(--m3-on-primary-container);
+}
+
+.dns-rule-item {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 12px;
+}
+
+.dns-rule-item:hover {
+    background: var(--m3-surface-container-low);
+    border-color: var(--m3-outline);
+}
+
+.mode-lan-address {
+    border-color: var(--m3-outline-variant);
+    background: var(--m3-secondary-container);
+    border-radius: 8px;
+}
+
+.lan-port-value {
+    border-color: var(--m3-outline-variant);
+    background-color: var(--m3-surface);
+}
+
+.node-protocol .protocol-chip {
+    border-color: var(--m3-outline-variant);
+    background: var(--m3-surface-container);
+    color: var(--m3-on-surface-variant);
+}
+
+/* ----------------------------------------------------------------- Buttons */
+
+.btn-toggle,
+.btn-primary,
+.btn-secondary {
+    border-radius: 999px;
+    font-weight: 500;
+}
+
+.btn-toggle.start,
+.btn-primary {
+    background: var(--m3-primary);
+    color: var(--m3-on-primary);
+    border-color: transparent;
+    box-shadow: var(--gnome-shadow);
+}
+
+.btn-primary:hover,
+.btn-toggle.start:hover {
+    background: #0842a0;
+    filter: none;
+}
+
+.btn-primary:active,
+.btn-toggle.start:active {
+    background: #06317a;
+    filter: none;
+}
+
+.btn-toggle.stop {
+    background: var(--m3-error);
+    color: #ffffff;
+}
+
+.btn-secondary {
+    background: var(--m3-primary-container);
+    color: var(--m3-on-primary-container);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.btn-secondary:hover {
+    background: var(--gnome-button-hover);
+}
+
+.btn-secondary:active {
+    background: var(--gnome-button-active);
+}
+
+.btn-icon {
+    border-radius: 999px;
+}
+
+.btn-icon:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--m3-primary);
+}
+
+.node-speed-test-btn {
+    background: var(--m3-primary);
+    color: var(--m3-on-primary);
+    border-color: transparent;
+    border-radius: 999px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.node-speed-test-btn:hover {
+    background: #0842a0;
+    filter: none;
+}
+
+.toggle-switch .slider,
+.toggle-switch.small .slider,
+.toggle-switch.extra-small .slider {
+    background: var(--m3-outline-variant);
+}
+
+.toggle-switch input:checked + .slider,
+.toggle-switch.small input:checked + .slider,
+.toggle-switch.extra-small input:checked + .slider {
+    background: var(--m3-primary);
+}
+
+.toggle-switch .slider::before {
+    background: #ffffff;
+}
+
+input[type="checkbox"] {
+    accent-color: var(--m3-primary);
+}
+
+/* ------------------------------------------------------------ Form fields */
+
+.add-sub-form input,
+.setting-input,
+.setting-select,
+.form-input,
+.sub-interval-select,
+.proxy-sort-select,
+.dns-provider-select {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline);
+    border-radius: 4px;
+}
+
+.add-sub-form input:hover,
+.setting-input:hover,
+.setting-select:hover,
+.form-input:hover,
+.sub-interval-select:hover,
+.proxy-sort-select:hover,
+.dns-provider-select:hover {
+    border-color: var(--m3-on-surface);
+}
+
+.add-sub-form input:focus,
+.setting-input:focus,
+.setting-select:focus,
+.form-input:focus,
+.proxy-sort-select:focus,
+.dns-provider-select:focus,
+.line-numbered-textarea:focus-within {
+    background: var(--m3-surface);
+    border-color: var(--m3-primary);
+    box-shadow: var(--gnome-focus-ring);
+}
+
+.setting-select option,
+.proxy-sort-select option,
+.dns-provider-select option {
+    background: var(--m3-surface);
+    color: var(--m3-on-surface);
+}
+
+.line-numbered-textarea {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline);
+    border-radius: 8px;
+}
+
+.line-numbers {
+    background: var(--m3-surface-container);
+    border-right-color: var(--m3-outline-variant);
+}
+
+.settings-examples code {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+    color: var(--m3-on-surface-variant);
+}
+
+.empty-state {
+    background: var(--m3-surface-container);
+}
+
+.core-install-row {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+}
+
+.rules-list {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+}
+
+.rule-item {
+    border-bottom-color: var(--m3-outline-variant);
+}
+
+.badge {
+    background: var(--m3-secondary-container);
+    color: var(--m3-on-secondary-container);
+}
+
+.badge.accent {
+    background: var(--m3-primary);
+    color: var(--m3-on-primary);
+}
+
+.settings-footer code {
+    background: var(--m3-surface-container);
+    color: var(--m3-on-surface);
+}
+
+/* ---------------------------------------------------------------- Settings */
+
+.settings-header {
+    border-bottom-color: var(--m3-outline-variant);
+}
+
+.settings-tabs-nav {
+    background: var(--m3-surface-container);
+    border-color: transparent;
+    border-radius: 999px;
+}
+
+.s-tab-btn {
+    border-radius: 999px;
+    font-weight: 500;
+}
+
+.s-tab-btn:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--m3-on-surface);
+}
+
+.s-tab-btn.active {
+    background: var(--m3-primary-container);
+    color: var(--m3-on-primary-container);
+    box-shadow: none;
+}
+
+.settings-card:hover,
+.settings-card h3 {
+    border-bottom-color: var(--m3-outline-variant);
+}
+
+.settings-card:hover {
+    border-color: var(--m3-outline-variant);
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.settings-card h3 i {
+    color: var(--m3-primary);
+}
+
+.settings-card .settings-hint i {
+    color: var(--m3-primary);
+}
+
+.setting-divider {
+    color: var(--m3-primary);
+    border-top-color: var(--m3-outline-variant);
+}
+
+/* -------------------------------------------------------------- Node cards */
+
+.node-card {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 16px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.node-card:hover {
+    background: var(--m3-surface-container-low);
+    border-color: var(--m3-primary);
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.node-card.active,
+.sub-card.selected {
+    background: var(--m3-primary-container);
+    border-color: var(--m3-primary);
+    box-shadow: 0 0 0 1px var(--m3-primary);
+}
+
+.proxies-page .node-card:hover {
+    border-color: var(--m3-primary);
+    box-shadow: 0 0 0 1px var(--m3-primary), var(--gnome-raised-shadow);
+}
+
+.node-latency {
+    background: var(--m3-surface-container);
+    color: var(--m3-on-surface-variant);
+}
+
+.node-latency.good {
+    background: var(--m3-success-container);
+    color: var(--m3-on-success-container);
+}
+
+.node-latency.medium {
+    background: var(--m3-warning-container);
+    color: var(--m3-on-warning-container);
+}
+
+.node-latency.bad {
+    background: var(--m3-error-container);
+    color: var(--m3-on-error-container);
+}
+
+.node-refresh-btn:hover {
+    background: var(--gnome-hover-bg);
+    color: var(--m3-primary);
+}
+
+.node-meta-grid .meta-item i {
+    color: var(--m3-primary);
+}
+
+.ip-tag {
+    background: var(--m3-surface-container);
+    color: var(--m3-on-surface-variant);
+}
+
+.node-speed-area {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+}
+
+.speed-item .fa-arrow-down {
+    color: var(--m3-primary);
+}
+
+.cert-tag,
+.node-card .node-details .cert-tag {
+    background: var(--m3-success-container);
+    color: var(--m3-on-success-container);
+}
+
+.google-exit-region i {
+    color: var(--m3-primary);
+}
+
+/* --------------------------------------------------------------- Sub cards */
+
+.sub-card {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 16px;
+    box-shadow: var(--gnome-shadow);
+}
+
+.sub-card:hover {
+    background: var(--m3-surface-container-low);
+    border-color: var(--m3-primary);
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+.sub-meta-item i {
+    color: var(--m3-primary);
+}
+
+.sub-card-actions .btn-icon {
+    background: var(--m3-surface-container);
+}
+
+.sub-card-actions .btn-icon:hover {
+    background: var(--m3-error-container);
+    color: var(--m3-error);
+}
+
+.sub-traffic-grid {
+    background: var(--m3-surface-container);
+    border-radius: 12px;
+}
+
+.traffic-stat.full {
+    border-top-color: var(--m3-outline-variant);
+}
+
+.sub-dates {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+}
+
+/* ------------------------------------------------------------------ Modals */
+
+.modal-overlay {
+    background: rgba(0, 0, 0, 0.32);
+    backdrop-filter: none;
+}
+
+.modal {
+    background: var(--m3-surface);
+    border-color: transparent;
+    border-radius: 28px;
+    box-shadow: 0 12px 40px rgba(31, 31, 31, 0.24);
+}
+
+.modal-header {
+    border-bottom-color: var(--m3-outline-variant);
+}
+
+.modal-footer {
+    background: var(--m3-surface-container-low);
+    border-top-color: var(--m3-outline-variant);
+    border-radius: 0 0 28px 28px;
+}
+
+.proxy-toast {
+    background: var(--m3-surface-container-high);
+    border-color: var(--m3-outline-variant);
+    border-left-color: var(--m3-warning);
+    box-shadow: var(--gnome-raised-shadow);
+}
+
+/* ------------------------------------------------------- Native <select>s */
+
+.proxy-sort-select,
+.dns-provider-select {
+    background-color: var(--m3-surface);
+    border-color: var(--m3-outline);
+    border-radius: 4px;
+}
+
+.proxy-sort-select option,
+.dns-provider-select option {
+    background: var(--m3-surface);
+    color: var(--m3-on-surface);
+}
+
+/* -------------------------------------------------------- Custom dropdown */
+
+.app-select-trigger {
+    border-radius: 4px;
+}
+
+.app-select-caret {
+    color: var(--m3-on-surface-variant);
+}
+
+.app-select-menu {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 12px;
+    box-shadow: var(--app-select-shadow);
+    backdrop-filter: none;
+}
+
+.app-select-option {
+    border-radius: 8px;
+}
+
+.app-select-option:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.app-select-option.selected {
+    background: var(--m3-primary-container);
+    color: var(--m3-on-primary-container);
+}
+
+.app-select-check {
+    color: var(--m3-primary);
+}
+
+/* ------------------------------------------------------------------- Logs */
+
+.log-console {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 16px;
+    box-shadow: none;
+}
+
+.log-row:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.log-row.level-info {
+    border-left-color: var(--m3-primary);
+}
+
+.log-row.level-info .log-icon {
+    color: var(--m3-primary);
+}
+
+.log-row.level-error .log-message {
+    color: var(--m3-error);
+}
+
+/* ---------------------------------------------------------------- Network */
+
+.network-card-title i {
+    color: var(--m3-primary);
+}
+
+.network-banner {
+    border-color: var(--m3-outline-variant);
+    border-left-color: var(--m3-warning);
+    background: var(--m3-warning-container);
+    color: var(--m3-on-warning-container);
+}
+
+.network-banner > i {
+    color: var(--m3-warning);
+}
+
+.network-banner strong {
+    color: var(--m3-on-warning-container);
+}
+
+.network-kv {
+    border-bottom-color: var(--m3-outline-variant);
+}
+
+.network-meter {
+    background: var(--m3-surface-container-highest);
+}
+
+.network-badge {
+    background: var(--m3-secondary-container);
+    color: var(--m3-on-secondary-container);
+}
+
+.network-badge.warp {
+    border-color: transparent;
+    background: var(--m3-warning-container);
+    color: var(--m3-on-warning-container);
+}
+
+.network-error span {
+    color: var(--m3-error);
+}
+
+.dns-fallback-note {
+    border-color: var(--m3-outline-variant);
+    border-left-color: var(--m3-primary);
+    background: var(--m3-secondary-container);
+    color: var(--m3-on-secondary-container);
+}
+
+.dns-fallback-note > i {
+    color: var(--m3-primary);
+}
+
+.dns-verdict {
+    border-color: var(--m3-outline-variant);
+    background: var(--m3-surface-container);
+    border-radius: 12px;
+}
+
+.dns-verdict.protected {
+    border-color: transparent;
+    background: var(--m3-success-container);
+    color: var(--m3-on-success-container);
+}
+
+.dns-verdict.mixed {
+    border-color: transparent;
+    background: var(--m3-warning-container);
+    color: var(--m3-on-warning-container);
+}
+
+.dns-verdict.leaking {
+    border-color: transparent;
+    background: var(--m3-error-container);
+    color: var(--m3-on-error-container);
+}
+
+.dns-verdict.protected .dns-verdict-title,
+.dns-verdict.mixed .dns-verdict-title,
+.dns-verdict.leaking .dns-verdict-title {
+    color: inherit;
+}
+
+.dns-verdict.protected > i {
+    color: var(--m3-success);
+}
+
+.dns-verdict.mixed > i {
+    color: var(--m3-warning);
+}
+
+.dns-verdict.leaking > i {
+    color: var(--m3-error);
+}
+
+.dns-resolver-row {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+    border-radius: 12px;
+}
+
+.dns-source {
+    border-color: transparent;
+    background: var(--m3-primary-container);
+    color: var(--m3-on-primary-container);
+}
+
+.service-picker-row:hover {
+    background: var(--gnome-hover-bg);
+    border-color: transparent;
+}
+
+.service-picker-row.selected {
+    background: var(--m3-primary-container);
+    border-color: var(--m3-primary);
+}
+
+.core-install-row {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+}
+
+.failover-check-row input,
+.service-picker-row input[type="checkbox"] {
+    accent-color: var(--m3-primary);
+}
+
+/* --------------------------------------------------------------- Failover */
+
+.failover-toggle {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 12px;
+}
+
+.failover-card {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 16px;
+}
+
+.failover-empty,
+.failover-empty-card {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+}
+
+.failover-node-row {
+    background: var(--m3-surface-container);
+    border-color: var(--m3-outline-variant);
+}
+
+.failover-node-marker {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+}
+
+.failover-node-marker.primary {
+    background: var(--m3-primary);
+    border-color: var(--m3-primary);
+    color: var(--m3-on-primary);
+}
+
+.failover-role {
+    background: var(--m3-secondary-container);
+    color: var(--m3-on-secondary-container);
+}
+
+.failover-role.primary {
+    background: var(--m3-primary-container);
+    color: var(--m3-on-primary-container);
+}
+
+.failover-badge.off,
+.failover-badge.idle {
+    background: var(--m3-surface-container-high);
+    color: var(--m3-on-surface-variant);
+}
+
+.failover-badge.warning {
+    color: var(--m3-on-warning-container);
+    background: var(--m3-warning-container);
+    border-color: transparent;
+}
+
+.failover-badge.on {
+    color: var(--m3-on-success-container);
+    background: var(--m3-success-container);
+    border-color: transparent;
+}
+
+.failover-group-create {
+    border-color: var(--m3-outline);
+    background: transparent;
+    color: var(--m3-primary);
+}
+
+.failover-group-create:hover:not(:disabled) {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-group-tab:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-group-tab.selected {
+    color: var(--m3-on-primary-container);
+    border-color: transparent;
+    background: var(--m3-primary-container);
+}
+
+.failover-group-tab-test:hover:not(:disabled) {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-group-header.active {
+    border-color: transparent;
+    background: var(--m3-success-container);
+    color: var(--m3-on-success-container);
+}
+
+.failover-group-header.active .failover-group-name {
+    border-color: var(--m3-success);
+}
+
+.failover-probe.testing,
+.failover-probe.muted,
+.failover-probe.ratio {
+    background: var(--m3-surface-container-high);
+    border-color: transparent;
+    color: var(--m3-on-surface-variant);
+}
+
+.failover-probe.ok {
+    color: var(--m3-on-success-container);
+    background: var(--m3-success-container);
+    border-color: transparent;
+}
+
+.failover-probe.failed {
+    color: var(--m3-on-error-container);
+    background: var(--m3-error-container);
+    border-color: transparent;
+}
+
+.failover-probe.warn {
+    color: var(--m3-on-warning-container);
+    background: var(--m3-warning-container);
+    border-color: transparent;
+}
+
+.failover-check-toggle {
+    background-color: var(--m3-surface);
+    border-color: var(--m3-outline);
+}
+
+.failover-check-toggle:hover {
+    border-color: var(--m3-on-surface);
+}
+
+.failover-check-menu {
+    background: var(--m3-surface);
+    border-color: var(--m3-outline-variant);
+    border-radius: 12px;
+    box-shadow: var(--gnome-popover-shadow);
+}
+
+.failover-check-row:hover {
+    background: var(--gnome-hover-bg);
+}
+
+.failover-rules-list li::marker {
+    color: var(--m3-primary);
+}
+
+.nav-links button.nav-item.auto-failover-on {
+    color: var(--m3-on-success-container);
+    border-color: transparent;
+    background: var(--m3-success-container);
+}
+
+.nav-links button.nav-item.auto-failover-on i {
+    color: var(--m3-success);
+}
+
+.nav-links button.nav-item.auto-failover-on:hover,
+.nav-links button.nav-item.auto-failover-on.active {
+    color: var(--m3-on-success-container);
+    border-color: transparent;
+    background: var(--m3-success-container);
+    box-shadow: none;
+}
+
+.nav-links button.nav-item.auto-failover-off {
+    color: var(--m3-on-warning-container);
+    border-color: transparent;
+    background: var(--m3-warning-container);
+}
+
+.nav-links button.nav-item.auto-failover-off i {
+    color: var(--m3-warning);
+}
+
+.nav-links button.nav-item.auto-failover-off:hover,
+.nav-links button.nav-item.auto-failover-off.active {
+    color: var(--m3-on-warning-container);
+    border-color: transparent;
+    background: var(--m3-warning-container);
+    box-shadow: none;
+}
+
+/* --------------------------------------------------------- Shared details */
+
+.core-download-progress-bar::-webkit-progress-value,
+.core-download-progress-bar::-moz-progress-bar {
+    background: var(--m3-primary);
+}
+
+.core-download-progress-bar {
+    background: var(--m3-surface-container-highest);
+}
+
+.core-download-progress-bar::-webkit-progress-bar {
+    background: var(--m3-surface-container-highest);
+}
+
+.qr-code-frame {
+    border-radius: 12px;
+    background: #ffffff;
+}
+
+.failover-check-menu,
+.app-select-menu {
+    border-radius: 12px;
+}
