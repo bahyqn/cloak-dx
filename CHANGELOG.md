@@ -2,6 +2,33 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.3.2] - 2026-12-22
+
+- **Release commit:** `f0c67b79e0884ea1ce4fd08d1e9302f9786fb396`
+- **Previous release commit:** `6ac91d9fd4605bb177355e200bf4a1314fe15460`
+- **Range:** `6ac91d9..f0c67b7` (2 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- Built-in pinned default core releases for each engine on the Main channel: Xray-core `v26.11.9`, sing-box `v1.14.10`, and mihomo `v1.19.35` (`src/services/core_manager.rs`). Core Management always keeps the pinned version first in the select, displays it as `vX.Y.Z · Built-in default` without hiding the version, selects it by default, and retains it after release refreshes or offline cache loads so users can roll back to a known-good core (`src/components/settings/core_management.rs`, `src/i18n/settings.rs`).
+- Separate Material 3 and Material 4 themes: added `assets/themes/material3.css`, renamed the previous Material sheet to `assets/themes/material4.css`, and split the `Theme::Material` variant into `Theme::Material3` / `Theme::Material4` with `material-3`/`material3` and `material`/`material-4`/`material4` aliases (`src/theme.rs`, `assets/themes/`).
+
+### Changed
+
+- Crate version bumped to `1.3.2` (`Cargo.toml`).
+- Minor README wording cleanup (`README.md`).
+
+### Documentation / Tooling
+
+- Updated Core Management and Settings design docs for the pinned default releases and rollback behavior (`docs/design/`).
+- Recorded the v1.3.1 changelog entry (`d91fe87`).
+
+### Commits
+
+- `d91fe87` docs: add changelog for v1.3.1
+- `f0c67b7` feat: pin default cores and add Material 3 theme
+
 ## [1.3.1] - 2026-12-22
 
 - **Release commit:** `6ac91d9fd4605bb177355e200bf4a1314fe15460`
