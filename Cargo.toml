@@ -1,6 +1,6 @@
 [package]
 name = "cdx"
-version = "1.3.3"
+version = "1.4.1"
 authors = ["cdx <example@gmail.com>"]
 edition = "2021"
 

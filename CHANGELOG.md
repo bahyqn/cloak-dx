@@ -2,6 +2,55 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.4.1] - 2026-12-25
+
+- **Release commit:** `04b7a49e78f495f4881d8774f29cd710fc629204`
+- **Previous release commit:** `f9b225c80edfd99f330fd0bc639ddbe77c852db4`
+- **Range:** `f9b225c..04b7a49` (1 commit)
+- **Tag:** untagged at generation time
+
+### Changed
+
+- Pinned the built-in default Xray-core release to `v26.12.22` (`src/services/core_manager.rs`).
+- Updated Xray design docs for the 26.12 flat outbound format and pinned default (`docs/design/services/xray-core.md`, `docs/design/services/core-management.md`).
+
+### Fixed
+
+- Fixed Xray 26.12.22 startup failure caused by the removed `settings.vnext` field: generated VLESS/VMess outbounds now use flat `settings` (`address`, `port`, user fields directly), and single-endpoint legacy `vnext` outbounds in full Xray JSON configs are migrated automatically; multi-endpoint legacy outbounds are left untouched (`src/services/xray_config.rs`).
+- Subscription node parsing and sing-box translation now recognize flat Xray 26.12 VLESS/VMess outbounds while keeping the same node keys (`src/services/subscription_manager.rs`, `src/services/sing_box_config.rs`).
+
+### Commits
+
+- `04b7a49` fix: support Xray 26.12 flat outbound settings
+
+## [1.3.3] - 2026-12-24
+
+- **Release commit:** `f9b225c80edfd99f330fd0bc639ddbe77c852db4`
+- **Previous release commit:** `f0c67b79e0884ea1ce4fd08d1e9302f9786fb396`
+- **Range:** `f0c67b7..f9b225c` (2 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- Folder shortcuts in Settings → Core Management: the **Proxy core storage** and **SQLite database** rows now have a folder button that opens the corresponding directory in the desktop file manager (creating the directory first if needed), with `Open folder` Chinese/English labels and hover styling (`src/components/settings/core_management.rs`, `src/i18n/settings.rs`, `assets/themes/default.css`).
+- **Network tuning guide** row in Settings → Preferences: opens a dialog with Debian commands for loading `tcp_bbr`, configuring `fq`/`bbr`, verifying the kernel settings, and keeping Xray's TCP congestion set to `bbr` (`src/components/settings/preferences.rs`, `src/i18n/settings.rs`, `assets/themes/default.css`, `docs/design/pages/settings.md`).
+
+### Changed
+
+- Crate version bumped to `1.3.3` (`Cargo.toml`, `Cargo.lock`).
+- Refreshed locked transitive dependency versions in `Cargo.lock`.
+
+### Documentation / Tooling
+
+- Recorded the v1.3.2 changelog entry (`0931948`).
+- Updated the `git-commit` skill with a direct-commit mode (`d-c` / `c-n`) and simplified the `changelog` skill input to a version string (`.claude/skills/`).
+- Added `ui-mockups` to `.gitignore`.
+
+### Commits
+
+- `0931948` docs: add changelog for v1.3.2
+- `f9b225c` feat: add folder shortcuts for core storage and database
+
 ## [1.3.2] - 2026-12-22
 
 - **Release commit:** `f0c67b79e0884ea1ce4fd08d1e9302f9786fb396`
