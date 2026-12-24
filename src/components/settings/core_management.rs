@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
@@ -213,14 +213,38 @@ pub(super) fn CoreManagement() -> Element {
                     label { "{i18n.t(\"Proxy core storage\")}" }
                     span { "{i18n.t(\"Downloaded core binaries\")}" }
                 }
-                code { class: "storage-path", "{core_storage_directory().display()}" }
+                div { class: "storage-path-line",
+                    code { class: "storage-path", "{core_storage_directory().display()}" }
+                    button {
+                        class: "btn-icon storage-path-open",
+                        r#type: "button",
+                        title: "{i18n.t(\"Open folder\")}",
+                        "aria-label": "{i18n.t(\"Open folder\")}",
+                        onclick: move |_| {
+                            let _ = open_path_in_file_manager(&core_storage_directory());
+                        },
+                        i { class: "fa-solid fa-folder-open" }
+                    }
+                }
             }
             div { class: "setting-item storage-path-item",
                 div { class: "setting-info",
                     label { "{i18n.t(\"SQLite database\")}" }
                     span { "{i18n.t(\"Subscriptions and application data\")}" }
                 }
-                code { class: "storage-path", "{database_path().display()}" }
+                div { class: "storage-path-line",
+                    code { class: "storage-path", "{database_path().display()}" }
+                    button {
+                        class: "btn-icon storage-path-open",
+                        r#type: "button",
+                        title: "{i18n.t(\"Open folder\")}",
+                        "aria-label": "{i18n.t(\"Open folder\")}",
+                        onclick: move |_| {
+                            let _ = open_path_in_file_manager(&database_path());
+                        },
+                        i { class: "fa-solid fa-folder-open" }
+                    }
+                }
             }
             div { class: "setting-item",
                 div { class: "setting-info",
@@ -518,6 +542,34 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{amount:.1} {}", UNITS[unit])
     }
+}
+
+/// Opens a directory, or the directory containing a file, in the desktop file
+/// manager.
+fn open_path_in_file_manager(path: &Path) -> Result<(), String> {
+    let directory = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf())
+    };
+    if !directory.exists() {
+        let _ = std::fs::create_dir_all(&directory);
+    }
+
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let program = "xdg-open";
+
+    std::process::Command::new(program)
+        .arg(&directory)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open {}: {error}", directory.display()))
 }
 
 #[component]

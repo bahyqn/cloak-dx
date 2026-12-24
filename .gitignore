@@ -13,3 +13,5 @@ cdx.*
 !/packaging/arch/
 /packaging/arch/*
 !/packaging/arch/PKGBUILD
+
+ui-mockups

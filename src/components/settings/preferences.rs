@@ -28,6 +28,7 @@ pub(super) fn PreferencesSettings() -> Element {
     let mut theme = use_context::<Signal<Theme>>();
     let mut i18n = use_context::<I18n>();
     let database = use_context::<Arc<Database>>();
+    let mut tuning_open = use_signal(|| false);
     let mut update_via_proxy = use_signal(|| updates_via_proxy(&database));
     let save_database = Arc::clone(&database);
     // How often the background monitor checks the active group's primary.
@@ -175,6 +176,78 @@ pub(super) fn PreferencesSettings() -> Element {
                     onchange: on_concurrency,
                 }
             }
+
+            div { class: "setting-item",
+                div { class: "setting-info",
+                    label { "{i18n.t(\"Network tuning guide\")}" }
+                    span { "{i18n.t(\"View Debian kernel commands for enabling BBR and checking congestion control.\")}" }
+                }
+                button {
+                    class: "btn-secondary small",
+                    id: "open-network-tuning-btn",
+                    onclick: move |_| tuning_open.set(true),
+                    i { class: "fa-solid fa-book-open" }
+                    "{i18n.t(\"Show configuration\")}"
+                }
+            }
         }
+
+        if tuning_open() {
+                div {
+                    class: "modal-overlay active",
+                    id: "network-tuning-modal",
+                    role: "dialog",
+                    "aria-modal": "true",
+                    div { class: "modal",
+                        div { class: "modal-header",
+                            h3 { "{i18n.t(\"Network tuning guide\")}" }
+                            button {
+                                class: "modal-close",
+                                id: "close-network-tuning-modal-btn",
+                                "aria-label": "{i18n.t(\"Close dialog\")}",
+                                onclick: move |_| tuning_open.set(false),
+                                i { class: "fa-solid fa-xmark" }
+                            }
+                        }
+                        div { class: "modal-body",
+                            p { class: "settings-hint",
+                                "{i18n.t(\"Run these commands in a terminal, then restart the proxy core so new connections use BBR.\")}"
+                            }
+                            div { class: "form-group",
+                                label { class: "form-label", "{i18n.t(\"Enabling BBR on Debian\")}" }
+                                pre { class: "tuning-command",
+                                    code {
+                                        "sudo modprobe tcp_bbr\n\
+                                         echo tcp_bbr | sudo tee /etc/modules-load.d/tcp_bbr.conf\n\
+                                         printf 'net.core.default_qdisc=fq\\nnet.ipv4.tcp_congestion_control=bbr\\n' | sudo tee /etc/sysctl.d/99-bbr.conf\n\
+                                         sudo sysctl --system"
+                                    }
+                                }
+                            }
+                            div { class: "form-group",
+                                label { class: "form-label", "{i18n.t(\"Verify the result\")}" }
+                                pre { class: "tuning-command",
+                                    code {
+                                        "cat /proc/sys/net/ipv4/tcp_available_congestion_control\n\
+                                         cat /proc/sys/net/ipv4/tcp_congestion_control\n\
+                                         sysctl net.core.default_qdisc"
+                                    }
+                                }
+                            }
+                            p { class: "settings-hint",
+                                "{i18n.t(\"Xray · General → TCP congestion should stay set to bbr (with TCP Fast Open enabled). BBR is a Linux kernel setting, so sing-box and mihomo benefit from it automatically after enabling it system-wide.\")}"
+                            }
+                        }
+                        div { class: "modal-footer",
+                            button {
+                                class: "btn-primary",
+                                id: "close-network-tuning-footer-btn",
+                                onclick: move |_| tuning_open.set(false),
+                                "{i18n.t(\"Close\")}"
+                            }
+                        }
+                    }
+                }
+            }
     }
 }

@@ -41,7 +41,10 @@ The top of the General tab is the **Preferences** card
 - Theme and Language are single-choice values rendered as compact selects;
 - the subscription update route toggle (**Update through the proxy**);
 - the **Primary check interval** numeric field (seconds) that controls how often
-  the active failover group's primary is probed.
+  the active failover group's primary is probed;
+- the **Network tuning guide** row opens a dialog with Debian commands for
+  enabling the `tcp_bbr` module, setting `fq`/`bbr` via `sysctl`, verifying the
+  result, and keeping Xray's TCP congestion set to `bbr`.
 
 This replaced the earlier full-width theme and language option lists, so the page
 opens with four compact rows instead of several screens of pickers. The card is

@@ -12,17 +12,15 @@ The changelog is the project's memory of release boundaries: each entry records 
 
 ## Input
 
-The user invokes this skill with one of:
+The user invokes this skill with a version string:
 
-- `release version: X`
-- `new version: X`
+- `vX.YY.ZZ` (e.g. `v1.02.00` or `v1.2.0`)
 
-Both mean: create or update the entry for version `X`.
+This means: create or update the entry for version `X`.
 
-- Normalize `X`: strip a leading `v`; keep the semantic version (e.g. `1.2.0`).
-- `release version: X`: `X` is being released. The target commit is the commit for tag `vX` if that tag exists, otherwise `HEAD` (note it as untagged).
-- `new version: X`: `X` is the version currently being prepared. The target commit is `HEAD` at invocation time.
-- If the user gives no version, ask for one. If the intent is ambiguous, ask instead of guessing. In particular, if `X` equals the newest version tag but `HEAD` is ahead of that tag, ask whether `X` is the version being recorded (target = tag commit) or the base for a different new version.
+- Normalize `X`: strip a leading `v`; keep the semantic/numeric version (e.g. `1.2.0` or `1.02.00`).
+- Target commit resolution: if tag `vX` exists, use the commit for `vX`; otherwise use `HEAD` (and note it as untagged).
+- If the user gives no version, ask for one. If the intent is ambiguous, ask instead of guessing. In particular, if `vX` equals the newest version tag but `HEAD` is ahead of that tag, ask whether `X` is the version being recorded (target = tag commit) or the base for a different new version.
 
 ## 1. Validate the version and target
 

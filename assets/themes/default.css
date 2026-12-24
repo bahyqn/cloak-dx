@@ -678,6 +678,65 @@
     user-select: text;
 }
 
+.storage-path-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.storage-path-line .storage-path {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.storage-path-open {
+    flex: 0 0 auto;
+}
+
+.storage-path-open:hover {
+    background: rgba(59, 130, 246, 0.12);
+    color: var(--accent-color);
+}
+
+.tuning-command {
+    margin: 0;
+    padding: 10px 12px;
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--glass-border);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--text-primary);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    line-height: 1.55;
+    white-space: pre;
+    user-select: text;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
+.tuning-command::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+}
+
+.tuning-command::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.tuning-command::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.45);
+    border: none;
+    border-radius: 4px;
+}
+
+.tuning-command::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.7);
+}
+
 .selected-subscription-label {
     color: var(--text-secondary);
     font-size: 0.85rem;

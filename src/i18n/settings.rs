@@ -29,6 +29,23 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
         "How many nodes are tested at once (1-30). Each tested node runs its own temporary core.",
         "同时测试的节点数量（1-30）。每个被测节点会启动独立的临时核心。",
     ),
+    ("Network tuning guide", "网络优化配置"),
+    (
+        "View Debian kernel commands for enabling BBR and checking congestion control.",
+        "查看 Debian 启用 BBR 与检查拥塞控制的系统配置命令。",
+    ),
+    ("Show configuration", "查看配置"),
+    (
+        "Run these commands in a terminal, then restart the proxy core so new connections use BBR.",
+        "在终端运行以下命令，然后重启代理核心，使新连接使用 BBR。",
+    ),
+    ("Enabling BBR on Debian", "在 Debian 上启用 BBR"),
+    ("Verify the result", "验证结果"),
+    (
+        "Xray · General → TCP congestion should stay set to bbr (with TCP Fast Open enabled). BBR is a Linux kernel setting, so sing-box and mihomo benefit from it automatically after enabling it system-wide.",
+        "Xray · General 中的 TCP 拥塞控制应保持为 bbr（同时开启 TCP Fast Open）。BBR 是 Linux 内核设置，系统启用后 sing-box 和 mihomo 也会自动受益。",
+    ),
+    ("Close", "关闭"),
     // Settings shell
     ("Settings", "设置"),
     (
@@ -66,6 +83,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Downloaded core binaries", "已下载的核心二进制文件"),
     ("SQLite database", "SQLite 数据库"),
     ("Subscriptions and application data", "订阅和应用数据"),
+    ("Open folder", "打开文件夹"),
     ("Core", "核心"),
     ("Select which core release to install", "选择要安装的核心版本"),
     ("Release channel", "发布通道"),
