@@ -161,8 +161,8 @@ fn parse_atom_releases(
         };
         let title = title.trim();
         // The Atom `<title>` is the release *name* (for Xray: `Xray-core
-        // v26.11.9`), while the download URL needs the release *tag*
-        // (`v26.11.9`). Reading the tag from the entry link keeps the fallback
+        // v26.12.22`), while the download URL needs the release *tag*
+        // (`v26.12.22`). Reading the tag from the entry link keeps the fallback
         // working when the GitHub API is unavailable.
         let tag = atom_release_tag(entry).unwrap_or_else(|| title.to_string());
         if is_preview_tag(&tag) != (channel == Channel::Preview) {
@@ -249,7 +249,7 @@ fn release_asset(engine: Engine, version: &str) -> (String, String) {
 /// These are the versions the app is verified against; keeping them in the
 /// release list lets users roll back when a future upstream release cannot
 /// start or drops a config option the app still generates.
-const DEFAULT_XRAY_VERSION: &str = "v26.11.9";
+const DEFAULT_XRAY_VERSION: &str = "v26.12.22";
 const DEFAULT_SING_BOX_VERSION: &str = "v1.14.10";
 const DEFAULT_MIHOMO_VERSION: &str = "v1.19.35";
 
@@ -572,21 +572,21 @@ mod tests {
 
     #[test]
     fn atom_titles_use_the_release_tag_in_the_download_url() {
-        // GitHub's feed names Xray releases `Xray-core v26.11.9`; only the tag
+        // GitHub's feed names Xray releases `Xray-core v26.12.22`; only the tag
         // from the entry link resolves to a real download.
         let feed = r#"<feed xmlns="http://www.w3.org/2005/Atom">
             <entry>
-                <title>Xray-core v26.11.9</title>
-                <link rel="alternate" type="text/html" href="https://github.com/XTLS/Xray-core/releases/tag/v26.11.9"/>
-                <id>tag:github.com,2008:Repository/123456/v26.11.9</id>
+                <title>Xray-core v26.12.22</title>
+                <link rel="alternate" type="text/html" href="https://github.com/XTLS/Xray-core/releases/tag/v26.12.22"/>
+                <id>tag:github.com,2008:Repository/123456/v26.12.22</id>
                 <updated>2026-11-09T07:17:13Z</updated>
             </entry>
         </feed>"#;
         let releases = parse_atom_releases(feed, Engine::Xray, Channel::Main).unwrap();
-        assert_eq!(releases[0].version, "v26.11.9");
+        assert_eq!(releases[0].version, "v26.12.22");
         assert!(releases[0]
             .download_url
-            .contains("/releases/download/v26.11.9/Xray-linux-"));
+            .contains("/releases/download/v26.12.22/Xray-linux-"));
         assert!(releases[0].download_url.ends_with(".zip"));
     }
 
@@ -626,11 +626,11 @@ mod tests {
             )
         };
 
-        assert_eq!(xray.version, "v26.11.9");
+        assert_eq!(xray.version, "v26.12.22");
         assert_eq!(xray.asset_name, xray_asset);
         assert_eq!(
             xray.download_url,
-            format!("https://github.com/XTLS/Xray-core/releases/download/v26.11.9/{xray_asset}")
+            format!("https://github.com/XTLS/Xray-core/releases/download/v26.12.22/{xray_asset}")
         );
         assert_eq!(sing_box.version, "v1.14.10");
         assert_eq!(sing_box.asset_name, sing_box_asset);
@@ -664,7 +664,7 @@ mod tests {
             with_default_release(Engine::Xray, Channel::Main, vec![newer.clone(), default]);
 
         assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].version, "v26.11.9");
+        assert_eq!(merged[0].version, "v26.12.22");
         assert_eq!(
             merged[0].download_url,
             default_release(Engine::Xray, Channel::Main)

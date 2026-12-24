@@ -44,6 +44,9 @@ individual nodes; it uses the entire config as the base:
   append the API inbound, API outbound, routing rules, `stats`, and stats
   policy.
 - **No balancer is generated, and hot-switching is not enabled.**
+- Legacy `settings.vnext` VLESS/VMess outbounds with one endpoint and one user
+  are rewritten to the flat `settings` shape required since Xray 26.12; other
+  legacy shapes are left untouched.
 - The subscription's own routing, DNS, outbound config, and ports remain
   unchanged.
 

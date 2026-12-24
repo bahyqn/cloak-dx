@@ -20,7 +20,7 @@ Implementation: `src/services/core_manager.rs` and
 - The Proxies header only offers engines that have an installed binary, because
   selecting one without a binary could not start a core.
 - Main-channel downloads always include one app-pinned **built-in default** per
-  engine — Xray-core `v26.11.9`, sing-box `v1.14.10`, and mihomo `v1.19.35` — at
+  engine — Xray-core `v26.12.22`, sing-box `v1.14.10`, and mihomo `v1.19.35` — at
   the top of the version list (displayed in the select as
   `vX.Y.Z · Built-in default`, keeping the version visible). The pinned URL is
   synthesized from the same official asset naming rules as

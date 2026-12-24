@@ -593,6 +593,73 @@ fn is_xray_config(value: &Value) -> bool {
         })
 }
 
+/// Rewrites legacy Xray outbounds that still use `settings.vnext` into the
+/// flat `settings` shape required since Xray 26.12.
+///
+/// Does not affect outbounds built from proxy links (those are emitted flat
+/// directly); it keeps stored full-config subscriptions loadable.
+fn migrate_legacy_vnext_outbounds(value: &mut Value) {
+    let Some(outbounds) = value.get_mut("outbounds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for outbound in outbounds {
+        migrate_legacy_vnext_outbound(outbound);
+    }
+}
+
+fn migrate_legacy_vnext_outbound(outbound: &mut Value) {
+    let Some(object) = outbound.as_object_mut() else {
+        return;
+    };
+    let is_vless = object.get("protocol").and_then(Value::as_str) == Some("vless");
+    let protocol_ok = matches!(
+        object.get("protocol").and_then(Value::as_str),
+        Some("vless" | "vmess")
+    );
+    if !protocol_ok {
+        return;
+    }
+    let Some(settings) = object.get_mut("settings").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if settings.contains_key("address") {
+        return;
+    }
+    let Some(vnext) = settings.get("vnext").and_then(Value::as_array) else {
+        return;
+    };
+    // Only one server with one user can be represented by the flat shape;
+    // anything fancier would silently drop endpoints, so leave it untouched.
+    let [server] = vnext.as_slice() else {
+        return;
+    };
+    let Some(server) = server.as_object() else {
+        return;
+    };
+    let (Some(address), Some(port)) = (server.get("address"), server.get("port")) else {
+        return;
+    };
+    let Some(users) = server.get("users").and_then(Value::as_array) else {
+        return;
+    };
+    let [user] = users.as_slice() else {
+        return;
+    };
+    let Some(user) = user.as_object() else {
+        return;
+    };
+    let mut flat = Map::new();
+    flat.insert("address".to_string(), address.clone());
+    flat.insert("port".to_string(), port.clone());
+    for (key, value) in user {
+        flat.insert(key.clone(), value.clone());
+    }
+    if is_vless && !flat.contains_key("encryption") {
+        flat.insert("encryption".to_string(), json!("none"));
+    }
+    *settings = flat;
+}
+
 fn prepare_from_config(
     mut value: Value,
     socks_port: u16,
@@ -601,6 +668,7 @@ fn prepare_from_config(
     api_port: Option<u16>,
     settings: &XraySettings,
 ) -> Result<PreparedConfig, String> {
+    migrate_legacy_vnext_outbounds(&mut value);
     let object = value
         .as_object_mut()
         .ok_or_else(|| "The Xray config must be a JSON object.".to_string())?;
@@ -920,6 +988,7 @@ fn prepare_test_config(
     http_port: u16,
     settings: &XraySettings,
 ) -> Result<PreparedConfig, String> {
+    migrate_legacy_vnext_outbounds(&mut value);
     let object = value
         .as_object_mut()
         .ok_or_else(|| "The Xray config must be a JSON object.".to_string())?;
@@ -2008,7 +2077,8 @@ fn outbound_is_unbuildable(outbound: &Value) -> bool {
     }
 
     let address = outbound
-        .pointer("/settings/vnext/0/address")
+        .pointer("/settings/address")
+        .or_else(|| outbound.pointer("/settings/vnext/0/address"))
         .or_else(|| outbound.pointer("/settings/servers/0/address"))
         .and_then(Value::as_str)
         .unwrap_or_default();
@@ -2533,29 +2603,25 @@ fn vless_outbound(uri: &str) -> Result<(Value, Option<String>), String> {
         return Err("VLESS link is missing its user id.".to_string());
     }
 
-    let mut user = Map::new();
-    user.insert("id".to_string(), json!(link.userinfo));
-    user.insert(
+    // Xray 26.12 removed VLESS outbound `settings.vnext`; address, port and the
+    // user fields now live directly in `settings`.
+    let mut settings = Map::new();
+    settings.insert("address".to_string(), json!(link.host));
+    settings.insert("port".to_string(), json!(link.port));
+    settings.insert("id".to_string(), json!(link.userinfo));
+    settings.insert(
         "encryption".to_string(),
         json!(query_value(&link.query, "encryption").unwrap_or("none")),
     );
     if let Some(flow) = query_value(&link.query, "flow") {
-        user.insert("flow".to_string(), json!(flow));
+        settings.insert("flow".to_string(), json!(flow));
     }
     if let Some(encoding) = packet_encoding(&link.query) {
-        user.insert("packetEncoding".to_string(), json!(encoding));
+        settings.insert("packetEncoding".to_string(), json!(encoding));
     }
-
-    let settings = json!({
-        "vnext": [{
-            "address": link.host,
-            "port": link.port,
-            "users": [Value::Object(user)]
-        }]
-    });
     let stream = build_stream_settings(&stream_options_from_query(&link.query));
     Ok((
-        outbound("proxy", "vless", settings, Some(stream)),
+        outbound("proxy", "vless", Value::Object(settings), Some(stream)),
         link.name,
     ))
 }
@@ -2604,23 +2670,21 @@ fn vmess_outbound(uri: &str) -> Result<(Value, Option<String>), String> {
         ..StreamOptions::default()
     };
 
+    // Xray 26.12 removed VMess outbound `settings.vnext` as well; flatten the
+    // server and user fields into `settings`.
     let mut settings = json!({
-        "vnext": [{
-            "address": address,
-            "port": port,
-            "users": [{
-                "id": id,
-                "alterId": alter_id,
-                "security": security
-            }]
-        }]
+        "address": address,
+        "port": port,
+        "id": id,
+        "alterId": alter_id,
+        "security": security
     });
     if let Some(encoding) = payload
         .get("packetEncoding")
         .and_then(Value::as_str)
         .filter(|value| matches!(*value, "packet" | "xudp"))
     {
-        settings["vnext"][0]["users"][0]["packetEncoding"] = json!(encoding);
+        settings["packetEncoding"] = json!(encoding);
     }
     let stream = build_stream_settings(&options);
     Ok((
@@ -2907,7 +2971,7 @@ mod tests {
         let outbounds = prepared.config["outbounds"].as_array().unwrap();
         assert!(!outbounds
             .iter()
-            .any(|outbound| outbound["settings"]["vnext"][0]["address"] == "23.227.38.55"));
+            .any(|outbound| outbound["settings"]["address"] == "23.227.38.55"));
     }
 
     #[test]
@@ -2978,13 +3042,10 @@ mod tests {
         let outbound = &prepared.config["outbounds"][0];
 
         assert_eq!(outbound["protocol"], "vless");
+        assert_eq!(outbound["settings"]["address"], "edge.example.com");
+        assert_eq!(outbound["settings"]["port"], 443);
         assert_eq!(
-            outbound["settings"]["vnext"][0]["address"],
-            "edge.example.com"
-        );
-        assert_eq!(outbound["settings"]["vnext"][0]["port"], 443);
-        assert_eq!(
-            outbound["settings"]["vnext"][0]["users"][0]["id"],
+            outbound["settings"]["id"],
             "11111111-1111-1111-1111-111111111111"
         );
         assert_eq!(outbound["streamSettings"]["network"], "ws");
@@ -3085,7 +3146,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            vless.config["outbounds"][0]["settings"]["vnext"][0]["users"][0]["packetEncoding"],
+            vless.config["outbounds"][0]["settings"]["packetEncoding"],
             "xudp"
         );
 
@@ -3111,7 +3172,7 @@ mod tests {
         let prepared = prepare(raw, Some(&key), 2080, 2081).unwrap();
         let outbound = &prepared.config["outbounds"][0];
 
-        assert_eq!(outbound["settings"]["vnext"][0]["address"], "b.example");
+        assert_eq!(outbound["settings"]["address"], "b.example");
         assert_eq!(prepared.node_name.as_deref(), Some("B"));
     }
 
@@ -3144,12 +3205,9 @@ mod tests {
         let outbound = &prepared.config["outbounds"][0];
 
         assert_eq!(outbound["protocol"], "vmess");
-        assert_eq!(
-            outbound["settings"]["vnext"][0]["address"],
-            "hk.example.com"
-        );
-        assert_eq!(outbound["settings"]["vnext"][0]["port"], 8443);
-        assert_eq!(outbound["settings"]["vnext"][0]["users"][0]["alterId"], 0);
+        assert_eq!(outbound["settings"]["address"], "hk.example.com");
+        assert_eq!(outbound["settings"]["port"], 8443);
+        assert_eq!(outbound["settings"]["alterId"], 0);
         assert_eq!(outbound["streamSettings"]["network"], "ws");
         assert_eq!(outbound["streamSettings"]["wsSettings"]["path"], "/ray");
         assert_eq!(outbound["streamSettings"]["security"], "tls");
@@ -3401,7 +3459,7 @@ mod tests {
         let prepared = prepare(&encoded, None, 2080, 2081).unwrap();
 
         assert_eq!(
-            prepared.config["outbounds"][0]["settings"]["vnext"][0]["address"],
+            prepared.config["outbounds"][0]["settings"]["address"],
             "a.example"
         );
     }
@@ -4308,6 +4366,73 @@ mod tests {
         assert!(!outbounds
             .iter()
             .any(|outbound| outbound["tag"] == FRAGMENT_TAG));
+    }
+
+    #[test]
+    fn legacy_vnext_outbounds_in_full_configs_are_flattened() {
+        let config = json!({
+            "inbounds": [{"protocol": "socks", "port": 1080}],
+            "outbounds": [
+                {
+                    "protocol": "vless",
+                    "tag": "vless",
+                    "settings": {"vnext": [{
+                        "address": "v.example",
+                        "port": 443,
+                        "users": [{
+                            "id": "uuid-1",
+                            "encryption": "none",
+                            "flow": "xtls-rprx-vision"
+                        }]
+                    }]}
+                },
+                {
+                    "protocol": "vmess",
+                    "tag": "vmess",
+                    "settings": {"vnext": [{
+                        "address": "m.example",
+                        "port": 8443,
+                        "users": [{"id": "uuid-2", "alterId": 0, "security": "auto"}]
+                    }]}
+                },
+                {
+                    "protocol": "vless",
+                    "tag": "multi",
+                    "settings": {"vnext": [
+                        {"address": "a.example", "port": 443, "users": [{"id": "a", "encryption": "none"}]},
+                        {"address": "b.example", "port": 443, "users": [{"id": "b", "encryption": "none"}]}
+                    ]}
+                }
+            ]
+        });
+
+        let prepared = prepare_test_config(config, 2080, 2081, &XraySettings::default()).unwrap();
+        let outbounds = prepared.config["outbounds"].as_array().unwrap();
+        let find = |tag: &str| {
+            outbounds
+                .iter()
+                .find(|outbound| outbound["tag"] == tag)
+                .unwrap()
+        };
+
+        let vless = find("vless");
+        assert_eq!(vless["settings"]["address"], "v.example");
+        assert_eq!(vless["settings"]["port"], 443);
+        assert_eq!(vless["settings"]["id"], "uuid-1");
+        assert_eq!(vless["settings"]["flow"], "xtls-rprx-vision");
+        assert_eq!(vless["settings"]["encryption"], "none");
+        assert!(vless["settings"].get("vnext").is_none());
+
+        let vmess = find("vmess");
+        assert_eq!(vmess["settings"]["address"], "m.example");
+        assert_eq!(vmess["settings"]["port"], 8443);
+        assert_eq!(vmess["settings"]["id"], "uuid-2");
+        assert_eq!(vmess["settings"]["alterId"], 0);
+        assert!(vmess["settings"].get("vnext").is_none());
+
+        // A multi-endpoint outbound cannot be flattened without losing a node.
+        let multi = find("multi");
+        assert_eq!(multi["settings"]["vnext"].as_array().unwrap().len(), 2);
     }
 
     #[test]

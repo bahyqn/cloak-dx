@@ -773,6 +773,79 @@ fn xray_json_candidates(entry: &Value) -> Vec<NodeCandidate> {
     let settings = entry.get("settings").unwrap_or(&Value::Null);
 
     let mut candidates = Vec::new();
+    // Xray 26.12 flattened VLESS/VMess outbounds: address, port and user fields
+    // live directly in `settings` instead of `settings.vnext`.
+    if let Some(address) = settings
+        .get("address")
+        .and_then(Value::as_str)
+        .filter(|address| !address.is_empty())
+    {
+        let Some(port) = json_port(settings.get("port")) else {
+            return Vec::new();
+        };
+        let mut outbound = Map::new();
+        outbound.insert("type".to_string(), json!(protocol));
+        outbound.insert("server".to_string(), json!(address));
+        outbound.insert("server_port".to_string(), json!(port));
+        match protocol.as_str() {
+            "vless" => {
+                let Some(id) = settings.get("id").and_then(Value::as_str) else {
+                    return Vec::new();
+                };
+                outbound.insert("uuid".to_string(), json!(id));
+                if let Some(flow) = settings.get("flow").and_then(Value::as_str) {
+                    outbound.insert("flow".to_string(), json!(flow));
+                }
+                if let Some(encoding) = settings.get("packetEncoding").and_then(Value::as_str) {
+                    if let Some(encoding) = packet_encoding_for_sing_box(encoding) {
+                        outbound.insert("packet_encoding".to_string(), json!(encoding));
+                    }
+                }
+            }
+            "vmess" => {
+                let Some(id) = settings.get("id").and_then(Value::as_str) else {
+                    return Vec::new();
+                };
+                outbound.insert("uuid".to_string(), json!(id));
+                outbound.insert(
+                    "security".to_string(),
+                    json!(settings
+                        .get("security")
+                        .and_then(Value::as_str)
+                        .unwrap_or("auto")),
+                );
+                outbound.insert(
+                    "alter_id".to_string(),
+                    json!(settings.get("alterId").and_then(Value::as_u64).unwrap_or(0)),
+                );
+                if let Some(encoding) = settings.get("packetEncoding").and_then(Value::as_str) {
+                    if let Some(encoding) = packet_encoding_for_sing_box(encoding) {
+                        outbound.insert("packet_encoding".to_string(), json!(encoding));
+                    }
+                }
+            }
+            _ => return Vec::new(),
+        }
+        if let Some(tls) = tls.clone() {
+            outbound.insert("tls".to_string(), tls);
+        }
+        if let Some(transport) = transport.clone() {
+            outbound.insert("transport".to_string(), transport);
+        }
+        let name = settings
+            .get("email")
+            .and_then(Value::as_str)
+            .filter(|email| !email.is_empty())
+            .unwrap_or(address)
+            .to_string();
+        let key = node_key(original_protocol, &name, address);
+        return vec![NodeCandidate {
+            key,
+            name,
+            outbound: Value::Object(outbound),
+        }];
+    }
+
     if let Some(servers) = settings.get("vnext").and_then(Value::as_array) {
         for server in servers {
             let Some(address) = server.get("address").and_then(Value::as_str) else {
@@ -2529,6 +2602,46 @@ ss://YWVzLTEyOC1nY206cGFzcw==@d.example:8388#Node D
         let node = outbound(&prepared.config, "cloak-node-0");
         assert_eq!(node["type"], "vmess");
         assert_eq!(node["transport"]["type"], "ws");
+        assert_eq!(node["tls"]["enabled"], true);
+    }
+
+    #[test]
+    fn flat_xray_outbounds_produce_the_same_keys_as_the_proxies_page() {
+        let raw = r#"{"outbounds":[{
+            "protocol":"vless",
+            "tag":"subscription",
+            "settings":{
+                "address":"edge.example",
+                "port":443,
+                "id":"uuid",
+                "encryption":"none",
+                "flow":"xtls-rprx-vision",
+                "packetEncoding":"xudp",
+                "email":"node-a"
+            },
+            "streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"sni.example"}}
+        }]}"#;
+        let nodes = parse_subscription_nodes(raw);
+        assert_eq!(nodes.len(), 1);
+        let selected = subscription_node_key(&nodes[0]);
+
+        let prepared = prepare_with_settings(
+            raw,
+            Some(&selected),
+            2080,
+            None,
+            Some(9090),
+            &sing_box_settings(),
+        )
+        .expect("flat Xray JSON subscriptions are translated");
+        assert_eq!(prepared.node_name.as_deref(), Some("node-a"));
+        let node = outbound(&prepared.config, "cloak-node-0");
+        assert_eq!(node["type"], "vless");
+        assert_eq!(node["server"], "edge.example");
+        assert_eq!(node["server_port"], 443);
+        assert_eq!(node["uuid"], "uuid");
+        assert_eq!(node["flow"], "xtls-rprx-vision");
+        assert_eq!(node["packet_encoding"], "xudp");
         assert_eq!(node["tls"]["enabled"], true);
     }
 

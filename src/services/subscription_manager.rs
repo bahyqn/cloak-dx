@@ -596,6 +596,31 @@ fn push_json_entry_nodes(entry: &serde_json::Value, nodes: &mut Vec<Subscription
         .and_then(serde_json::Value::as_str)
         .filter(|tag| !tag.is_empty());
 
+    // Xray 26.12 flattened VLESS/VMess outbounds: address and user fields sit
+    // directly in `settings` instead of `settings.vnext`.
+    if let Some(settings) = entry.get("settings") {
+        if let Some(address) = settings
+            .get("address")
+            .and_then(serde_json::Value::as_str)
+            .filter(|address| !address.is_empty())
+        {
+            let name = settings
+                .get("email")
+                .and_then(serde_json::Value::as_str)
+                .filter(|email| !email.is_empty())
+                .unwrap_or(address)
+                .to_string();
+            nodes.push(SubscriptionNode {
+                name,
+                protocol: protocol.to_string(),
+                transport: stream_transport.clone(),
+                tls: node_security_value(&protocol_key, stream_tls),
+                address: address.to_string(),
+            });
+            return;
+        }
+    }
+
     if let Some(servers) = entry
         .get("settings")
         .and_then(|settings| settings.get("vnext"))
@@ -1529,6 +1554,19 @@ mod tests {
         assert_eq!(nodes[0].name, "node-a");
         assert_eq!(nodes[1].address, "edge-a.example");
         assert_eq!(nodes[2].name, "node-c");
+    }
+
+    #[test]
+    fn parses_flat_xray_26_12_outbounds() {
+        let xray = r#"{"outbounds":[{"protocol":"vless","tag":"flat","settings":{
+            "address":"edge.example","port":443,"id":"uuid","encryption":"none"
+        },"streamSettings":{"network":"grpc","security":"reality"}}]}"#;
+        let nodes = parse_subscription_nodes(xray);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "edge.example");
+        assert_eq!(nodes[0].address, "edge.example");
+        assert_eq!(nodes[0].transport, "grpc");
+        assert_eq!(nodes[0].tls, "reality");
     }
 
     #[test]
