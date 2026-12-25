@@ -2,6 +2,35 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.5.1] - 2026-12-26
+
+- **Release commit:** `90d84dc280dc1e4ca1fdbc7ef6dafb4160cd2454`
+- **Previous release commit:** `04b7a49e78f495f4881d8774f29cd710fc629204`
+- **Range:** `04b7a49..90d84dc` (2 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- Network header node switch button left of the node selector: switches to the selected node through the same helper as a Proxies card click and is disabled when the selection already matches the node the running core serves (or the subscription's saved selection while stopped) or while switching (`src/components/network.rs`, `src/components/proxies.rs`).
+- Node latency in the Network header node selector: each option and the selected trigger show the node's latest latency right-aligned via the new `SelectOption::with_trailing` support in the themed dropdown (`src/components/network.rs`, `src/components/select.rs`, `assets/themes/default.css`, `docs/design/pages/network.md`).
+- `ProxyCoreStatus.node_key` exposes the node key the running core is actually serving (`src/services/proxy_core.rs`).
+
+### Changed
+
+- Network header selector now mirrors the Proxy Nodes displayed list in the same order through the shared `displayed_proxy_nodes` / `build_proxy_node_cards` builder, including active-engine filtering, sort mode and Hide Timeout / Hide without exit toggles (`src/components/network.rs`, `src/components/proxies.rs`).
+- Node switching logic (live switch, restart fallback, rollback, probing, logs and toasts) extracted into shared `switch_subscription_node`, used by both Proxies card clicks and the Network header button (`src/components/proxies.rs`, `src/components/network.rs`).
+- Network header Test button keeps a fixed width between idle and Testing states so the header does not shift (`assets/themes/default.css`, `docs/design/pages/network.md`).
+
+### Documentation / Tooling
+
+- Updated Network and Proxies design docs for the shared selector builder, node switch button, per-node latency, fixed Test button width, and the shared speed/IP-check persistence paths (`docs/design/pages/network.md`, `docs/design/pages/proxies.md`).
+- Recorded the v1.4.1 changelog entry and bumped the crate version to `1.4.1` (`CHANGELOG.md`, `Cargo.toml`).
+
+### Commits
+
+- `90d84dc` feat: sync network selector with proxies and show node latency
+- `f04928c` chore(release): v1.4.1
+
 ## [1.4.1] - 2026-12-25
 
 - **Release commit:** `04b7a49e78f495f4881d8774f29cd710fc629204`
