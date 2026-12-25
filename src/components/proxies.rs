@@ -215,111 +215,30 @@ struct NodeCardData {
     testing_exit: bool,
 }
 
-#[component]
-pub fn ProxiesPage() -> Element {
-    let database = use_context::<Arc<Database>>();
-    let proxy_core = use_context::<Arc<ProxyCoreService>>();
-    let mut data_revision = use_context::<Signal<u64>>();
-    let _revision = data_revision();
-    // Parsing the subscription on every render is expensive for large node
-    // lists, and test runs bump result signals many times per second. Cache the
-    // selected row and parsed nodes until the underlying data revision changes.
-    let selection_database = Arc::clone(&database);
-    let selected_memo = use_memo(move || {
-        let _ = data_revision();
-        selection_database
-            .selected_subscription()
-            .ok()
-            .flatten()
-            .map(Arc::new)
-    });
-    let selected = selected_memo();
-    // Only the nodes the active core can actually dial are listed; Xray, for
-    // example, has no Hysteria/TUIC/AnyTLS outbound, so showing those cards
-    // would only offer tests that are guaranteed to fail.
-    let active_engine = proxy_core.active_engine(&database);
-    // One entry per installed engine. The header select switches the active
-    // core in place: the Proxies page then lists the nodes that engine can
-    // dial, without a detour through Settings → Core Management.
-    let engine_choices = core_engine_choices(&database);
-    let engine_value = if engine_choices
-        .iter()
-        .any(|(engine, ..)| engine == &active_engine)
-    {
-        active_engine.clone()
-    } else {
-        engine_choices
-            .first()
-            .map(|(engine, ..)| engine.clone())
-            .unwrap_or_default()
-    };
-    let nodes_database = Arc::clone(&database);
-    let nodes_proxy_core = Arc::clone(&proxy_core);
-    let nodes_memo = use_memo(move || {
-        let _ = data_revision();
-        let engine = nodes_proxy_core.active_engine(&nodes_database);
-        selected_memo()
-            .map(|subscription| {
-                filter_nodes_for_engine(
-                    Some(&engine),
-                    parse_subscription_nodes(&subscription.raw_config),
-                )
-            })
-            .unwrap_or_default()
-    });
-    let nodes = nodes_memo.read();
-    let nodes_is_empty = nodes.is_empty();
-    let mut hide_timeout = {
-        let database = Arc::clone(&database);
-        use_signal(move || {
-            database
-                .get_setting(HIDE_TIMEOUT_SETTING)
-                .ok()
-                .flatten()
-                .is_some_and(|value| value == "1")
-        })
-    };
-    // The Address & exit sort has its own filter: that mode groups nodes by
-    // their Google exit, so hiding the ones the exit test found nothing for is
-    // more useful than hiding latency failures, which carry no grouping signal.
-    let mut hide_without_exit = {
-        let database = Arc::clone(&database);
-        use_signal(move || {
-            database
-                .get_setting(HIDE_WITHOUT_EXIT_SETTING)
-                .ok()
-                .flatten()
-                .is_some_and(|value| value == "1")
-        })
-    };
-    let test_ui = use_context::<ProxyTestUi>();
-    let network_ui = use_context::<NetworkTestUi>();
-    let shared_results = use_context::<SharedTestResults>();
-    let app_log = use_context::<AppLog>();
-    let i18n = use_context::<I18n>();
-    let mut batch_running = test_ui.batch_running;
-    let mut ip_check_running = test_ui.ip_check_running;
-    let all_tests_running = test_ui.all_tests_running;
-    let mut sort_mode = test_ui.sort_mode;
-    let toast_message = test_ui.toast_message;
-    let toast_generation = test_ui.toast_generation;
-    let test_progress = test_ui.test_progress;
-
-    let selected_node_key = selected
-        .as_ref()
+/// Builds the Proxies grid from the selected subscription and the running
+/// engine.
+///
+/// The Network page uses this same function to list the nodes the Proxies page
+/// currently displays, so filtering, hiding and sorting stay in one place.
+#[allow(clippy::too_many_arguments)]
+fn build_proxy_node_cards(
+    database: &Database,
+    subscription: Option<&Subscription>,
+    active_engine: &str,
+    nodes: &[SubscriptionNode],
+    test_ui: ProxyTestUi,
+    shared_results: SharedTestResults,
+    current_sort_mode: SortMode,
+    hide_timeout: bool,
+    hide_without_exit: bool,
+) -> Vec<NodeCardData> {
+    let subscription_id = subscription.map(|subscription| subscription.id);
+    let selected_node_key = subscription
         .and_then(|subscription| subscription.selected_node_key.as_deref())
         .map(str::to_string)
         // A node the engine cannot dial is hidden, so it cannot stay selected.
         .filter(|key| nodes.iter().any(|node| &subscription_node_key(node) == key))
         .or_else(|| nodes.first().map(subscription_node_key));
-    let subscription_id = selected.as_ref().map(|subscription| subscription.id);
-    let node_keys = nodes.iter().map(subscription_node_key).collect::<Vec<_>>();
-    let node_names = Arc::new(
-        nodes
-            .iter()
-            .map(|node| (subscription_node_key(node), node.name.clone()))
-            .collect::<HashMap<_, _>>(),
-    );
 
     // Read the rows for the engine this render is describing. This is a direct
     // query rather than a memo: when the engine changes, a memo keyed only on
@@ -328,7 +247,7 @@ pub fn ProxiesPage() -> Element {
     let persisted_results = subscription_id
         .and_then(|subscription_id| {
             database
-                .node_test_results(subscription_id, &active_engine)
+                .node_test_results(subscription_id, active_engine)
                 .ok()
         })
         .unwrap_or_default();
@@ -378,11 +297,11 @@ pub fn ProxiesPage() -> Element {
                 .map(|score| (result.node_key.clone(), score))
         })
         .collect::<HashMap<_, _>>();
-    let speed_provider = proxy_test::speed_test_provider(&database);
+    let speed_provider = proxy_test::speed_test_provider(database);
     let persisted_speeds = subscription_id
         .and_then(|subscription_id| {
             database
-                .node_speed_results(subscription_id, &active_engine)
+                .node_speed_results(subscription_id, active_engine)
                 .ok()
         })
         .unwrap_or_default();
@@ -478,14 +397,185 @@ pub fn ProxiesPage() -> Element {
     // Each sort mode owns its filter: Latency hides failures, Address & exit
     // hides nodes the exit test returned nothing for. A setting from the other
     // mode must not silently remove cards while its toggle is not visible.
-    let current_sort_mode = sort_mode();
     apply_sort_filter(
         &mut node_cards,
+        current_sort_mode,
+        hide_timeout,
+        hide_without_exit,
+    );
+    sort_node_cards(&mut node_cards, current_sort_mode);
+    node_cards
+}
+
+/// One node shown by the Proxies page, with the latency label the Network
+/// header uses in its selector.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DisplayedProxyNode {
+    pub node: SubscriptionNode,
+    pub latency: String,
+}
+
+/// The node list the Proxies page currently displays, in display order.
+///
+/// The Network header selector uses this so both pages always show the same
+/// nodes, including engine filtering, sort order and the active hide toggles.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn displayed_proxy_nodes(
+    database: &Database,
+    subscription: Option<&Subscription>,
+    active_engine: &str,
+    nodes: &[SubscriptionNode],
+    test_ui: ProxyTestUi,
+    shared_results: SharedTestResults,
+    current_sort_mode: SortMode,
+    hide_timeout: bool,
+    hide_without_exit: bool,
+) -> Vec<DisplayedProxyNode> {
+    build_proxy_node_cards(
+        database,
+        subscription,
+        active_engine,
+        nodes,
+        test_ui,
+        shared_results,
+        current_sort_mode,
+        hide_timeout,
+        hide_without_exit,
+    )
+    .into_iter()
+    .map(|card| DisplayedProxyNode {
+        node: card.node,
+        latency: card.latency,
+    })
+    .collect()
+}
+
+/// The hide toggles stored by the Proxies page.
+pub(crate) fn proxy_display_filters(database: &Database) -> (bool, bool) {
+    let hide_timeout = database
+        .get_setting(HIDE_TIMEOUT_SETTING)
+        .ok()
+        .flatten()
+        .is_some_and(|value| value == "1");
+    let hide_without_exit = database
+        .get_setting(HIDE_WITHOUT_EXIT_SETTING)
+        .ok()
+        .flatten()
+        .is_some_and(|value| value == "1");
+    (hide_timeout, hide_without_exit)
+}
+
+#[component]
+pub fn ProxiesPage() -> Element {
+    let database = use_context::<Arc<Database>>();
+    let proxy_core = use_context::<Arc<ProxyCoreService>>();
+    let mut data_revision = use_context::<Signal<u64>>();
+    let _revision = data_revision();
+    // Parsing the subscription on every render is expensive for large node
+    // lists, and test runs bump result signals many times per second. Cache the
+    // selected row and parsed nodes until the underlying data revision changes.
+    let selection_database = Arc::clone(&database);
+    let selected_memo = use_memo(move || {
+        let _ = data_revision();
+        selection_database
+            .selected_subscription()
+            .ok()
+            .flatten()
+            .map(Arc::new)
+    });
+    let selected = selected_memo();
+    // Only the nodes the active core can actually dial are listed; Xray, for
+    // example, has no Hysteria/TUIC/AnyTLS outbound, so showing those cards
+    // would only offer tests that are guaranteed to fail.
+    let active_engine = proxy_core.active_engine(&database);
+    // One entry per installed engine. The header select switches the active
+    // core in place: the Proxies page then lists the nodes that engine can
+    // dial, without a detour through Settings → Core Management.
+    let engine_choices = core_engine_choices(&database);
+    let engine_value = if engine_choices
+        .iter()
+        .any(|(engine, ..)| engine == &active_engine)
+    {
+        active_engine.clone()
+    } else {
+        engine_choices
+            .first()
+            .map(|(engine, ..)| engine.clone())
+            .unwrap_or_default()
+    };
+    let nodes_database = Arc::clone(&database);
+    let nodes_proxy_core = Arc::clone(&proxy_core);
+    let nodes_memo = use_memo(move || {
+        let _ = data_revision();
+        let engine = nodes_proxy_core.active_engine(&nodes_database);
+        selected_memo()
+            .map(|subscription| {
+                filter_nodes_for_engine(
+                    Some(&engine),
+                    parse_subscription_nodes(&subscription.raw_config),
+                )
+            })
+            .unwrap_or_default()
+    });
+    let nodes = nodes_memo.read();
+    let nodes_is_empty = nodes.is_empty();
+    let mut hide_timeout = {
+        let database = Arc::clone(&database);
+        use_signal(move || {
+            database
+                .get_setting(HIDE_TIMEOUT_SETTING)
+                .ok()
+                .flatten()
+                .is_some_and(|value| value == "1")
+        })
+    };
+    // The Address & exit sort has its own filter: that mode groups nodes by
+    // their Google exit, so hiding the ones the exit test found nothing for is
+    // more useful than hiding latency failures, which carry no grouping signal.
+    let mut hide_without_exit = {
+        let database = Arc::clone(&database);
+        use_signal(move || {
+            database
+                .get_setting(HIDE_WITHOUT_EXIT_SETTING)
+                .ok()
+                .flatten()
+                .is_some_and(|value| value == "1")
+        })
+    };
+    let test_ui = use_context::<ProxyTestUi>();
+    let network_ui = use_context::<NetworkTestUi>();
+    let shared_results = use_context::<SharedTestResults>();
+    let app_log = use_context::<AppLog>();
+    let i18n = use_context::<I18n>();
+    let mut batch_running = test_ui.batch_running;
+    let mut ip_check_running = test_ui.ip_check_running;
+    let all_tests_running = test_ui.all_tests_running;
+    let mut sort_mode = test_ui.sort_mode;
+    let toast_message = test_ui.toast_message;
+    let toast_generation = test_ui.toast_generation;
+    let test_progress = test_ui.test_progress;
+
+    let subscription_id = selected.as_ref().map(|subscription| subscription.id);
+    let node_keys = nodes.iter().map(subscription_node_key).collect::<Vec<_>>();
+    let node_names = Arc::new(
+        nodes
+            .iter()
+            .map(|node| (subscription_node_key(node), node.name.clone()))
+            .collect::<HashMap<_, _>>(),
+    );
+
+    let current_sort_mode = sort_mode();
+    let node_cards = build_proxy_node_cards(
+        &database,
+        selected.as_deref(),
+        &active_engine,
+        &nodes,
+        test_ui,
+        shared_results,
         current_sort_mode,
         hide_timeout(),
         hide_without_exit(),
     );
-    sort_node_cards(&mut node_cards, current_sort_mode);
     // The filters can hide the selected node; the locate button has nothing to
     // scroll to then.
     let has_selected_card = node_cards.iter().any(|card| card.selected);
@@ -1968,6 +2058,179 @@ pub(crate) fn show_proxy_toast(
     });
 }
 
+/// Selects a node and, when the running core is serving that subscription,
+/// moves the core to it right away.
+///
+/// The Proxies card click and the Network header switch button both call this
+/// helper so live switching, restart fallback, rollback and toasts stay in
+/// one place.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn switch_subscription_node(
+    database: Arc<Database>,
+    proxy_core: Arc<ProxyCoreService>,
+    subscription_id: i64,
+    node_key: String,
+    node_name: String,
+    app_log: AppLog,
+    mut data_revision: Signal<u64>,
+    mut switch_busy: Signal<bool>,
+    toast_message: Signal<String>,
+    toast_generation: Signal<u64>,
+    i18n: I18n,
+) {
+    if switch_busy() {
+        return;
+    }
+    // Keep the previous selection so a failed live/restart switch can put the
+    // selection back on the node the core is still serving.
+    let previous_key = database
+        .selected_subscription()
+        .ok()
+        .flatten()
+        .and_then(|subscription| subscription.selected_node_key);
+    if database
+        .select_subscription_node(subscription_id, &node_key)
+        .is_err()
+    {
+        return;
+    }
+    data_revision.with_mut(|revision| *revision += 1);
+    let status = proxy_core.status();
+    if !status.running || status.subscription_id != Some(subscription_id) {
+        app_log.record(
+            LogLevel::Info,
+            "Node switch",
+            format!("Selected {node_name}."),
+        );
+        return;
+    }
+    app_log.record(
+        LogLevel::Info,
+        "Node switch",
+        format!("Switching to {node_name}..."),
+    );
+    switch_busy.set(true);
+    let switch_core = Arc::clone(&proxy_core);
+    let switch_database = Arc::clone(&database);
+    let verify_database = Arc::clone(&database);
+    let rollback_database = Arc::clone(&database);
+    let switch_key = node_key.clone();
+    let switch_verify_key = node_key;
+    let switch_log_name = node_name;
+    let rollback_key = previous_key;
+    spawn_forever(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            switch_core.switch_to_node(&switch_database, subscription_id, &switch_key)
+        })
+        .await;
+        match result {
+            Ok(Ok((status, restarted))) => {
+                if let Some(warning) = status.warning.clone() {
+                    data_revision.with_mut(|revision| *revision += 1);
+                    app_log.record(LogLevel::Error, "Node switch", warning.clone());
+                    show_proxy_toast(toast_message, toast_generation, warning);
+                    switch_busy.set(false);
+                    return;
+                }
+                let method = if restarted {
+                    "core restarted"
+                } else {
+                    "live switch"
+                };
+                app_log.record(
+                    LogLevel::Success,
+                    "Node switch",
+                    format!("Switched to {switch_log_name} ({method})."),
+                );
+                show_proxy_toast(
+                    toast_message,
+                    toast_generation,
+                    if restarted {
+                        i18n.t("Node switched. This subscription format restarts the core.")
+                    } else {
+                        i18n.t("Node switched.")
+                    },
+                );
+                if !restarted {
+                    if let Some(socks_port) = status.socks_port {
+                        if let Err(error) = proxy_test::probe_switched_node(socks_port).await {
+                            let still_selected = verify_database
+                                .subscriptions()
+                                .ok()
+                                .and_then(|subscriptions| {
+                                    subscriptions
+                                        .into_iter()
+                                        .find(|subscription| subscription.id == subscription_id)
+                                })
+                                .and_then(|subscription| subscription.selected_node_key)
+                                .as_deref()
+                                == Some(switch_verify_key.as_str());
+                            if still_selected {
+                                app_log.record(
+                                    LogLevel::Error,
+                                    "Node switch",
+                                    format!(
+                                        "Switched to {switch_log_name}, but the node did not answer: {error}",
+                                    ),
+                                );
+                                show_proxy_toast(
+                                    toast_message,
+                                    toast_generation,
+                                    format!(
+                                        "{switch_log_name}: {}",
+                                        i18n.t("The node does not answer. Choose another node."),
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Err(error)) => {
+                if let Some(previous_key) = rollback_key.as_deref() {
+                    if rollback_database
+                        .select_subscription_node(subscription_id, previous_key)
+                        .is_ok()
+                    {
+                        data_revision.with_mut(|revision| *revision += 1);
+                    }
+                }
+                app_log.record(
+                    LogLevel::Error,
+                    "Node switch",
+                    format!("Could not switch to {switch_log_name}: {error}"),
+                );
+                show_proxy_toast(
+                    toast_message,
+                    toast_generation,
+                    format!("{}: {error}", i18n.t("Could not switch node")),
+                );
+            }
+            Err(error) => {
+                if let Some(previous_key) = rollback_key.as_deref() {
+                    if rollback_database
+                        .select_subscription_node(subscription_id, previous_key)
+                        .is_ok()
+                    {
+                        data_revision.with_mut(|revision| *revision += 1);
+                    }
+                }
+                app_log.record(
+                    LogLevel::Error,
+                    "Node switch",
+                    format!("Could not switch to {switch_log_name}: {error}"),
+                );
+                show_proxy_toast(
+                    toast_message,
+                    toast_generation,
+                    format!("{}: {error}", i18n.t("Could not switch node")),
+                );
+            }
+        }
+        switch_busy.set(false);
+    });
+}
+
 #[component]
 fn SubscriptionNodeCard(
     node: SubscriptionNode,
@@ -1989,7 +2252,7 @@ fn SubscriptionNodeCard(
     on_test_exit: EventHandler<String>,
 ) -> Element {
     let database = use_context::<Arc<Database>>();
-    let mut data_revision = use_context::<Signal<u64>>();
+    let data_revision = use_context::<Signal<u64>>();
     let proxy_core = use_context::<Arc<ProxyCoreService>>();
     let test_ui = use_context::<ProxyTestUi>();
     let i18n = use_context::<I18n>();
@@ -2002,6 +2265,7 @@ fn SubscriptionNodeCard(
     let latency_node_key = selected_node_key.clone();
     let exit_node_key = selected_node_key.clone();
     let speed_node_key = selected_node_key;
+    let switch_busy = use_signal(|| false);
     let exit_matches = google_exit_matches(country_code.as_deref(), google_exit.as_ref());
     let exit_country_label = google_exit
         .as_ref()
@@ -2056,175 +2320,19 @@ fn SubscriptionNodeCard(
                     return;
                 }
                 if let Some(subscription_id) = subscription_id {
-                    // Keep the previous selection so a failed live/restart
-                    // switch can put the card back on the node the core is
-                    // still serving.
-                    let previous_key = card_database
-                        .selected_subscription()
-                        .ok()
-                        .flatten()
-                        .and_then(|subscription| subscription.selected_node_key);
-                    if card_database
-                        .select_subscription_node(subscription_id, &card_node_key)
-                        .is_ok()
-                    {
-                        data_revision.with_mut(|revision| *revision += 1);
-                        // When this subscription is the one the core is
-                        // serving, move it to the new node right away. The
-                        // balancer override keeps the process (and every open
-                        // connection) alive.
-                        let status = card_proxy_core.status();
-                        if status.running && status.subscription_id == Some(subscription_id) {
-                            app_log
-                                .record(
-                                    LogLevel::Info,
-                                    "Node switch",
-                                    format!("Switching to {switch_name}..."),
-                                );
-                            let switch_core = Arc::clone(&card_proxy_core);
-                            let switch_database = Arc::clone(&card_database);
-                            let verify_database = Arc::clone(&card_database);
-                            let mut refresh_revision = data_revision; // Restarting a config that cannot switch live
-                            let switch_key = card_node_key.clone();
-                            let switch_verify_key = switch_key.clone();
-                            let switch_log_name = switch_name.clone();
-                            let toast_message = test_ui.toast_message;
-                            let toast_generation = test_ui.toast_generation;
-                            let rollback_database = Arc::clone(&card_database); // A restart can land on another node
-                            let rollback_key = previous_key.clone();
-                            spawn_forever(async move {
-                                let result = tokio::task::spawn_blocking(move || {
-                                        switch_core
-                                            .switch_to_node(
-                                                &switch_database,
-                                                subscription_id,
-                                                &switch_key,
-                                            )
-                                    })
-                                    .await;
-                                match result {
-                                    Ok(Ok((status, restarted))) => {
-                                        if let Some(warning) = status.warning.clone() {
-                                            refresh_revision.with_mut(|revision| *revision += 1);
-                                            app_log
-                                                .record(LogLevel::Error, "Node switch", warning.clone());
-                                            show_proxy_toast(toast_message, toast_generation, warning);
-                                            return; // Another node may have been
-                                        }
-                                        let method = if restarted {
-                                            "core restarted"
-                                        } else {
-                                            "live switch"
-                                        };
-                                        app_log
-                                            .record(
-                                                LogLevel::Success,
-                                                "Node switch",
-                                                format!("Switched to {switch_log_name} ({method})."),
-                                            );
-                                        show_proxy_toast(
-                                            toast_message,
-                                            toast_generation,
-                                            if restarted {
-                                                i18n.t(
-                                                    "Node switched. This subscription format restarts the core.",
-                                                )
-                                            } else {
-                                                i18n.t("Node switched.")
-                                            },
-                                        );
-                                        if !restarted {
-                                            if let Some(socks_port) = status.socks_port {
-                                                if let Err(error) = proxy_test::probe_switched_node(
-                                                        socks_port,
-                                                    )
-                                                    .await
-                                                {
-                                                    let still_selected = verify_database
-                                                        .subscriptions()
-                                                        .ok()
-                                                        .and_then(|subscriptions| {
-                                                            subscriptions
-                                                                .into_iter()
-                                                                .find(|subscription| { subscription.id == subscription_id })
-                                                        })
-                                                        .and_then(|subscription| { subscription.selected_node_key })
-                                                        .as_deref() == Some(switch_verify_key.as_str());
-                                                    if still_selected {
-                                                        app_log
-                                                            .record(
-                                                                LogLevel::Error,
-                                                                "Node switch",
-                                                                format!(
-                                                                    "Switched to {switch_log_name}, but the node did not answer: {error}",
-                                                                ),
-                                                            );
-                                                        show_proxy_toast(
-                                                            toast_message,
-                                                            toast_generation,
-                                                            format!(
-                                                                "{switch_log_name}: {}",
-                                                                i18n.t("The node does not answer. Choose another node."),
-                                                            ),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Ok(Err(error)) => {
-                                        if let Some(previous_key) = rollback_key.as_deref() {
-                                            if rollback_database
-                                                .select_subscription_node(subscription_id, previous_key)
-                                                .is_ok()
-                                            {
-                                                refresh_revision.with_mut(|revision| *revision += 1);
-                                            }
-                                        }
-                                        app_log
-                                            .record(
-                                                LogLevel::Error,
-                                                "Node switch",
-                                                format!("Could not switch to {switch_log_name}: {error}"),
-                                            );
-                                        show_proxy_toast(
-                                            toast_message,
-                                            toast_generation,
-                                            format!("{}: {error}", i18n.t("Could not switch node")),
-                                        );
-                                    }
-                                    Err(error) => {
-                                        if let Some(previous_key) = rollback_key.as_deref() {
-                                            if rollback_database
-                                                .select_subscription_node(subscription_id, previous_key)
-                                                .is_ok()
-                                            {
-                                                refresh_revision.with_mut(|revision| *revision += 1);
-                                            }
-                                        }
-                                        app_log
-                                            .record(
-                                                LogLevel::Error,
-                                                "Node switch",
-                                                format!("Could not switch to {switch_log_name}: {error}"),
-                                            );
-                                        show_proxy_toast(
-                                            toast_message,
-                                            toast_generation,
-                                            format!("{}: {error}", i18n.t("Could not switch node")),
-                                        );
-                                    }
-                                }
-                            });
-                        } else {
-                            app_log
-                                .record(
-                                    LogLevel::Info,
-                                    "Node switch",
-                                    format!("Selected {switch_name}."),
-                                );
-                        }
-                    }
+                    switch_subscription_node(
+                        Arc::clone(&card_database),
+                        Arc::clone(&card_proxy_core),
+                        subscription_id,
+                        card_node_key.clone(),
+                        switch_name.clone(),
+                        app_log,
+                        data_revision,
+                        switch_busy,
+                        test_ui.toast_message,
+                        test_ui.toast_generation,
+                        i18n,
+                    );
                 }
             },
             div { class: "node-header",

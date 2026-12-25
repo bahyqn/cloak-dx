@@ -8,7 +8,10 @@ use std::{
 
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
-use crate::components::proxies::{start_speed_test, ProxyTestUi, SpeedTestState, TestKind};
+use crate::components::proxies::{
+    displayed_proxy_nodes, proxy_display_filters, start_speed_test, switch_subscription_node,
+    ProxyTestUi, SpeedTestState, TestKind,
+};
 use crate::components::select::{Select, SelectOption};
 use crate::i18n::I18n;
 use crate::services::{
@@ -189,19 +192,6 @@ pub fn NetworkPage() -> Element {
     });
     let status = core_status();
     let database = use_context::<Arc<Database>>();
-    let subscription = database.selected_subscription().ok().flatten();
-    let engine = proxy_core.active_engine(&database);
-    let nodes = subscription
-        .as_ref()
-        .map(|subscription| {
-            filter_nodes_for_engine(
-                Some(&engine),
-                parse_subscription_nodes(&subscription.raw_config),
-            )
-        })
-        .unwrap_or_default();
-    let mut picked_node = use_signal(String::new);
-
     let network_ui = use_context::<NetworkTestUi>();
     let shared = use_context::<SharedTestResults>();
     let test_ui = use_context::<ProxyTestUi>();
@@ -212,6 +202,43 @@ pub fn NetworkPage() -> Element {
         mut ip_provider,
         mut services,
     } = network_ui;
+
+    let subscription = database.selected_subscription().ok().flatten();
+    let engine = proxy_core.active_engine(&database);
+    let engine_nodes = subscription
+        .as_ref()
+        .map(|subscription| {
+            filter_nodes_for_engine(
+                Some(&engine),
+                parse_subscription_nodes(&subscription.raw_config),
+            )
+        })
+        .unwrap_or_default();
+    let (hide_timeout, hide_without_exit) = proxy_display_filters(&database);
+    // Use the Proxies page's own card builder so the Network selector mirrors
+    // the nodes that page currently displays: same engine filter, sort order
+    // and Hide Timeout / Hide without exit toggles.
+    let displayed_nodes = displayed_proxy_nodes(
+        &database,
+        subscription.as_ref(),
+        &engine,
+        &engine_nodes,
+        test_ui,
+        shared,
+        (test_ui.sort_mode)(),
+        hide_timeout,
+        hide_without_exit,
+    );
+    let node_latencies = displayed_nodes
+        .iter()
+        .map(|entry| (subscription_node_key(&entry.node), entry.latency.clone()))
+        .collect::<HashMap<_, _>>();
+    let nodes = displayed_nodes
+        .into_iter()
+        .map(|entry| entry.node)
+        .collect::<Vec<_>>();
+    let mut picked_node = use_signal(String::new);
+    let switch_busy = use_signal(|| false);
 
     let app_selected_key = subscription
         .as_ref()
@@ -232,6 +259,27 @@ pub fn NetworkPage() -> Element {
     let selected_node = nodes
         .iter()
         .find(|node| subscription_node_key(node) == selected_key);
+    // The node the running core is actually serving (when it serves this
+    // subscription), otherwise the subscription's saved selection. The switch
+    // button is disabled when the selector already points at it.
+    let running_same_subscription = status.running
+        && subscription
+            .as_ref()
+            .is_some_and(|subscription| status.subscription_id == Some(subscription.id));
+    let active_node_key = running_same_subscription
+        .then(|| status.node_key.clone().or_else(|| app_selected_key.clone()))
+        .flatten()
+        .or_else(|| app_selected_key.clone());
+    let switch_node_disabled = selected_key.is_empty()
+        || active_node_key.as_deref() == Some(selected_key.as_str())
+        || switch_busy();
+    let switch_database = Arc::clone(&database);
+    let switch_core = Arc::clone(&proxy_core);
+    let switch_subscription_id = subscription.as_ref().map(|subscription| subscription.id);
+    let switch_node_key = selected_key.clone();
+    let switch_node_name = selected_node
+        .map(|node| node.name.clone())
+        .unwrap_or_else(|| selected_key.clone());
 
     // Speed card state. The throughput probe is the same function the Proxies
     // cards use, and its results land in the same shared signals and database
@@ -499,6 +547,36 @@ pub fn NetworkPage() -> Element {
                 h2 { class: "page-title", "{i18n.t(\"Network\")}" }
                 div { class: "settings-header-actions",
                     div { class: "network-node-picker",
+                        button {
+                            id: "network-switch-node-btn",
+                            class: "btn-secondary network-switch-node-btn",
+                            title: "{i18n.t(\"Switch to selected node\")}",
+                            "aria-label": "{i18n.t(\"Switch to selected node\")}",
+                            disabled: switch_node_disabled,
+                            onclick: move |_| {
+                                let Some(subscription_id) = switch_subscription_id else {
+                                    return;
+                                };
+                                switch_subscription_node(
+                                    Arc::clone(&switch_database),
+                                    Arc::clone(&switch_core),
+                                    subscription_id,
+                                    switch_node_key.clone(),
+                                    switch_node_name.clone(),
+                                    app_log,
+                                    data_revision,
+                                    switch_busy,
+                                    test_ui.toast_message,
+                                    test_ui.toast_generation,
+                                    i18n,
+                                );
+                            },
+                            if switch_busy() {
+                                i { class: "fa-solid fa-rotate fa-spin" }
+                            } else {
+                                i { class: "fa-solid fa-right-left" }
+                            }
+                        }
                         Select {
                             id: "network-node-select",
                             class: "proxy-sort-select network-node-select",
@@ -513,10 +591,18 @@ pub fn NetworkPage() -> Element {
                                 nodes
                                     .iter()
                                     .map(|node| {
-                                        SelectOption::new(
-                                            subscription_node_key(node),
-                                            node.name.clone(),
-                                        )
+                                        let key = subscription_node_key(node);
+                                        let latency = node_latencies
+                                            .get(&key)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let latency = if latency == "Failed" {
+                                            i18n.t("Failed").to_string()
+                                        } else {
+                                            latency
+                                        };
+                                        SelectOption::new(key, node.name.clone())
+                                            .with_trailing(latency)
                                     })
                                     .collect::<Vec<_>>()
                             },

@@ -72,6 +72,8 @@ pub struct ProxyCoreStatus {
     pub lan_socks_port: Option<u16>,
     pub lan_http_port: Option<u16>,
     pub subscription_id: Option<i64>,
+    /// Key of the node the running core is actually serving.
+    pub node_key: Option<String>,
     pub node_name: Option<String>,
     /// Seconds since the core started, recomputed on every status poll.
     pub uptime_seconds: Option<u64>,
@@ -722,6 +724,7 @@ impl ProxyCoreService {
             lan_socks_port: prepared.lan_socks_port,
             lan_http_port: prepared.lan_http_port,
             subscription_id: Some(subscription.id),
+            node_key: node_key.clone(),
             node_name: prepared.node_name.clone(),
             uptime_seconds: Some(0),
             warning,
@@ -1160,6 +1163,7 @@ fn status_from(core: &RunningCore) -> ProxyCoreStatus {
         lan_socks_port: core.lan_socks_port,
         lan_http_port: core.lan_http_port,
         subscription_id: Some(core.subscription_id),
+        node_key: core.node_key.clone(),
         node_name: core.node_name.clone(),
         uptime_seconds: Some(core.started_at.elapsed().as_secs()),
         warning: None,

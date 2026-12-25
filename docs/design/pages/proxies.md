@@ -30,9 +30,14 @@ core serves.
   it has no outbound for (Hysteria/Hysteria2, TUIC, AnyTLS, ShadowsocksR, SSH);
   sing-box keeps Hysteria2/TUIC/AnyTLS/SSH and hides ShadowsocksR; mihomo keeps
   Hysteria2/TUIC/AnyTLS and hides ShadowsocksR, SSH and WireGuard. A previously
-  selected node that disappears falls back to the first visible node.
+  selected node that disappears falls back to the first visible node. The card
+  builder is shared with the Network header selector through
+  `displayed_proxy_nodes`, so both selectors show the same nodes, filters and
+  order.
 - Clicking a node card persists the selection and asks the running core to switch.
-  The hot-switch/restart behavior and toast/probe handling are owned by
+  The Network header switch button calls the same `switch_subscription_node`
+  helper; hot-switch/restart behavior, rollback and toast/probe handling are
+  owned by
   [proxy-core](../services/proxy-core.md#switching-when-the-user-clicks-a-node).
 
 ## Node cards

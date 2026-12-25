@@ -16,6 +16,8 @@ static SELECT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub struct SelectOption {
     pub value: String,
     pub label: String,
+    /// Optional text aligned to the far right, such as a node's latency.
+    pub trailing: Option<String>,
 }
 
 impl SelectOption {
@@ -23,7 +25,13 @@ impl SelectOption {
         Self {
             value: value.into(),
             label: label.into(),
+            trailing: None,
         }
+    }
+
+    pub fn with_trailing(mut self, trailing: impl Into<String>) -> Self {
+        self.trailing = Some(trailing.into());
+        self
     }
 }
 
@@ -76,6 +84,11 @@ pub fn Select(props: SelectProps) -> Element {
     // Rough height of the option list, used to decide whether it fits below
     // the trigger. One row is about 34px; the menu is capped by CSS at 320px.
     let estimated_menu_height = (props.options.len().min(9) as f64 * 34.0 + 18.0).min(320.0);
+    let current_trailing = props
+        .options
+        .iter()
+        .find(|option| option.value == value)
+        .and_then(|option| option.trailing.clone());
     let current_label = props
         .options
         .iter()
@@ -145,6 +158,9 @@ pub fn Select(props: SelectProps) -> Element {
                     }
                 },
                 span { class: "app-select-label", "{current_label}" }
+                if let Some(trailing) = current_trailing {
+                    span { class: "app-select-trailing", "{trailing}" }
+                }
                 i { class: "fa-solid fa-chevron-down app-select-caret" }
             }
             if open() {
@@ -157,6 +173,7 @@ pub fn Select(props: SelectProps) -> Element {
                         {
                             let option_value = option.value.clone();
                             let label = option.label.clone();
+                            let trailing = option.trailing.clone();
                             let selected = option.value == value;
                             let option_class = if selected {
                                 "app-select-option selected"
@@ -176,6 +193,9 @@ pub fn Select(props: SelectProps) -> Element {
                                     span { class: "app-select-option-label", "{label}" }
                                     if selected {
                                         i { class: "fa-solid fa-check app-select-check" }
+                                    }
+                                    if let Some(trailing) = trailing {
+                                        span { class: "app-select-option-trailing", "{trailing}" }
                                     }
                                 }
                             }

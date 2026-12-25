@@ -5,6 +5,7 @@ pub(crate) const MESSAGES: &[(&str, &str)] = &[
     ("Network", "网络"),
     ("No active node", "无活动节点"),
     ("Node to test", "要测试的节点"),
+    ("Switch to selected node", "切换到所选节点"),
     ("No running node", "当前无运行节点"),
     ("No node selected", "未选择节点"),
     (

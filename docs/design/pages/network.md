@@ -24,10 +24,19 @@ this document describes the page's behavior and the fields it renders.
 
 ## Page state and entry points
 
-- The header shows a selector with the selected subscription's nodes. To its
-  right, a static label names the node the running core is actually serving (or
-  "No running node"); it deliberately does not follow the selector, because
-  picking an option only changes what the checks target.
+- The header shows the same nodes the Proxies page currently displays, in the
+  same order. Both pages build the list through `displayed_proxy_nodes`, so the
+  active-engine filter, sort mode and Hide Timeout / Hide without exit toggles
+  stay in sync. Each option shows the node name with its latest latency
+  right-aligned; the same latency appears in the selected trigger. To the right
+  of the selector, a static label names the node the running core is actually
+  serving (or "No running node"); it deliberately does not follow the selector,
+  because picking an option only changes what the checks target.
+- To the left of the selector is a switch-node button. It selects the option
+  currently chosen in the selector and moves the running core to it through the
+  same `switch_subscription_node` helper as a Proxies card click. When the
+  selector already points at the node the core is serving (or the subscription's
+  saved node while the core is stopped), the button is disabled.
 - When no subscription or node is available, the banner says so and all test
   buttons are disabled.
 - The running core can only answer for the node it serves. Selecting another node
@@ -55,7 +64,8 @@ this document describes the page's behavior and the fields it renders.
   opens the service picker modal described below, so the watched services are
   edited in one place instead of through a row of selects.
 - While any check is running for the selected node, the top button shows a
-  spinning icon and the node selector is disabled.
+  spinning icon and the node selector is disabled. The Test button keeps a fixed
+  width in both the idle and Testing states so the header does not shift.
 - Results survive navigation and node switches because they are stored per node
   at the app scope. A probe started on this page is never canceled by leaving it.
 - Selecting a node shows that node's last measurements; no clearing happens on
@@ -104,6 +114,12 @@ The card displays:
 The score bands and type mapping are documented in
 [network-test](../services/network-test.md#ip-check-ippure).
 
+The card's **Test / Re-test** button and the Proxies page's **IP Check** batch
+both call `components::network::check_ippure`; the helper owns the probe,
+`SharedTestResults` publishing and the SQLite row written through
+`Database::record_node_ippure`, so human/bot share and risk score survive
+navigation and restarts from either page.
+
 ## Service Access
 
 - A **picker modal** opened from the card's **Choose** button has a checkbox per
@@ -144,6 +160,9 @@ shows:
 Its Start/Re-test handler is the shared `components::proxies::start_speed_test`,
 which every Proxies card speed icon also calls, so both pages use the same
 cancellable, provider-aware probe and publish results through the same signals.
+`apply_speed_result` writes download, upload and quality grades to
+`node_speed_results` and the accompanying human/bot share to
+`node_test_results`, so both pages read back the same persisted values.
 
 The Network Speed Test card always shows the Network quality rows for the
 selected site. A node without stored data shows five empty stars and `—`; a
