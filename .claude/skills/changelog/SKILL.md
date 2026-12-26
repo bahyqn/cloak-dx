@@ -1,6 +1,6 @@
 ---
 name: changelog
-description: Generate or update the single project changelog (CHANGELOG.md) for a release or new version. Use when the user says "release version: X", "new version: X", or asks to generate/update the changelog. It diffs the commits since the last recorded release commit, inspects the actual code changes, records the release commit key, and summarizes what changed.
+description: Generate or update the single project changelog (CHANGELOG.md) for a release or new version. Use when the user says "release version: X", "new version: X", or asks to generate/update the changelog. It diffs the commits since the last recorded release commit, inspects the actual code changes, records the release commit key, summarizes what changed, and commits CHANGELOG.md automatically.
 allowed-tools: Bash, Read, Edit, Write
 ---
 
@@ -141,7 +141,7 @@ Rules:
 - Use today's date (`date +%F`) for the entry.
 - This remains the only changelog file; do not touch `AUDIT.md` or the design docs under `docs/`.
 
-## 5. Verify and report
+## 5. Verify, commit, and report
 
 - Re-read the updated file and confirm the new entry is first and well-formed.
 - Check the edit is scoped:
@@ -150,6 +150,18 @@ Rules:
   git status --short
   ```
 - Sanity-check: version matches the input, dates are today, commit count matches `git rev-list --count "$BASE..$TARGET"`, and base/target SHAs in the entry match the values actually used.
-- Report to the user: version, base → target, number of commits, main change areas, and the file path.
+- Commit the changelog entry automatically without waiting for approval. Stage only `CHANGELOG.md` so unrelated dirty files stay untouched:
+  ```bash
+  git add CHANGELOG.md
+  git commit -m "$(cat <<'EOF'
+  docs: add changelog for vX.Y.Z
+
+  Co-Authored-By: Claude Code <noreply@anthropic.com>
+  EOF
+  )"
+  ```
+  Replace `X.Y.Z` with the normalized version. Use `docs: update changelog for vX.Y.Z` when regenerating an existing entry instead of adding a new one. Never push; local commit only.
+- If the changelog was already recorded and no file change was made, do not create an empty commit.
+- If the commit fails, report the error and stop; do not fabricate success.
+- Report to the user: version, base → target, number of commits, main change areas, the file path, the new commit hash and subject, and any files left unstaged.
 - Remind the user that the GitHub release body is generated only from this file, so the entry must be committed on the tagged commit before the tag is pushed.
-- Do not commit unless the user asks. If they want a commit, offer the `git-commit` skill.

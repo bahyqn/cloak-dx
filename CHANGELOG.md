@@ -2,6 +2,33 @@
 
 All notable changes to this project, grouped by release. Each entry records the release commit key used as the base for the next diff.
 
+## [1.5.2] - 2026-12-26
+
+- **Release commit:** `50fba9b6b31ec12fc94e4d0625c34bb2f81362d6`
+- **Previous release commit:** `90d84dc280dc1e4ca1fdbc7ef6dafb4160cd2454`
+- **Range:** `90d84dc..50fba9b` (3 commits)
+- **Tag:** untagged at generation time
+
+### Added
+
+- Fallible Dioxus signal helpers (`SignalWriteExt::set_if_alive`, `with_mut_if_alive`, `SignalReadExt::get_if_alive`) so background tasks skip UI updates when the owning scope has already been dropped (`src/components/signal_ext.rs`, `src/components/mod.rs`).
+
+### Fixed
+
+- Prevented sudden application exits during testing and node switching caused by `ValueDroppedError` panics when a `spawn_forever` task wrote to a component-scoped signal after its page or card unmounted. Applied across node switching, shared speed and IP-check tests, Network service picker, Proxies engine switching and toasts, Failover group tests, dashboard connection controls and proxy mode settings, and the Xray/sing-box/mihomo settings and core-management pages (`src/components/proxies.rs`, `src/components/network.rs`, `src/components/failover.rs`, `src/components/dashboard/connection_card.rs`, `src/components/dashboard/proxy_modes.rs`, `src/components/settings/core_management.rs`, `src/components/settings/xray_settings.rs`, `src/components/settings/sing_box_settings.rs`, `src/components/settings/mihomo_settings.rs`).
+- Added a 5-second SQLite `busy_timeout` in `Database::open` so overlapping application launches wait for the database lock instead of panicking with `DatabaseBusy` during startup schema checks (`src/services/database.rs`).
+
+### Documentation / Tooling
+
+- Recorded the v1.5.1 changelog entry and bumped the crate version to `1.5.1` (`CHANGELOG.md`, `Cargo.toml`, `Cargo.lock`), then bumped the crate version to `1.5.2` in the crash-fix commit (`Cargo.toml`, `Cargo.lock`).
+- Reformatted a service category assertion in the test module without changing its behavior (`src/services/service_access.rs`).
+
+### Commits
+
+- `50fba9b` test: add test
+- `3987554` fix: prevent dropped-signal panics from background tasks
+- `7eb5441` chore(release): v1.5.1
+
 ## [1.5.1] - 2026-12-26
 
 - **Release commit:** `90d84dc280dc1e4ca1fdbc7ef6dafb4160cd2454`
