@@ -7,5 +7,6 @@ pub mod proxies;
 pub mod proxy_test_select;
 pub mod select;
 pub mod settings;
+pub mod signal_ext;
 pub mod subscriptions;
 pub mod test_suite;

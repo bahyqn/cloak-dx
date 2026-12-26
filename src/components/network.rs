@@ -13,6 +13,7 @@ use crate::components::proxies::{
     ProxyTestUi, SpeedTestState, TestKind,
 };
 use crate::components::select::{Select, SelectOption};
+use crate::components::signal_ext::SignalWriteExt;
 use crate::i18n::I18n;
 use crate::services::{
     app_log::{AppLog, LogLevel},
@@ -1200,9 +1201,11 @@ pub fn NetworkPage() -> Element {
                                                                     logs,
                                                                 )
                                                                 .await;
-                                                                row_running_signal.with_mut(|set| {
-                                                                    set.remove(&row_service);
-                                                                });
+                                                                row_running_signal.with_mut_if_alive(
+                                                                    |set| {
+                                                                        set.remove(&row_service);
+                                                                    },
+                                                                );
                                                             });
                                                         },
                                                         if row_active {

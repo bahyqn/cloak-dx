@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::components::select::{Select, SelectOption};
+use crate::components::signal_ext::SignalWriteExt;
 use crate::i18n::I18n;
 use crate::services::{
     database::Database,
@@ -84,7 +85,7 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 let next = status_probe.status();
                 if core_status() != next {
-                    core_status.set(next);
+                    core_status.set_if_alive(next);
                 }
             }
         }
@@ -99,8 +100,8 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
             return;
         }
         let previous = settings();
-        busy.set(true);
-        status.set(
+        busy.set_if_alive(true);
+        status.set_if_alive(
             if persist_core.status().running {
                 i18n.t("Applying changes to the running core...")
             } else {
@@ -122,24 +123,24 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
             .await;
             match outcome {
                 Ok(Ok(message)) => {
-                    settings.set(next);
-                    status.set(message);
+                    settings.set_if_alive(next);
+                    status.set_if_alive(message);
                 }
                 Ok(Err(message)) => {
                     // `apply_settings` already restored the previous values on
                     // disk when the restarted core refused the new config.
-                    settings.set(previous);
-                    status.set(message);
+                    settings.set_if_alive(previous);
+                    status.set_if_alive(message);
                 }
                 Err(error) => {
-                    settings.set(previous);
-                    status.set(error.to_string());
+                    settings.set_if_alive(previous);
+                    status.set_if_alive(error.to_string());
                 }
             }
             // A restart may have bound a new dynamic port; show it right away
             // instead of waiting for the next poll.
-            core_status.set(status_core.status());
-            busy.set(false);
+            core_status.set_if_alive(status_core.status());
+            busy.set_if_alive(false);
         });
     });
 
@@ -246,8 +247,8 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                         if busy() {
                                             return;
                                         }
-                                        busy.set(true);
-                                        status.set(
+                                        busy.set_if_alive(true);
+                                        status.set_if_alive(
                                             i18n.t("Waiting for administrator authorization...")
                                                 .to_string(),
                                         );
@@ -258,18 +259,18 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                             .await;
                                             match result {
                                                 Ok(Ok(())) => {
-                                                    fake_dns_authorized_state.set(
+                                                    fake_dns_authorized_state.set_if_alive(
                                                         crate::services::proxy_core::fake_dns_authorized(),
                                                     );
-                                                    status.set(
+                                                    status.set_if_alive(
                                                         i18n.t("FakeDNS authorization removed. Restart the core to restore the normal DNS.")
                                                             .to_string(),
                                                     );
                                                 }
-                                                Ok(Err(error)) => status.set(error),
-                                                Err(error) => status.set(error.to_string()),
+                                                Ok(Err(error)) => status.set_if_alive(error),
+                                                Err(error) => status.set_if_alive(error.to_string()),
                                             }
-                                            busy.set(false);
+                                            busy.set_if_alive(false);
                                         });
                                     },
                                     i { class: "fa-solid fa-trash-can" }
@@ -283,8 +284,8 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                         if busy() {
                                             return;
                                         }
-                                        busy.set(true);
-                                        status.set(
+                                        busy.set_if_alive(true);
+                                        status.set_if_alive(
                                             i18n.t("Waiting for administrator authorization...")
                                                 .to_string(),
                                         );
@@ -295,18 +296,18 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                             .await;
                                             match result {
                                                 Ok(Ok(())) => {
-                                                    fake_dns_authorized_state.set(
+                                                    fake_dns_authorized_state.set_if_alive(
                                                         crate::services::proxy_core::fake_dns_authorized(),
                                                     );
-                                                    status.set(
+                                                    status.set_if_alive(
                                                         i18n.t("FakeDNS authorization installed. Restart the core to apply it.")
                                                             .to_string(),
                                                     );
                                                 }
-                                                Ok(Err(error)) => status.set(error),
-                                                Err(error) => status.set(error.to_string()),
+                                                Ok(Err(error)) => status.set_if_alive(error),
+                                                Err(error) => status.set_if_alive(error.to_string()),
                                             }
-                                            busy.set(false);
+                                            busy.set_if_alive(false);
                                         });
                                     },
                                     i { class: "fa-solid fa-key" }
@@ -506,7 +507,7 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 match event.value().parse() {
                                     Ok(port) if port != 0 => next.local_socks_port = port,
                                     _ => {
-                                        status.set(
+                                        status.set_if_alive(
                                             i18n.t("Enter a valid port between 1 and 65535.")
                                                 .to_string(),
                                         );
@@ -534,7 +535,7 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                 match event.value().parse() {
                                     Ok(port) if port != 0 => next.local_http_port = port,
                                     _ => {
-                                        status.set(
+                                        status.set_if_alive(
                                             i18n.t("Enter a valid port between 1 and 65535.")
                                                 .to_string(),
                                         );
@@ -1329,8 +1330,8 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                     if busy() {
                                         return;
                                     }
-                                    busy.set(true);
-                                    status.set(
+                                    busy.set_if_alive(true);
+                                    status.set_if_alive(
                                         i18n.t("Waiting for administrator authorization...")
                                             .to_string(),
                                     );
@@ -1338,13 +1339,13 @@ pub(super) fn XraySettingsPanel(section: XraySettingsSection) -> Element {
                                     let proxy_core = Arc::clone(&grant_core);
                                     spawn(async move {
                                         match proxy_core.grant_tun_privileges(&database).await {
-                                            Ok(()) => status.set(
+                                            Ok(()) => status.set_if_alive(
                                                 i18n.t("TUN permissions granted. Enable TUN mode if needed, then start the core.")
                                                     .to_string(),
                                             ),
-                                            Err(error) => status.set(error),
+                                            Err(error) => status.set_if_alive(error),
                                         }
-                                        busy.set(false);
+                                        busy.set_if_alive(false);
                                     });
                                 },
                                 i { class: "fa-solid fa-shield-halved" }

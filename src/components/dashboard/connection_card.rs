@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     components::proxies::ProxyTestUi,
+    components::signal_ext::SignalWriteExt,
     i18n::I18n,
     services::{
         app_log::{AppLog, LogLevel},
@@ -43,7 +44,7 @@ pub(super) fn ConnectionCard(
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 let next = status_probe.status();
                 if core_status() != next {
-                    core_status.set(next);
+                    core_status.set_if_alive(next);
                 }
             }
         }
@@ -54,8 +55,8 @@ pub(super) fn ConnectionCard(
         if core_busy() {
             return;
         }
-        core_busy.set(true);
-        core_error.set(String::new());
+        core_busy.set_if_alive(true);
+        core_error.set_if_alive(String::new());
         let current = core_status();
         let proxy_core = Arc::clone(&proxy_core_for_toggle);
         let database = Arc::clone(&database_for_toggle);
@@ -76,7 +77,7 @@ pub(super) fn ConnectionCard(
                         i18n.t("Proxy core stopped.")
                     ),
                 );
-                core_status.set(proxy_core.status());
+                core_status.set_if_alive(proxy_core.status());
             } else {
                 let core = Arc::clone(&proxy_core);
                 let database = Arc::clone(&database);
@@ -92,7 +93,7 @@ pub(super) fn ConnectionCard(
                                 "Proxy core",
                                 format!("{}: {warning}", status.engine_name()),
                             );
-                            core_error.set(warning);
+                            core_error.set_if_alive(warning);
                         } else {
                             app_log.record(
                                 LogLevel::Success,
@@ -104,7 +105,7 @@ pub(super) fn ConnectionCard(
                                 ),
                             );
                         }
-                        core_status.set(status);
+                        core_status.set_if_alive(status);
                     }
                     Ok(Err(error)) => {
                         let core_name = selected_engine.as_deref().unwrap_or("core");
@@ -113,8 +114,8 @@ pub(super) fn ConnectionCard(
                             "Proxy core",
                             format!("{core_name}: {error}"),
                         );
-                        core_status.set(proxy_core.status());
-                        core_error.set(error);
+                        core_status.set_if_alive(proxy_core.status());
+                        core_error.set_if_alive(error);
                     }
                     Err(error) => {
                         app_log.record(
@@ -122,12 +123,12 @@ pub(super) fn ConnectionCard(
                             "Proxy core",
                             format!("Proxy core task failed: {error}"),
                         );
-                        core_status.set(proxy_core.status());
-                        core_error.set(error.to_string());
+                        core_status.set_if_alive(proxy_core.status());
+                        core_error.set_if_alive(error.to_string());
                     }
                 }
             }
-            core_busy.set(false);
+            core_busy.set_if_alive(false);
         });
     };
     let running = core_status().running;

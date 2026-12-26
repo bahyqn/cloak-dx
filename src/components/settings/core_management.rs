@@ -4,6 +4,7 @@ use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
     components::select::{Select, SelectOption},
+    components::signal_ext::SignalWriteExt,
     i18n::I18n,
     services::{
         app_log::{AppLog, LogLevel},
@@ -73,7 +74,7 @@ pub(super) fn CoreManagement() -> Element {
             return;
         }
         let Some(release) = release_for_download.clone() else {
-            status.set(
+            status.set_if_alive(
                 i18n.t("Select an available release version first.")
                     .to_string(),
             );
@@ -85,9 +86,9 @@ pub(super) fn CoreManagement() -> Element {
         } else {
             Channel::Main
         };
-        busy.set(true);
-        download_progress.set(Some((0, None)));
-        status.set(format!("{} {}...", i18n.t("Downloading"), release.version));
+        busy.set_if_alive(true);
+        download_progress.set_if_alive(Some((0, None)));
+        status.set_if_alive(format!("{} {}...", i18n.t("Downloading"), release.version));
         let database = Arc::clone(&download_database);
         let mut download_progress = download_progress;
         spawn(async move {
@@ -96,12 +97,12 @@ pub(super) fn CoreManagement() -> Element {
                 selected_engine,
                 selected_channel,
                 &release,
-                move |received, total| download_progress.set(Some((received, total))),
+                move |received, total| download_progress.set_if_alive(Some((received, total))),
             )
             .await
             {
                 Ok(install) => {
-                    status.set(format!(
+                    status.set_if_alive(format!(
                         "{} {} {} ({})",
                         i18n.t("Installed"),
                         install.engine,
@@ -110,18 +111,18 @@ pub(super) fn CoreManagement() -> Element {
                     ));
                     data_revision.with_mut(|revision| *revision += 1);
                 }
-                Err(error) => status.set(format!("Download failed: {error}")),
+                Err(error) => status.set_if_alive(format!("Download failed: {error}")),
             }
-            download_progress.set(None);
-            busy.set(false);
+            download_progress.set_if_alive(None);
+            busy.set_if_alive(false);
         });
     };
     let on_refresh_releases = move |_| {
         if release_busy() {
             return;
         }
-        release_busy.set(true);
-        status.set(i18n.t("Refreshing available versions...").to_string());
+        release_busy.set_if_alive(true);
+        status.set_if_alive(i18n.t("Refreshing available versions...").to_string());
         let database = Arc::clone(&refresh_database);
         let engine_id = engine();
         let channel_id = channel();
@@ -136,9 +137,9 @@ pub(super) fn CoreManagement() -> Element {
                 Ok(found) => {
                     match database.replace_core_release_cache(&engine_id, &channel_id, &found) {
                         Ok(()) => {
-                            selected_version.set(String::new());
-                            releases.set(found.clone());
-                            status.set(format!(
+                            selected_version.set_if_alive(String::new());
+                            releases.set_if_alive(found.clone());
+                            status.set_if_alive(format!(
                                 "{} {} {}",
                                 i18n.t("Loaded"),
                                 found.len(),
@@ -146,21 +147,21 @@ pub(super) fn CoreManagement() -> Element {
                             ));
                         }
                         Err(error) => {
-                            status.set(format!("Could not save release versions: {error}"))
+                            status.set_if_alive(format!("Could not save release versions: {error}"))
                         }
                     }
                 }
-                Err(error) => status.set(format!("Could not load releases: {error}")),
+                Err(error) => status.set_if_alive(format!("Could not load releases: {error}")),
             }
-            release_busy.set(false);
+            release_busy.set_if_alive(false);
         });
     };
     let update_geo = EventHandler::new(move |target: Engine| {
         if geo_busy().is_some() {
             return;
         }
-        geo_busy.set(Some(target));
-        geo_status.set(format!(
+        geo_busy.set_if_alive(Some(target));
+        geo_status.set_if_alive(format!(
             "{} {} {}",
             i18n.t("Updating"),
             engine_label(target),
@@ -169,16 +170,16 @@ pub(super) fn CoreManagement() -> Element {
         spawn(async move {
             match update_geo_assets(target).await {
                 Ok(()) => {
-                    geo_status.set(format!(
+                    geo_status.set_if_alive(format!(
                         "{} {}",
                         engine_label(target),
                         i18n.t("geodata updated.")
                     ));
                     data_revision.with_mut(|revision| *revision += 1);
                 }
-                Err(error) => geo_status.set(format!("Geodata update failed: {error}")),
+                Err(error) => geo_status.set_if_alive(format!("Geodata update failed: {error}")),
             }
-            geo_busy.set(None);
+            geo_busy.set_if_alive(None);
         });
     });
 
@@ -261,7 +262,7 @@ pub(super) fn CoreManagement() -> Element {
                     ],
                     onchange: move |value: String| {
                         engine.set(value.clone());
-                        selected_version.set(String::new());
+                        selected_version.set_if_alive(String::new());
                         let engine_id = value;
                         let selected_engine = engine_from_id(&engine_id);
                         let channel_id = if channel() == "preview" { "preview" } else { "main" };
@@ -270,7 +271,7 @@ pub(super) fn CoreManagement() -> Element {
                         } else {
                             Channel::Main
                         };
-                        releases.set(with_default_release(
+                        releases.set_if_alive(with_default_release(
                             selected_engine,
                             selected_channel,
                             engine_cache_database
@@ -294,7 +295,7 @@ pub(super) fn CoreManagement() -> Element {
                     ],
                     onchange: move |value: String| {
                         channel.set(value.clone());
-                        selected_version.set(String::new());
+                        selected_version.set_if_alive(String::new());
                         let engine_id = engine();
                         let selected_engine = engine_from_id(&engine_id);
                         let channel_id = if value == "preview" { "preview" } else { "main" };
@@ -303,7 +304,7 @@ pub(super) fn CoreManagement() -> Element {
                         } else {
                             Channel::Main
                         };
-                        releases.set(with_default_release(
+                        releases.set_if_alive(with_default_release(
                             selected_engine,
                             selected_channel,
                             channel_cache_database
@@ -355,7 +356,7 @@ pub(super) fn CoreManagement() -> Element {
                                 SelectOption::new(release.version.clone(), label)
                             })
                             .collect::<Vec<_>>(),
-                        onchange: move |value: String| selected_version.set(value),
+                        onchange: move |value: String| selected_version.set_if_alive(value),
                     }
                 } else if release_busy() {
                     span { class: "core-status-message", "{i18n.t(\"Refreshing versions...\")}" }
@@ -607,8 +608,8 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                             if switch_busy() {
                                 return;
                             }
-                            switch_busy.set(true);
-                            delete_error.set(String::new());
+                            switch_busy.set_if_alive(true);
+                            delete_error.set_if_alive(String::new());
                             let database = Arc::clone(&database_for_click);
                             let proxy_core = Arc::clone(&proxy_core_for_click);
                             let engine = engine.clone();
@@ -688,7 +689,7 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                                                 Err(error) => Some(error.to_string()),
                                             };
                                             if let Some(message) = failure {
-                                                delete_error.set(message.clone());
+                                                delete_error.set_if_alive(message.clone());
                                                 app_log.record(
                                                     LogLevel::Error,
                                                     "Proxy core",
@@ -699,10 +700,10 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                                             }
                                         }
                                     }
-                                    Ok(Err(error)) => delete_error.set(error),
-                                    Err(error) => delete_error.set(error.to_string()),
+                                    Ok(Err(error)) => delete_error.set_if_alive(error),
+                                    Err(error) => delete_error.set_if_alive(error.to_string()),
                                 }
-                                switch_busy.set(false);
+                                switch_busy.set_if_alive(false);
                             });
                         },
                         if switch_busy() {
@@ -720,8 +721,8 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                         if delete_busy() {
                             return;
                         }
-                        delete_busy.set(true);
-                        delete_error.set(String::new());
+                        delete_busy.set_if_alive(true);
+                        delete_error.set_if_alive(String::new());
                         let database = Arc::clone(&database_for_delete);
                         let install = install_for_delete.clone();
                         // Deleting removes the install directory recursively;
@@ -733,10 +734,10 @@ fn CoreInstallRow(install: CoreInstall) -> Element {
                             .await;
                             match outcome {
                                 Ok(Ok(())) => data_revision.with_mut(|revision| *revision += 1),
-                                Ok(Err(error)) => delete_error.set(error),
-                                Err(error) => delete_error.set(error.to_string()),
+                                Ok(Err(error)) => delete_error.set_if_alive(error),
+                                Err(error) => delete_error.set_if_alive(error.to_string()),
                             }
-                            delete_busy.set(false);
+                            delete_busy.set_if_alive(false);
                         });
                     },
                     if delete_busy() {

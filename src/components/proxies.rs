@@ -16,6 +16,7 @@ use crate::{
         network::{check_ippure, NetworkTestUi, NodeProbe, NodeResultPersistence, ProbeTarget},
         proxy_test_select::{ProxyTestAction, ProxyTestSelect},
         select::{Select, SelectOption},
+        signal_ext::{SignalReadExt, SignalWriteExt},
     },
     i18n::I18n,
     services::{
@@ -917,7 +918,7 @@ pub fn ProxiesPage() -> Element {
                     );
                 }
             }
-            engine_busy.set(false);
+            engine_busy.set_if_alive(false);
         });
     };
 
@@ -1535,8 +1536,8 @@ pub(crate) fn start_speed_test(
         .await;
         let canceled = cancel.load(AtomicOrdering::SeqCst);
         ui.testing.write().remove(&cleanup_key);
-        state.cancel.set(None);
-        state.running.set(false);
+        state.cancel.set_if_alive(None);
+        state.running.set_if_alive(false);
         if canceled {
             return;
         }
@@ -1566,7 +1567,9 @@ pub(crate) fn start_speed_test(
             Ok(Err(error)) => error,
             Err(error) => error.to_string(),
         };
-        state.error.set(Some((cleanup_key.clone(), error.clone())));
+        state
+            .error
+            .set_if_alive(Some((cleanup_key.clone(), error.clone())));
         ui.downloads
             .write()
             .insert(cleanup_key.clone(), SPEED_FAILED.to_string());
@@ -2052,8 +2055,8 @@ pub(crate) fn show_proxy_toast(
     message.set(text.into());
     spawn_forever(async move {
         tokio::time::sleep(Duration::from_millis(2800)).await;
-        if generation() == current {
-            message.set(String::new());
+        if generation.get_if_alive() == Some(current) {
+            message.set_if_alive(String::new());
         }
     });
 }
@@ -2129,7 +2132,7 @@ pub(crate) fn switch_subscription_node(
                     data_revision.with_mut(|revision| *revision += 1);
                     app_log.record(LogLevel::Error, "Node switch", warning.clone());
                     show_proxy_toast(toast_message, toast_generation, warning);
-                    switch_busy.set(false);
+                    switch_busy.set_if_alive(false);
                     return;
                 }
                 let method = if restarted {
@@ -2227,7 +2230,7 @@ pub(crate) fn switch_subscription_node(
                 );
             }
         }
-        switch_busy.set(false);
+        switch_busy.set_if_alive(false);
     });
 }
 

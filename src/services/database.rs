@@ -1,6 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Duration,
 };
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -157,7 +158,12 @@ impl Database {
         let database_path = database_path();
         std::fs::create_dir_all(database_path.parent().expect("database path has parent"))
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        Self::from_connection(Connection::open(database_path)?)
+        let connection = Connection::open(database_path)?;
+        // Another instance can briefly hold the write lock while it runs the
+        // startup schema checks. Waiting avoids an immediate DatabaseBusy
+        // panic in the app when two launches overlap.
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Self::from_connection(connection)
     }
 
     fn from_connection(mut connection: Connection) -> rusqlite::Result<Self> {

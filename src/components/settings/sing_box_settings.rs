@@ -4,6 +4,7 @@ use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
     components::select::{Select, SelectOption},
+    components::signal_ext::SignalWriteExt,
     i18n::I18n,
     services::{
         database::Database,
@@ -79,7 +80,7 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 let next = status_probe.status();
                 if core_status() != next {
-                    core_status.set(next);
+                    core_status.set_if_alive(next);
                 }
             }
         }
@@ -96,8 +97,8 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
             return;
         }
         let previous = settings();
-        busy.set(true);
-        status.set(
+        busy.set_if_alive(true);
+        status.set_if_alive(
             if core_running {
                 i18n.t("Applying changes to the running core...")
             } else {
@@ -119,24 +120,24 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
             .await;
             match outcome {
                 Ok(Ok(message)) => {
-                    settings.set(next);
-                    status.set(message);
+                    settings.set_if_alive(next);
+                    status.set_if_alive(message);
                 }
                 Ok(Err(message)) => {
                     // The previous values were written back when the restart
                     // failed, so the form keeps matching what is on disk.
-                    settings.set(previous);
-                    status.set(message);
+                    settings.set_if_alive(previous);
+                    status.set_if_alive(message);
                 }
                 Err(error) => {
-                    settings.set(previous);
-                    status.set(error.to_string());
+                    settings.set_if_alive(previous);
+                    status.set_if_alive(error.to_string());
                 }
             }
             // A restart may have bound a new dynamic port; show it right away
             // instead of waiting for the next poll.
-            core_status.set(status_core.status());
-            busy.set(false);
+            core_status.set_if_alive(status_core.status());
+            busy.set_if_alive(false);
         });
     });
 
@@ -288,7 +289,7 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                 match event.value().parse::<u16>() {
                                     Ok(value) if value != 0 => next.mixed_port = value,
                                     _ => {
-                                        status.set(
+                                        status.set_if_alive(
                                             i18n.t("Enter a port between 1 and 65535.")
                                                 .to_string(),
                                         );
@@ -336,7 +337,7 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                     match event.value().parse::<u16>() {
                                         Ok(value) if value != 0 => next.lan_port = value,
                                         _ => {
-                                            status.set(
+                                            status.set_if_alive(
                                                 i18n.t("Enter a port between 1 and 65535.")
                                                     .to_string(),
                                             );
@@ -690,8 +691,8 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                     if busy() {
                                         return;
                                     }
-                                    busy.set(true);
-                                    status.set(
+                                    busy.set_if_alive(true);
+                                    status.set_if_alive(
                                         i18n.t("Waiting for administrator authorization...")
                                             .to_string(),
                                     );
@@ -699,13 +700,13 @@ pub(super) fn SingBoxSettingsPanel(section: SingBoxSettingsSection) -> Element {
                                     let proxy_core = Arc::clone(&grant_core);
                                     spawn(async move {
                                         match proxy_core.grant_tun_privileges(&database).await {
-                                            Ok(()) => status.set(
+                                            Ok(()) => status.set_if_alive(
                                                 i18n.t("TUN permissions granted. Enable TUN mode if needed, then start the core.")
                                                     .to_string(),
                                             ),
-                                            Err(error) => status.set(error),
+                                            Err(error) => status.set_if_alive(error),
                                         }
-                                        busy.set(false);
+                                        busy.set_if_alive(false);
                                     });
                                 },
                                 i { class: "fa-solid fa-shield-halved" }

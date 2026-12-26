@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dioxus::{dioxus_core::spawn_forever, prelude::*};
 
 use crate::{
+    components::signal_ext::SignalWriteExt,
     i18n::I18n,
     services::{
         database::Database,
@@ -46,7 +47,7 @@ pub(super) fn ProxyModes() -> Element {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 let next = status_probe.status();
                 if core_status() != next {
-                    core_status.set(next);
+                    core_status.set_if_alive(next);
                 }
             }
         }
@@ -66,7 +67,7 @@ pub(super) fn ProxyModes() -> Element {
             if busy() {
                 return;
             }
-            settings_error.set(String::new());
+            settings_error.set_if_alive(String::new());
 
             if apply_engine == "mihomo" {
                 let previous = mihomo();
@@ -78,7 +79,7 @@ pub(super) fn ProxyModes() -> Element {
                 if previous == next {
                     return;
                 }
-                busy.set(true);
+                busy.set_if_alive(true);
                 let database = Arc::clone(&database);
                 let proxy_core = Arc::clone(&proxy_core);
                 spawn_forever(async move {
@@ -94,17 +95,17 @@ pub(super) fn ProxyModes() -> Element {
                     })
                     .await;
                     match outcome {
-                        Ok(Ok(_)) => mihomo.set(next),
+                        Ok(Ok(_)) => mihomo.set_if_alive(next),
                         Ok(Err(message)) => {
-                            mihomo.set(previous);
-                            settings_error.set(message);
+                            mihomo.set_if_alive(previous);
+                            settings_error.set_if_alive(message);
                         }
                         Err(error) => {
-                            mihomo.set(previous);
-                            settings_error.set(error.to_string());
+                            mihomo.set_if_alive(previous);
+                            settings_error.set_if_alive(error.to_string());
                         }
                     }
-                    busy.set(false);
+                    busy.set_if_alive(false);
                 });
             } else if apply_engine == "sing-box" {
                 let previous = sing_box();
@@ -116,7 +117,7 @@ pub(super) fn ProxyModes() -> Element {
                 if previous == next {
                     return;
                 }
-                busy.set(true);
+                busy.set_if_alive(true);
                 let database = Arc::clone(&database);
                 let proxy_core = Arc::clone(&proxy_core);
                 spawn_forever(async move {
@@ -134,19 +135,19 @@ pub(super) fn ProxyModes() -> Element {
                     })
                     .await;
                     match outcome {
-                        Ok(Ok(_)) => sing_box.set(next),
+                        Ok(Ok(_)) => sing_box.set_if_alive(next),
                         Ok(Err(message)) => {
                             // The previous values were written back when the
                             // restart failed, so the switch follows the disk.
-                            sing_box.set(previous);
-                            settings_error.set(message);
+                            sing_box.set_if_alive(previous);
+                            settings_error.set_if_alive(message);
                         }
                         Err(error) => {
-                            sing_box.set(previous);
-                            settings_error.set(error.to_string());
+                            sing_box.set_if_alive(previous);
+                            settings_error.set_if_alive(error.to_string());
                         }
                     }
-                    busy.set(false);
+                    busy.set_if_alive(false);
                 });
             } else {
                 let previous = xray();
@@ -158,7 +159,7 @@ pub(super) fn ProxyModes() -> Element {
                 if previous == next {
                     return;
                 }
-                busy.set(true);
+                busy.set_if_alive(true);
                 let database = Arc::clone(&database);
                 let proxy_core = Arc::clone(&proxy_core);
                 spawn_forever(async move {
@@ -169,17 +170,17 @@ pub(super) fn ProxyModes() -> Element {
                     })
                     .await;
                     match outcome {
-                        Ok(Ok(_)) => xray.set(next),
+                        Ok(Ok(_)) => xray.set_if_alive(next),
                         Ok(Err(message)) => {
-                            xray.set(previous);
-                            settings_error.set(message);
+                            xray.set_if_alive(previous);
+                            settings_error.set_if_alive(message);
                         }
                         Err(error) => {
-                            xray.set(previous);
-                            settings_error.set(error.to_string());
+                            xray.set_if_alive(previous);
+                            settings_error.set_if_alive(error.to_string());
                         }
                     }
-                    busy.set(false);
+                    busy.set_if_alive(false);
                 });
             }
         })
@@ -272,7 +273,7 @@ pub(super) fn ProxyModes() -> Element {
                             checked: system_proxy(),
                             onchange: move |event| {
                                 let enabled = event.checked();
-                                system_proxy_error.set(String::new());
+                                system_proxy_error.set_if_alive(String::new());
                                 let core = Arc::clone(&toggle_core);
                                 let status_core = Arc::clone(&toggle_core);
                                 // `gsettings` shells out; keep it off the UI
@@ -283,16 +284,16 @@ pub(super) fn ProxyModes() -> Element {
                                     })
                                     .await;
                                     match outcome {
-                                        Ok(Ok(())) => system_proxy.set(enabled),
+                                        Ok(Ok(())) => system_proxy.set_if_alive(enabled),
                                         Ok(Err(message)) => {
                                             system_proxy
-                                                .set(status_core.system_proxy_enabled());
-                                            system_proxy_error.set(message);
+                                                .set_if_alive(status_core.system_proxy_enabled());
+                                            system_proxy_error.set_if_alive(message);
                                         }
                                         Err(error) => {
                                             system_proxy
-                                                .set(status_core.system_proxy_enabled());
-                                            system_proxy_error.set(error.to_string());
+                                                .set_if_alive(status_core.system_proxy_enabled());
+                                            system_proxy_error.set_if_alive(error.to_string());
                                         }
                                     }
                                 });

@@ -20,6 +20,7 @@ use crate::components::{
     },
     proxies::{start_test_run_with_i18n, ProxyTestUi, TestKind},
     select::{Select, SelectOption},
+    signal_ext::SignalWriteExt,
 };
 use crate::i18n::I18n;
 use crate::services::{
@@ -193,7 +194,7 @@ pub fn FailoverPage() -> Element {
                             test_i18n,
                         )
                         .await;
-                        busy.set(None);
+                        busy.set_if_alive(None);
                     });
                 }),
             }
