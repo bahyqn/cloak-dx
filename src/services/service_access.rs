@@ -374,7 +374,9 @@ mod tests {
         for category in ServiceCategory::ALL {
             if category != ServiceCategory::All {
                 assert!(
-                    ServiceId::ALL.iter().any(|service| category.matches(*service)),
+                    ServiceId::ALL
+                        .iter()
+                        .any(|service| category.matches(*service)),
                     "{category:?} tab must list at least one service"
                 );
             }
